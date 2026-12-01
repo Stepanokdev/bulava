@@ -84,6 +84,79 @@ nonisolated final class StartRefusalTests: XCTestCase {
         XCTAssertTrue(m.toast?.actions.isEmpty == true, "and no Fix it button")
     }
 
+    /// 18 Nov, 1.20: Claude Code asked on its screen at start, the person answered in the chat, and
+    /// Claude closed. The engine said only «Claude завершився одразу після старту», and the app
+    /// repaired the person's own answer and reported it. The engine now names it; this is its output.
+    @MainActor
+    func testAStartClosedByTheAnswerToItsScreenIsSaidAndNotRepaired() {
+        let closedByAnswer = """
+            ⚠️ Claude Code закрився після відповіді «No, exit» на питання свого екрана (старт чекав 41s).
+               Claude Code питав щось на своєму екрані, на питання відповіли «No, exit», і після цієї відповіді він закрився. Надішли повідомлення ще раз, і питання повернеться.
+               Останнє на його екрані:
+                 │ │ ❯ 2. No, exit                                                            │
+                 │ │ Enter to confirm · Esc to cancel                                         │
+            handshake-blocked=declined
+            ❌ підтвердження нема — відкат старту.
+            """
+        XCTAssertTrue(StartRefusal.closedAfterAnswer(closedByAnswer))
+        XCTAssertFalse(StartRefusal.closedAfterAnswer("the word handshake-blocked=declined inside a line"))
+
+        let (m, chat, entry) = model()
+        XCTAssertTrue(m.stopOnStartTheyMustClear(chatID: chat, entryID: entry, output: closedByAnswer))
+        XCTAssertNil(m.repairs[chat], "the person's own answer is not a breakage to repair or report")
+        XCTAssertNotNil(m.chatErrors[chat])
+        XCTAssertFalse(m.chatErrors[chat]?.contains("handshake-blocked") ?? true)
+        XCTAssertTrue(m.toast?.actions.isEmpty == true, "and no Fix it button")
+    }
+
+    /// A «Yes» after which Claude fell over is not the person's doing: the engine says `exited`, now
+    /// with the answer and the screen, and that is still left to the repair.
+    @MainActor
+    func testAClaudeThatFellOverAfterAYesIsStillRepaired() {
+        let fellOver = """
+            ⚠️ хуки не підтвердили run-id за 41s — робота може піти без нагляду.
+               Claude закрився після відповіді «Yes, I trust this folder» на питання свого екрана.
+            handshake-blocked=exited
+            ❌ підтвердження нема — відкат старту.
+            """
+        let (m, chat, entry) = model()
+        XCTAssertFalse(StartRefusal.closedAfterAnswer(fellOver))
+        XCTAssertFalse(m.stopOnStartTheyMustClear(chatID: chat, entryID: entry, output: fellOver))
+    }
+
+    /// The person's choice reaches the engine only for a screen a start is waiting on, and before
+    /// the keys: a «No» can close Claude within the second, and the engine reads it right then.
+    func testTheAnswerToAStartsScreenIsLeftForTheEngine() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("bulava-screen-answer-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: dir) }
+
+        XCTAssertNil(SupervisorClient.noteStartScreenAnswer(in: dir, answer: "No, exit"),
+                     "a screen in a running turn is not a start's — nothing is written")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: dir.appendingPathComponent("screen-answer.json").path))
+
+        try Data(#"{"at":1,"stage":"start"}"#.utf8).write(to: dir.appendingPathComponent("screen-wait.json"))
+        let file = try XCTUnwrap(SupervisorClient.noteStartScreenAnswer(in: dir, answer: "No, exit"))
+        let written = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [String: Any])
+        XCTAssertEqual(written["answer"] as? String, "No, exit")
+        XCTAssertNotNil(written["at"] as? Int)
+    }
+
+    /// A Claude that closed by itself, with no question answered, is still a breakage for the repair.
+    @MainActor
+    func testAClaudeThatExitedByItselfIsNotTakenForAnAnswer() {
+        let exited = """
+            ⚠️ хуки не підтвердили run-id за 12s — робота може піти без нагляду.
+               Claude завершився одразу після старту.
+            handshake-blocked=exited
+            ❌ підтвердження нема — відкат старту.
+            """
+        let (m, chat, entry) = model()
+        XCTAssertFalse(StartRefusal.closedAfterAnswer(exited))
+        XCTAssertFalse(m.stopOnStartTheyMustClear(chatID: chat, entryID: entry, output: exited))
+    }
+
     /// 30 Oct, 1.16.3: a chat whose folder was gone sent «Проєкт не знайдено» to us five times in a
     /// minute, each with a repair that could not bring a folder back. Now it is asked before the start.
     @MainActor

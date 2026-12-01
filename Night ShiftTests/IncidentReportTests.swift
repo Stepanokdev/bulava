@@ -181,6 +181,113 @@ nonisolated final class IncidentReportTests: XCTestCase {
         XCTAssertNil(ReportOutbox.endpoint, "unless a test points it somewhere")
     }
 
+    /// A test's staged failure ("git worktree add failed") reached the server as 8 reports on
+    /// 9 Nov: the test host queued it in the developer's own support folder, and his Bulava sent
+    /// it on its next launch. The test host's queue is somewhere his app never reads.
+    func testATestHostQueuesOutsideTheFolderTheAppReads() {
+        let appsQueue = AppSupport.root.appendingPathComponent("report-outbox.json").standardizedFileURL.path
+        let testQueue = ReportOutbox.sharedFile().standardizedFileURL.path
+        XCTAssertNotEqual(testQueue, appsQueue)
+        XCTAssertTrue(testQueue.hasPrefix(FileManager.default.temporaryDirectory.standardizedFileURL.path))
+
+        // The app itself, launched without a test, keeps its queue where it always has.
+        let real = ReportOutbox.sharedFile(environment: [:]).standardizedFileURL.path
+        XCTAssertEqual(real, appsQueue)
+    }
+
+    /// "Could not generate the report." came from 1.18.1 twice on 10 Nov, and nothing in it said
+    /// whether the request was never written, never taken, or taken and never finished. The same
+    /// text now lands in a different group for each, so the next report says which.
+    func testAFailedChatReportSaysWhichStepFailed() {
+        typealias F = SupervisorClient.ChatReportFailure
+        for tier in [RelayTier.live, .resumed, .queued] {
+            XCTAssertNil(F.refusal(tier), "\(tier) means the agent has the request")
+        }
+        XCTAssertEqual(F.refusal(.conflict), .notAccepted(.conflict))
+        XCTAssertEqual(F.refusal(.none), .notAccepted(.none))
+
+        let failures: [F] = [.noRequest, .notAccepted(.conflict), .notAccepted(.error), .timedOut]
+        let text = "Could not generate the report."
+        let prints = failures.map { ReportScrubber.fingerprint(code: $0.code, scrubbed: text) }
+        XCTAssertEqual(Set(prints).count, failures.count, "one group per way it failed")
+        XCTAssertTrue(failures.allSatisfy { $0.code.hasPrefix("chat.report_failed.") },
+                      "still found next to the old reports")
+    }
+
+    /// A pretend agent and queue, minute by minute: the request waits in the queue for
+    /// `queuedFor` minutes, then the agent writes the page in `writesIn` minutes.
+    private actor ReportWorld {
+        let queuedFor: Int, writesIn: Int?, stuck: Bool
+        var minute = 0
+        init(queuedFor: Int, writesIn: Int?, stuck: Bool = false) {
+            self.queuedFor = queuedFor; self.writesIn = writesIn; self.stuck = stuck
+        }
+        func page() -> String? {
+            guard let writesIn, minute >= queuedFor + writesIn else { return nil }
+            return "/p/artifacts/report/index.html"
+        }
+        func queue() -> SupervisorClient.ChatReportQueue {
+            if stuck { return .stuck }
+            return minute < queuedFor ? .waiting : .gone
+        }
+        func tick() -> Duration { minute += 1; return .seconds(60) }
+        func now() -> Int { minute }
+    }
+
+    private func wait(_ world: ReportWorld) async -> Result<String, SupervisorClient.ChatReportFailure> {
+        await SupervisorClient.awaitChatReport(timeout: .seconds(1_200),
+                                               completed: { await world.page() },
+                                               queue: { await world.queue() },
+                                               tick: { await world.tick() })
+    }
+
+    /// The 10 Nov failures: the report was asked for while the agent was still in its review, the
+    /// request sat in the queue, and the twenty minutes ran out before the agent had read it.
+    func testAReportQueuedBehindAReviewIsStillWaitedFor() async {
+        let world = ReportWorld(queuedFor: 30, writesIn: 8)
+        let result = await wait(world)
+        XCTAssertEqual(try? result.get(), "/p/artifacts/report/index.html",
+                       "half an hour in the queue is not the agent being slow")
+        let minute = await world.now()
+        XCTAssertEqual(minute, 38)
+    }
+
+    func testTheTwentyMinutesCountFromTheAgentGettingIt() async {
+        let world = ReportWorld(queuedFor: 30, writesIn: nil)
+        let result = await wait(world)
+        XCTAssertEqual(result, .failure(.timedOut))
+        let minute = await world.now()
+        XCTAssertEqual(minute, 50, "30 queued + 20 with the agent")
+    }
+
+    func testARequestTheEngineCouldNotDeliverEndsAtOnce() async {
+        let world = ReportWorld(queuedFor: 30, writesIn: 5, stuck: true)
+        let result = await wait(world)
+        XCTAssertEqual(result, .failure(.notDelivered))
+        let minute = await world.now()
+        XCTAssertEqual(minute, 0)
+    }
+
+    func testAQueueThatNeverMovesIsNotWaitedForForever() async {
+        let world = ReportWorld(queuedFor: .max, writesIn: nil)
+        let result = await wait(world)
+        XCTAssertEqual(result, .failure(.timedOut))
+        let minute = await world.now()
+        XCTAssertEqual(minute, 24 * 60)
+    }
+
+    func testTheQueueIsReadFromTheRunOfThisFolder() {
+        let id = UUID()
+        var mine = SupervisorInstance(slug: "p", projectPath: "/tmp/p", session: "night-p",
+                                      watchdogAlive: true, hasPlan: false, hasResearch: false)
+        XCTAssertEqual(SupervisorClient.queueState(of: id, projectPath: "/tmp/p", in: []), .gone)
+        mine.queuedMessageIDs = [id]
+        XCTAssertEqual(SupervisorClient.queueState(of: id, projectPath: "/tmp/p", in: [mine]), .waiting)
+        XCTAssertEqual(SupervisorClient.queueState(of: id, projectPath: "/tmp/other", in: [mine]), .gone)
+        mine.failedMessageIDs = [id]
+        XCTAssertEqual(SupervisorClient.queueState(of: id, projectPath: "/tmp/p", in: [mine]), .stuck)
+    }
+
     // MARK: - What the repair says
 
     func testTheRepairAnswerIsReadFromCodexAndFromClaude() throws {

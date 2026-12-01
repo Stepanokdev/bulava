@@ -110,31 +110,98 @@ extension SupervisorClient {
 
     // MARK: - Direct-chat reports (the same Claude session, the worker's rich artefact)
 
+    /// Where a chat's report stopped. Three different failures used to come back as one `nil` and
+    /// one "Could not generate the report.", so the reports from users (1.18.1, 10 Nov) could not
+    /// say which it was. The code is what reports are grouped by; the text he sees stays the same.
+    nonisolated enum ChatReportFailure: Error, Equatable, Sendable {
+        /// The request could not be written: the folder is gone, or the engine has no directive.
+        case noRequest
+        /// The engine did not take the request (another run's session, a failed resume, an error).
+        case notAccepted(RelayTier)
+        /// It was taken, and no report appeared in time. The agent may still be writing it.
+        case timedOut
+        /// It was taken into the queue, and the engine gave up handing it to the agent.
+        case notDelivered
+
+        static func refusal(_ tier: RelayTier) -> ChatReportFailure? {
+            switch tier {
+            case .live, .resumed, .queued: return nil
+            default: return .notAccepted(tier)
+            }
+        }
+
+        var code: String {
+            switch self {
+            case .noRequest: return "chat.report_failed.no_request"
+            case .notAccepted(let tier): return "chat.report_failed.not_accepted.\(tier.rawValue)"
+            case .timedOut: return "chat.report_failed.timed_out"
+            case .notDelivered: return "chat.report_failed.not_delivered"
+            }
+        }
+    }
+
     func generateRichChatReport(projectPath: String, orchestratorHome: String,
                                 sessionID: String, branch: String?, runID: String?,
                                 language: String, title: String, originalRequest: String,
-                                timeout: Duration = .seconds(1_200)) async -> String? {
+                                timeout: Duration = .seconds(1_200)) async -> Result<String, ChatReportFailure> {
         guard let request = prepareChatReportRequest(projectPath: projectPath,
                                                      orchestratorHome: orchestratorHome,
                                                      language: language, title: title,
-                                                     originalRequest: originalRequest) else { return nil }
+                                                     originalRequest: originalRequest) else { return .failure(.noRequest) }
         let relay = await workerSend(projectPath: projectPath, sessionID: sessionID,
                                      branch: branch, runID: runID,
                                      message: request.relayMessage, messageID: request.id,
                                      intent: .conversation)
-        guard relay.tier == .live || relay.tier == .resumed || relay.tier == .queued else { return nil }
+        if let refused = ChatReportFailure.refusal(relay.tier) { return .failure(refused) }
 
-        let deadline = ContinuousClock.now.advanced(by: timeout)
-        repeat {
-            if let page = completedChatReport(request) {
+        let id = request.id
+        let result = await Self.awaitChatReport(
+            timeout: timeout,
+            completed: { [request] in await self.completedChatReport(request) },
+            queue: { await Self.queueState(of: id, projectPath: projectPath, in: self.readInstances()) },
+            tick: { try? await Task.sleep(for: .seconds(1)); return .seconds(1) })
+        if case .success = result { try? FileManager.default.removeItem(at: request.directory) }
+        return result
+    }
 
-                try? FileManager.default.removeItem(at: request.directory)
-                return page
-            }
-            if Task.isCancelled { return nil }
-            try? await Task.sleep(for: .seconds(1))
-        } while ContinuousClock.now < deadline
-        return nil
+    /// Where the report request stands in the engine's queue for this project.
+    nonisolated enum ChatReportQueue: Equatable, Sendable { case waiting, stuck, gone }
+
+    nonisolated static func queueState(of id: UUID, projectPath: String,
+                                       in instances: [SupervisorInstance]) -> ChatReportQueue {
+        guard let instance = instances.first(where: {
+            Slug.canonicalPath($0.projectPath) == Slug.canonicalPath(projectPath)
+        }) else { return .gone }
+        if instance.failedMessageIDs.contains(id) { return .stuck }
+        if instance.queuedMessageIDs.contains(id) { return .waiting }
+        return .gone
+    }
+
+    /// Waits for the agent's report page. The time allowed is counted from the moment the request
+    /// reached the agent, not from the moment it was handed to the engine: a report is asked for
+    /// when the work ends, and the agent may still be in its review then, with the request queued
+    /// behind it. Counted from the hand-over, a long review used the whole twenty minutes up before
+    /// the agent had even read the request, and the chat said "Could not generate the report." while
+    /// the report was still to come (1.18.1, 10 Nov, twice in a row 26 minutes apart). A request the
+    /// engine gave up delivering ends at once, and a request is never waited for more than a day.
+    nonisolated static func awaitChatReport(
+        timeout: Duration,
+        queueLimit: Duration = .seconds(86_400),
+        completed: @Sendable () async -> String?,
+        queue: @Sendable () async -> ChatReportQueue,
+        tick: @Sendable () async -> Duration
+    ) async -> Result<String, ChatReportFailure> {
+        var withAgent: Duration = .zero
+        var queued: Duration = .zero
+        while true {
+            if let page = await completed() { return .success(page) }
+            if Task.isCancelled { return .failure(.timedOut) }
+            let state = await queue()
+            if state == .stuck { return .failure(.notDelivered) }
+            if withAgent >= timeout || queued >= queueLimit { return .failure(.timedOut) }
+            let step = await tick()
+            if state == .waiting { queued += step } else { withAgent += step }
+        }
     }
 
     /// The lines of a report request that say whose it is: the chat's name and his first message.

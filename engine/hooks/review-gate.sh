@@ -2193,7 +2193,7 @@ that does not support it, a question from the task left unanswered, invented num
 [regression_from_patch] when an edit since the last reading introduced it; anything else — wording,
 one more source that would be nice, depth — is [related_improvement] and does not hold the report
 back; [spec_conflict] when the report does what the task explicitly asked and the objection is to the
-task itself (quote it). End each tagged line with REACH: ordinary (a reader of this report meets it),
+task itself (quote it). A defect blocks a report by what it changes for its reader: an answer, a number or a conclusion the task asked for. Precision that leaves those intact — a time off by minutes, which of two files backs a fact the report also backs elsewhere, the form of a citation — is [related_improvement]. End each tagged line with REACH: ordinary (a reader of this report meets it),
 data-loss, or rare (it takes an unusual reading to meet it); an item marked REACH: rare does not hold
 the report back.
 Do not read the report again looking for new depth; the full reading is done.
@@ -2219,6 +2219,9 @@ ${SPEC_DECIDED_BLOCK}
 Check the claims you can check: open the cited sources where your tools allow, and say when a source
 does not say what the report claims. A claim without a source, a source that does not support it, a
 question from the task left unanswered, or invented numbers are grounds for FAIL. Style is not.
+A defect blocks a report by what it changes for its reader: an answer, a number or a conclusion
+the task asked for. Precision that leaves those intact — a time off by minutes, which of two files
+backs a fact the report also backs elsewhere, the form of a citation — is [related_improvement].
 
 OUTPUT FORMAT — STRICT (header lines, in this order):
 STATE: COMPLETE
@@ -2588,7 +2591,7 @@ $(final_checks_names)
 fi
 review_stage verifying
 if [ "${SUPERVISOR_VERIFIER_ENABLED:-1}" = 1 ] && [ -x "$BIN_DIR/verify.sh" ] && [ "${used:-0}" -lt "${SUPERVISOR_VERIFY_GUARD:-100}" ]; then
-  ev="$("$BIN_DIR/verify.sh" "$cwd" "$session_id" "${IDIR_SCOPE:-}" "$BASE_SHA" 2>>"$CODEX_LOG")"
+  ev="$(VERIFY_ROUND="$((rounds + 1))" "$BIN_DIR/verify.sh" "$cwd" "$session_id" "${IDIR_SCOPE:-}" "$BASE_SHA" 2>>"$CODEX_LOG")"
   if [ -n "$ev" ] && [ -f "$ev" ]; then
     verify_json="$(cat "$ev")"
     verify_status="$(jq -r '.overall_status // "inconclusive"' "$ev" 2>/dev/null)"
@@ -2599,11 +2602,40 @@ if [ "${SUPERVISOR_VERIFIER_ENABLED:-1}" = 1 ] && [ -x "$BIN_DIR/verify.sh" ] &&
     verify_status="inconclusive"; log "verifier produced no evidence"
   fi
 fi
+# How long the checks took, and which registered one took longest: on the run's event for whoever
+# shows the run (a runner's console, a ticket), and to the worker when the round went past the budget.
+# A server task spent 25–31 minutes on checks before each of four rounds (1 Dec 2026); the worker
+# had been told to keep a round under 25 and had no way to know it was over.
+VERIFY_TIMING='{}'; VERIFY_BUDGET_NOTE=""
+if [ -n "$verify_json" ]; then
+  VERIFY_TIMING="$(printf '%s' "$verify_json" | jq -c --slurpfile reg <( [ -n "${IDIR_SCOPE:-}" ] && [ -s "$IDIR_SCOPE/checks.jsonl" ] \
+        && jq -c 'select(.final != true) | .criterion' "$IDIR_SCOPE/checks.jsonl" 2>/dev/null ) '
+      # The whole pass as verify.sh timed it (every path a step can take); older evidence: the sum.
+      (.duration_ms // ([.criteria[]? | .duration_ms // 0] | add // 0)) as $total
+      | ([.criteria[]? | select(.reused) ] | length) as $reused
+      | ([.criteria[]? | select((.duration_ms // 0) > 0 and (.criterion as $c | $reg | index($c)))] | max_by(.duration_ms)) as $long
+      | {duration_ms:$total, reused:$reused}
+        + (if $long then {longest:{criterion:$long.criterion, duration_ms:$long.duration_ms}} else {} end)' 2>/dev/null)"
+  [ -n "$VERIFY_TIMING" ] || VERIFY_TIMING='{}'
+  _vb="${SUPERVISOR_VERIFY_ROUND_BUDGET:-1500}"; case "$_vb" in ''|*[!0-9]*) _vb=1500 ;; esac
+  _vtotal="$(printf '%s' "$VERIFY_TIMING" | jq -r '(.duration_ms // 0) / 1000 | floor')"
+  log "verifier took ${_vtotal}s ($(printf '%s' "$VERIFY_TIMING" | jq -r '"\(.reused // 0) reused" + (if .longest then ", longest «\(.longest.criterion)» \(.longest.duration_ms / 1000 | floor)s" else "" end)'))"
+  if [ "$_vb" -gt 0 ] && [ "${_vtotal:-0}" -gt "$_vb" ] 2>/dev/null; then
+    _vlong="$(printf '%s' "$VERIFY_TIMING" | jq -r '.longest.criterion // empty')"
+    _vmin() { printf '%s' "$(( ($1 + 59) / 60 ))"; }
+    VERIFY_BUDGET_NOTE="⏱ Перевірки цього раунду тривали $(_vmin "$_vtotal") хв, а поріг раунду — $(_vmin "$_vb") хв, і кожен наступний раунд коштуватиме стільки ж."
+    if [ -n "$_vlong" ]; then
+      _vlms="$(printf '%s' "$VERIFY_TIMING" | jq -r '.longest.duration_ms / 1000 | floor')"
+      VERIFY_BUDGET_NOTE="$VERIFY_BUDGET_NOTE Найдовша з твоїх — «${_vlong}», $(_vmin "$_vlms") хв. Якщо вона не мусить іти в кожному раунді (піднімає стек, збирає образи, живий браузер), перереєструй її як фінальну: та сама назва й команда з --final (і --timeout) — рушій виконає її один раз, коли рев'ю прийме роботу, і без неї роботу не приймуть. Перевірка, чиї репозиторії не змінювались, і так не перезапускається."
+    fi
+    log "verifier over the round budget (${_vtotal}s > ${_vb}s)${_vlong:+ — longest registered «${_vlong}»}"
+  fi
+fi
 case "$verify_status" in
-  pass)    gate_event gate.verify done "Збірка й перевірки пройшли" ;;
-  fail)    gate_event gate.verify failed "Збірка або перевірки не пройшли — рецензент це побачить" ;;
+  pass)    gate_event gate.verify done "Збірка й перевірки пройшли" "$VERIFY_TIMING" ;;
+  fail)    gate_event gate.verify failed "Збірка або перевірки не пройшли — рецензент це побачить" "$VERIFY_TIMING" ;;
   skipped) gate_event gate.verify skipped "Перевірку збіркою вимкнено" ;;
-  *)       gate_event gate.verify done "Нічого зібрати чи протестувати ($verify_status)" ;;
+  *)       gate_event gate.verify done "Нічого зібрати чи протестувати ($verify_status)" "$VERIFY_TIMING" ;;
 esac
 
 # A long project with planned pieces and none open: the work has no contract to be judged by. Sent
@@ -2774,6 +2806,19 @@ claims something builds / passes tests / lints clean and there is NO matching \"
 entry (or the entry is \"fail\"/\"inconclusive\"), you MUST return VERDICT: FAIL and list that
 criterion as UNPROVEN — judge by the evidence, not Claude's word. If the evidence is empty
 because nothing buildable changed (\"skipped\"), judge the change normally.
+An entry with \"reused\" was not run again this round: it passed in the round it names, and the
+repositories its command reads are byte for byte what they were then. It counts as a pass.
+What you can see is proof of what it shows: a criterion about what a person sees, shown on the frames
+attached (show-reviewer), is judged by those frames this round. When a criterion still needs a
+machine check that brings up a stack, builds images or drives a browser against a live backend, do
+not ask for it as a check of every round: say \"register it with add-check --final\". It then runs
+once, after your PASS, and the work is not accepted without it.
+NOT VERIFIABLE HERE: a criterion that by its nature can only be proven after the merge (a check on a
+deployed environment, the merge request's own pipeline) or on hardware or a service this machine does
+not have is not UNPROVEN, and not grounds for FAIL: judge the work by what can be proven here, and
+list such criteria after the header lines as \"UNVERIFIED HERE: <criterion> — <why>\", one per line,
+so the person merging sees what is left to check. This covers only what cannot be run here at all; a
+check that could run and was not run, or ran and failed, is still UNPROVEN.
 
 If the REVIEW TOOLING itself failed — the verifier could not run the project's real build/test
 (wrong package manager, missing toolchain), or a package broken at base-sha UNRELATED to this
@@ -3277,7 +3322,9 @@ if [ "$verdict" = "FAIL" ]; then
 
 $review
 
-Після виправлення заверши знову. $_rlast" \
+Після виправлення заверши знову. $_rlast${VERIFY_BUDGET_NOTE:+
+
+$VERIFY_BUDGET_NOTE}" \
         '{decision: "block", reason: $reason}'
       exit 0
     fi
@@ -3346,7 +3393,9 @@ $review
 
 $review
 
-Виправ усі пункти повністю — без заглушок і 'на потім'. Виправляй мінімально й по суті: кожен новий захисний код — нова поверхня, і якщо виправлення породжують нові блокери, рев'ю зупиниться й покличе людину. Пункт, що суперечить явному рішенню в задачі, не латай — заяви needs_input з цитатою задачі. Потім завершуй знову." \
+Виправ усі пункти повністю — без заглушок і 'на потім'. Виправляй мінімально й по суті: кожен новий захисний код — нова поверхня, і якщо виправлення породжують нові блокери, рев'ю зупиниться й покличе людину. Пункт, що суперечить явному рішенню в задачі, не латай — заяви needs_input з цитатою задачі. Потім завершуй знову.${VERIFY_BUDGET_NOTE:+
+
+$VERIFY_BUDGET_NOTE}" \
     '{decision: "block", reason: $reason}'
   exit 0
 fi

@@ -1104,7 +1104,8 @@ final class AppModel {
             if let pending = inst.pendingQuestion, pending.source == .terminal {
                 noteScreenAnswer(for: inst, at: Date())
                 let result = await client.answerTerminalQuestion(session: inst.session,
-                                                                 expected: pending, answer: t)
+                                                                 expected: pending, answer: t,
+                                                                 slug: inst.slug)
                 if result.ok {
                     note(.answerSent, .info, "Відповідь надіслано — «\(inst.projectName)» продовжує.",
                          detail: t, projectPath: inst.projectPath,

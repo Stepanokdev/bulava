@@ -141,8 +141,10 @@ extension SupervisorClient {
                                args: [script, projectPath, rid], timeout: 20)
     }
 
+    /// `slug` names the run whose start may be waiting on this screen: the person's choice is then
+    /// left for the engine (see `noteStartScreenAnswer`).
     func answerTerminalQuestion(session: String, expected: PendingUserQuestion,
-                                answer: String) async -> CommandResult {
+                                answer: String, slug: String? = nil) async -> CommandResult {
         let pane = await capturePane(session: session, lines: 160)
         guard let current = TerminalQuestionParser.parse(pane),
               current.source == .terminal,
@@ -152,6 +154,32 @@ extension SupervisorClient {
         }
 
         let clean = answer.trimmingCharacters(in: .whitespacesAndNewlines)
+        let noted = slug.flatMap { Self.noteStartScreenAnswer(in: paths.instanceDir(slug: $0), answer: clean) }
+        let result = await sendTerminalAnswer(clean, session: session, current: current)
+        if let noted, !(result.launched && result.exitCode == 0) {
+            try? FileManager.default.removeItem(at: noted)
+        }
+        return result
+    }
+
+    /// The person's choice on a screen Claude showed while its start waited (`screen-wait.json`),
+    /// written where the engine's `await_handshake` reads it — before the keys go in, because a «No»
+    /// can close Claude within the second. Without it the engine cannot tell a person who said no
+    /// from a Claude that fell over: 1.20 called both «exited», and repaired and reported the «No»
+    /// (18 Nov). Nothing is written for a screen no start is waiting on. Returns the file written.
+    @discardableResult
+    nonisolated static func noteStartScreenAnswer(in dir: URL, answer: String) -> URL? {
+        let fm = FileManager.default
+        guard fm.fileExists(atPath: dir.appendingPathComponent("screen-wait.json").path),
+              let data = try? JSONSerialization.data(withJSONObject: [
+                  "at": Int(Date().timeIntervalSince1970), "answer": answer,
+              ]) else { return nil }
+        let file = dir.appendingPathComponent("screen-answer.json")
+        return (try? data.write(to: file, options: .atomic)) == nil ? nil : file
+    }
+
+    private func sendTerminalAnswer(_ clean: String, session: String, current: PendingUserQuestion) async
+        -> CommandResult {
         // A screen answered by keys rather than by moving through a list: it has no cursor to start from.
         if let keys = current.terminalKeys[clean] {
             return await pressKeys(keys, session: session, stillAsking: current)

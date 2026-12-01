@@ -6,6 +6,11 @@ while [ -L "$SELF" ]; do
   case "$SELF" in /*) ;; *) SELF="$d/$SELF";; esac
 done
 BIN_DIR="$(cd -P "$(dirname "$SELF")" && pwd)"
+# Stop has 20 seconds before the app gives up on it, and loading the library used to spend them
+# choosing between Codex installs: `codex --version` for each, up to 10 s apiece, again after every
+# Codex update. Stop never calls Codex, so it does not choose. On 9 Nov a Stop ran past the ceiling
+# that way and came back with no words at all: "Could not stop the current answer."
+SUPERVISOR_CODEX_PREFER_NEWEST=0
 . "$BIN_DIR/supervisor-lib.sh"
 
 PROJ="$(canon_path "${1:?usage: worker-interrupt.sh <project-dir> <run-id|->}")"
@@ -18,6 +23,21 @@ inst_rid="$(tr -d '[:space:]' < "$idir/run-id" 2>/dev/null || true)"
 [ -n "$inst_rid" ] && [ "$inst_rid" = "$RID" ] \
   || { echo "жива сесія належить іншому рану"; exit 4; }
 tmux has-session -t "$session" 2>/dev/null || { echo "сесія вже закрита"; exit 3; }
+
+# The Escape that carries Stop. The session was there a moment ago, but the turn can end and its
+# session close in between — the readiness probe alone sleeps a second. A session that is gone has
+# nothing left to stop, which is what Stop asked for; it used to come back as "не вдалося передати
+# Stop" and a chat error (9 Nov, 1.18.1). Only a session that is still there and refused the key
+# is a failure.
+send_stop() {
+  tmux send-keys -t "$session" Escape 2>/dev/null && return 0
+  if ! tmux has-session -t "$session" 2>/dev/null; then
+    echo "поточний хід уже зупинився"
+    exit 2
+  fi
+  echo "не вдалося передати Stop"
+  exit 1
+}
 
 # Stop is his decision, and it outlives the Escape that carries it. The frozen-turn recovery must
 # not read a turn he stopped as a turn that hung and start it again; the next message he sends
@@ -52,7 +72,7 @@ if ! _turn_running "$session" && [ ! -e "$idir/review-active" ]; then
     fi
     # It got there first. Stop the turn it started, which is what Stop meant anyway.
     if _turn_running "$session"; then
-      tmux send-keys -t "$session" Escape 2>/dev/null || { echo "не вдалося передати Stop"; exit 1; }
+      send_stop
       echo "■ Зупиняю поточну відповідь; діалог і черга залишаються"
       exit 0
     fi
@@ -76,7 +96,7 @@ if review_active_live "$idir"; then
   fi
 fi
 
-tmux send-keys -t "$session" Escape 2>/dev/null || { echo "не вдалося передати Stop"; exit 1; }
+send_stop
 # One Escape is not always one stop: when a menu or a permission question is on the worker's screen,
 # the first Escape closes that and the turn carries on. He pressed Stop once and meant it, so the
 # turn is watched for a few seconds and given a second Escape if it is still going.

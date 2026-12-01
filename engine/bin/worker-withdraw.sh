@@ -8,6 +8,11 @@
 set -u
 SELF="${BASH_SOURCE[0]}"; while [ -L "$SELF" ]; do d="$(cd -P "$(dirname "$SELF")" && pwd)"; SELF="$(readlink "$SELF")"; case "$SELF" in /*) ;; *) SELF="$d/$SELF";; esac; done
 BIN_DIR="$(cd -P "$(dirname "$SELF")" && pwd)"
+# Stop has 20 seconds before the app gives up on it, and loading the library used to spend them
+# choosing between Codex installs: `codex --version` for each, up to 10 s apiece, again after every
+# Codex update. Stop never calls Codex, so it does not choose. On 9 Nov a Stop ran past the ceiling
+# that way and came back with no words at all: "Could not stop the current answer."
+SUPERVISOR_CODEX_PREFER_NEWEST=0
 . "$BIN_DIR/supervisor-lib.sh"
 
 PROJ="$(canon_path "${1:?usage: worker-withdraw.sh <project-dir> <message-id>}")"

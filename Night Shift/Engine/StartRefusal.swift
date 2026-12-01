@@ -9,6 +9,12 @@ nonisolated enum StartRefusal {
     /// Claude Code sat on its sign-in screen, and the start was rolled back.
     static func needsSignIn(_ output: String) -> Bool { says(output, "handshake-blocked=login") }
 
+    /// Claude Code asked on its own screen at start, the person answered «No» or «Exit» in the
+    /// chat, and Claude closed. Their own choice, not a breakage: 1.20 took it for one (the engine
+    /// said only that Claude exited), offered a repair and reported it (18 Nov). The engine says so
+    /// only for an answer Bulava recorded as a refusal; any other exit stays `exited`, a breakage.
+    static func closedAfterAnswer(_ output: String) -> Bool { says(output, "handshake-blocked=declined") }
+
     /// The folder is a workspace of repositories, a git store or a piece of a repository — the
     /// engine will not make git there, and the start was refused before anything was touched.
     static func notAProject(_ output: String) -> Bool { says(output, "start-refused=folder") }

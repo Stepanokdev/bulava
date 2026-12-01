@@ -129,6 +129,19 @@ done
   ! { [ -s "$cfg2" ] && jq -e '.permissions.deny // [] | index("Bash(git push:*)")' "$cfg2" >/dev/null; } \
     && [ -z "$(server_bash_refusal "git push")" ]
 ) && ok "off a server neither layer exists" || bad "a terminal or the app got a server's denials"
+check "a server worker signs no commit as Claude"  'jq -e ".attribution == {\"commit\":\"\",\"pr\":\"\"} and .includeCoAuthoredBy == false" "$cfg" >/dev/null'
+(
+  unset SUPERVISOR_PROFILE SUPERVISOR_UNATTENDED SUPERVISOR_COMMIT_ATTRIBUTION
+  mkdir -p "$TMP/wsinst3"
+  cfg3="$(worker_settings_for "$TMP/wsinst3" "$TMP/proj")"
+  ! { [ -s "$cfg3" ] && jq -e 'has("attribution")' "$cfg3" >/dev/null; }
+) && ok "off a server Claude Code keeps its own attribution" || bad "the Mac's commits lost their attribution"
+(
+  export SUPERVISOR_COMMIT_ATTRIBUTION=1
+  mkdir -p "$TMP/wsinst4"
+  cfg4="$(worker_settings_for "$TMP/wsinst4" "$TMP/proj")"
+  ! jq -e 'has("attribution")' "$cfg4" >/dev/null
+) && ok "SUPERVISOR_COMMIT_ATTRIBUTION=1 keeps it on a server" || bad "attribution could not be kept on a server"
 
 echo "===== a bridge's identifiers and text ====="
 check "a tracker key is a task id"              'valid_task_id PRJ-123 && valid_task_id a.b_c-1'

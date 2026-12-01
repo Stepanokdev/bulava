@@ -146,6 +146,52 @@ check "said in words" 'grep -q "питав щось на своєму екран
 check "with what the screen showed" 'grep -q "Enter to confirm" "$TMP/out"'
 check "nothing left running" '! tmux has-session -t "$SES" 2>/dev/null'
 
+# 18 Nov, 1.20: the screen was shown in the chat, the person answered, Claude closed — and the start
+# said «Claude завершився одразу після старту» with nothing of the screen and «за 12s» for a start
+# that had waited much longer, so the app repaired the person's own answer and reported it. Only a
+# refusal Bulava recorded makes it the person's doing; a screen that vanished unanswered, or a «Yes»
+# Claude fell over after, stays a breakage — now with what was asked.
+#   $1 = what Bulava recorded as the answer ("" = nothing)  $2 = the key that reaches Claude
+answer_and_close() {
+  rm -f "$TMP/rc"
+  started=$(date +%s)
+  start_in_background SUPERVISOR_SCREEN_ANSWER_WAIT=60
+  check "the screen is waiting for an answer" 'wait_for 15 "[ -f \"\$IDIR/screen-wait.json\" ]"'
+  sleep 6
+  # What the app does as it answers: the choice first, then the key.
+  [ -n "$1" ] && jq -nc --arg a "$1" '{at: (now|floor), answer: $a}' > "$IDIR/screen-answer.json"
+  tmux send-keys -t "$SES" "$2"
+  check "it ends" 'wait_for 30 "[ -f \"\$TMP/rc\" ]"'
+  elapsed=$(( $(date +%s) - started ))
+  check "refused" '[ "$(cat "$TMP/rc" 2>/dev/null)" != 0 ]'
+  check "with the question it was asked, though the pane is gone" \
+        'grep -q "No, disable external imports" "$TMP/out" && grep -q "Enter to confirm" "$TMP/out"'
+  said="$(sed -nE 's/.*(чекав|run-id за) ([0-9]+)s.*/\2/p' "$TMP/out" | head -1)"
+  check "the start's real wait is said, not the three-second budget (said ${said:-nothing})" \
+        '[ -n "$said" ] && [ "$said" -ge 6 ] && [ "$said" -le "$elapsed" ]'
+  check "the answer is not left for the next start" '[ ! -f "$IDIR/screen-answer.json" ]'
+  check "nothing left running" '! tmux has-session -t "$SES" 2>/dev/null'
+  for f in "$IDIR"/watchdog.pid; do [ -f "$f" ] && kill "$(cat "$f")" 2>/dev/null; done
+}
+forget_run() { rm -rf "$IDIR"; rm -f "$SUPERVISOR_STATE_DIR/night-mode"; }
+
+echo "===== answered «no» in Bulava: Claude closes, and it is the person's answer ====="
+answer_and_close "No, disable external imports" Escape
+check "the cause is the refusal" 'grep -q "^handshake-blocked=declined$" "$TMP/out"'
+check "said in words, with the answer" 'grep -q "відповіли «No, disable external imports»" "$TMP/out" && ! grep -q "одразу після старту" "$TMP/out"'
+forget_run
+
+echo "===== the screen vanished with no answer: still a Claude that exited ====="
+answer_and_close "" x
+check "not taken for the person's answer" 'grep -q "^handshake-blocked=exited$" "$TMP/out" && ! grep -q "declined" "$TMP/out"'
+forget_run
+
+echo "===== answered «yes» and Claude fell over: still a Claude that exited ====="
+answer_and_close "Yes, allow external imports" y
+check "not taken for the person's answer" 'grep -q "^handshake-blocked=exited$" "$TMP/out" && ! grep -q "declined" "$TMP/out"'
+check "the answer is said, for the repair" 'grep -q "після відповіді «Yes, allow external imports»" "$TMP/out"'
+forget_run
+
 echo "===== an automation's run has nobody to answer, and does not wait ====="
 rm -f "$TMP/rc"
 started=$(date +%s)

@@ -11624,6 +11624,22 @@
         }
       }
     },
+    "Claude Code closed after its question at start was answered, so this was not sent. Send it again and the question will come back." : {
+      "localizations" : {
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Claude Code закрылся после ответа на свой вопрос при старте, поэтому сообщение не отправлено. Отправь его ещё раз — вопрос появится снова."
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Claude Code закрився після відповіді на своє питання під час старту, тож повідомлення не надіслано. Надішли його ще раз — питання повернеться."
+          }
+        }
+      }
+    },
     "Claude Code asked something on its own screen while starting, and it was not answered in time. Send the message again and the question will be here." : {
       "extractionState" : "stale",
       "localizations" : {

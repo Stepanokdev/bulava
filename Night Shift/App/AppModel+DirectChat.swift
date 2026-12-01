@@ -1734,6 +1734,10 @@ extension AppModel {
             failChat(chatID, String(localized: "Claude Code is not signed in on this Mac, so this was not sent. Sign in and send it again."), .needsYou)
             return true
         }
+        if StartRefusal.closedAfterAnswer(output) {
+            failChat(chatID, String(localized: "Claude Code closed after its question at start was answered, so this was not sent. Send it again and the question will come back."), .needsYou)
+            return true
+        }
         if let tool = StartRefusal.missingTool(output) {
             toolBlocked[chatID] = tool
             failChat(chatID, StartRefusal.missingToolMessage(tool), .needsYou)
@@ -2140,11 +2144,12 @@ extension AppModel {
                 sessionID: sessionID, branch: binding.branch, runID: binding.activeRunID,
                 language: settings.workLanguageName,
                 title: chat.title, originalRequest: chat.firstMessage)
-            if let published {
+            switch published {
+            case .success(let published):
                 conversations.addReport(published, to: chatID)
                 if opensWhenDone { openChatReport(path: published, title: chat.title) }
-            } else {
-                failChat(chatID, String(localized: "Could not generate the report."), .unexpected("chat.report_failed"))
+            case .failure(let failure):
+                failChat(chatID, String(localized: "Could not generate the report."), .unexpected(failure.code))
             }
             // The report attempt is over (succeeded or not). A job's run can now let its session go:
             // `settle` kicks off both the report and `releaseJobSession`, but the latter bails while a

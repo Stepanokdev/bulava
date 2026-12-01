@@ -395,7 +395,8 @@ extension AppModel {
         }
         let answeredAt = Date()
         noteScreenAnswer(chatID: entry.chatID, at: answeredAt)
-        let result = await client.answerTerminalQuestion(session: holding.session, expected: pending, answer: t)
+        let result = await client.answerTerminalQuestion(session: holding.session, expected: pending, answer: t,
+                                                         slug: holding.slug)
         guard result.ok else {
             let detail = (result.stderr.isEmpty ? result.stdout : result.stderr)
                 .trimmingCharacters(in: .whitespacesAndNewlines)

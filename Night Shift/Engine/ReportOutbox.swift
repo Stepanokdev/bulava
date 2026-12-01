@@ -11,7 +11,19 @@ import Foundation
 /// turns sending off whatever the setting says. A test host never reaches the real server.
 actor ReportOutbox {
 
-    static let shared = ReportOutbox(file: AppSupport.root.appendingPathComponent("report-outbox.json"))
+    static let shared = ReportOutbox(file: sharedFile())
+
+    /// A test host never sends, but it did queue: into the same folder the developer's own Bulava
+    /// reads, which then sent everything a test had staged as its own failures — 8 copies of a
+    /// test's "git worktree add failed" reached the server on 9 Nov, and 50 more were waiting.
+    /// A test host's queue lives and dies with that process.
+    nonisolated static func sharedFile(environment: [String: String] = ProcessInfo.processInfo.environment) -> URL {
+        if isTestHost(environment) {
+            return FileManager.default.temporaryDirectory
+                .appendingPathComponent("bulava-test-report-outbox-\(ProcessInfo.processInfo.processIdentifier).json")
+        }
+        return AppSupport.root.appendingPathComponent("report-outbox.json")
+    }
 
     static let capacity = 50
     static let defaultsKey = "BulavaReportsURL"
@@ -39,15 +51,14 @@ actor ReportOutbox {
     nonisolated static var endpoint: URL? {
         let raw = ProcessInfo.processInfo.environment["BULAVA_REPORTS_URL"]
             ?? UserDefaults.standard.string(forKey: defaultsKey)
-        guard let raw else { return isTestHost ? nil : defaultEndpoint }
+        guard let raw else { return isTestHost(ProcessInfo.processInfo.environment) ? nil : defaultEndpoint }
         guard raw.lowercased() != "off", let url = URL(string: raw),
               url.scheme == "https" || url.host == "127.0.0.1" else { return nil }
         return url
     }
 
-    private nonisolated static var isTestHost: Bool {
-        let env = ProcessInfo.processInfo.environment
-        return env["XCTestConfigurationFilePath"] != nil || env["XCTestBundlePath"] != nil
+    private nonisolated static func isTestHost(_ env: [String: String]) -> Bool {
+        env["XCTestConfigurationFilePath"] != nil || env["XCTestBundlePath"] != nil
             || env["XCTestSessionIdentifier"] != nil
     }
 

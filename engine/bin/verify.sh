@@ -4,6 +4,7 @@ BIN_DIR="$(cd -P "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SELF="${BASH_SOURCE[0]}"; while [ -L "$SELF" ]; do d="$(cd -P "$(dirname "$SELF")" && pwd)"; SELF="$(readlink "$SELF")"; case "$SELF" in /*) ;; *) SELF="$d/$SELF";; esac; done
 BIN_DIR="$(cd -P "$(dirname "$SELF")" && pwd)"
 . "$BIN_DIR/supervisor-lib.sh"
+. "$BIN_DIR/lib/check-reuse.sh"
 
 PROJ="$(canon_path "${1:?usage: verify.sh <project-dir> <session-id> [instance-dir] [base-sha]}")"
 SID="${2:-adhoc}"
@@ -28,12 +29,21 @@ FINAL_MODE=0
 if [ "${VERIFY_FINAL:-0}" = 1 ]; then FINAL_MODE=1; SKIP_STACKS=1; fi
 
 CRIT_JSON=""   # accumulates JSON objects, comma-separated
-add_criterion() {  # $1 crit  $2 command  $3 exit_code  $4 artifact  $5 status  $6 note
-  local obj; obj="$(jq -n --arg c "$1" --arg cmd "$2" --argjson ec "${3:-0}" \
-    --arg art "${4:-}" --arg st "$5" --arg note "${6:-}" \
-    '{criterion:$c,command:$cmd,exit_code:$ec,artifact:$art,status:$st,note:$note}')"
+# $7 is how long the step took, in milliseconds, for a step that ran; $8 a JSON object merged in
+# (a pass taken from an earlier round says where it came from). Both are additive: a reader that does
+# not know them reads the same criterion as before.
+add_criterion() {  # $1 crit  $2 command  $3 exit_code  $4 artifact  $5 status  $6 note  [$7 duration_ms]  [$8 extra json]
+  local obj extra="${8:-}"; [ -n "$extra" ] || extra='{}'
+  obj="$(jq -n --arg c "$1" --arg cmd "$2" --argjson ec "${3:-0}" \
+    --arg art "${4:-}" --arg st "$5" --arg note "${6:-}" --arg ms "${7:-}" --argjson extra "$extra" \
+    '{criterion:$c,command:$cmd,exit_code:$ec,artifact:$art,status:$st,note:$note}
+     + (if ($ms | test("^[0-9]+$")) then {duration_ms:($ms|tonumber)} else {} end) + $extra')"
   CRIT_JSON="${CRIT_JSON:+$CRIT_JSON,}$obj"
 }
+last_criterion_status() { printf '[%s]' "$CRIT_JSON" | jq -r '.[-1].status // ""' 2>/dev/null; }
+now_ms() { perl -MTime::HiRes=time -e 'printf "%d", time()*1000' 2>/dev/null || printf '%s000' "$(date +%s)"; }
+drop_last_criterion() { CRIT_JSON="$(printf '[%s]' "$CRIT_JSON" | jq -c '.[:-1][]' 2>/dev/null | paste -sd, -)"; }
+VERIFY_T0="$(now_ms)"
 
 redact() {  # mask obvious secrets in a captured log (portable: perl -i)
   local f="$1"; [ -f "$f" ] || return 0
@@ -78,14 +88,17 @@ run_step() {  # $1 criterion  $2 timeout ; then the command + args
   # registered after it was never run and never appeared in the evidence. Not failed, not skipped:
   # absent. A registered check that can vanish without a trace is worse than no check at all,
   # because the report then reads as complete.
+  local t0 ms; t0="$(now_ms)"
   ( cd "${STEP_DIR:-$PROJ}" && perl -e 'alarm shift; exec @ARGV' "$to" "$@" ) >"$log" 2>&1 </dev/null; ec=$?
+  ms=$(( $(now_ms) - t0 )); [ "$ms" -ge 0 ] 2>/dev/null || ms=0
+  LAST_STEP_LOG="$log"
   case "$ec" in
     0)   status=pass ;;
     142) status=inconclusive; note="timed out after ${to}s" ;;   # SIGALRM
     *)   status=fail ;;
   esac
   redact "$log"
-  add_criterion "$crit" "$*" "$ec" "$log" "$status" "$note"
+  add_criterion "$crit" "$*" "$ec" "$log" "$status" "$note" "$ms"
 }
 
 NOBASE=0   # a run's instance with no base commit: suites run, a full-tree build does not (see below)
@@ -448,6 +461,7 @@ for _tdir in tests engine/tests; do
   # it proves is proved outside a review round, by tests/run-all.sh and the publishing check.
   _rcdir="$EVIDENCE_DIR/shell-rc-$(printf '%s' "$_tdir" | tr '/' '-')"
   _log="$EVIDENCE_DIR/$(slugify "shell suite ($_tdir)").log"
+  _sh_t0="$(now_ms)"
   ( export SUPERVISOR_TEST_SKIP="${SUPERVISOR_TEST_SKIP:-} test-export-suite.sh"
     printf '%s\n' "$_sel" | perl -e 'alarm shift; exec @ARGV' "$SH_TO" bash -c '
       . "$0"; run_shell_suite "$1" "$2" "$3"' "$BIN_DIR/verify-suite-lib.sh" "$PROJ" "$_tdir" "$_rcdir" ) </dev/null >"$_log.driver" 2>&1; _ec=$?
@@ -476,11 +490,11 @@ for _tdir in tests engine/tests; do
     echo "cached (passed before on identical inputs): $_cached_n" >> "$_log"
   fi
   if [ "$_ec" = 142 ] && [ "$_ran_n" -lt "$_selected_n" ]; then
-    add_criterion "shell suite ($_tdir)" "bash tests" 142 "$_log" inconclusive "timed out after ${SH_TO}s; $_note"
+    add_criterion "shell suite ($_tdir)" "bash tests" 142 "$_log" inconclusive "timed out after ${SH_TO}s; $_note" "$(( $(now_ms) - _sh_t0 ))"
     continue
   fi
   if [ -z "$_failed" ]; then
-    add_criterion "shell suite passes ($_tdir)" "bash tests" 0 "$_log" pass "$_note"
+    add_criterion "shell suite passes ($_tdir)" "bash tests" 0 "$_log" pass "$_note" "$(( $(now_ms) - _sh_t0 ))"
     continue
   fi
   # Red. Which of these were red before this change?
@@ -510,9 +524,9 @@ $_tdir/$_tn"; done
   fi
   { echo; echo "baseline ($BASE_SHA): red at base too →${_pre:- none}; new →${_new:- none}"; } >> "$_log"
   if [ -n "$_new" ]; then
-    add_criterion "shell suite passes ($_tdir)" "bash tests" 1 "$_log" fail "new failures:${_new}${_pre:+; red at base too (not counted):$_pre}; $_note"
+    add_criterion "shell suite passes ($_tdir)" "bash tests" 1 "$_log" fail "new failures:${_new}${_pre:+; red at base too (not counted):$_pre}; $_note" "$(( $(now_ms) - _sh_t0 ))"
   else
-    add_criterion "shell suite: no new failures vs base ($_tdir)" "bash tests" 0 "$_log" pass "red at base too, excluded:${_pre}; $_note"
+    add_criterion "shell suite: no new failures vs base ($_tdir)" "bash tests" 0 "$_log" pass "red at base too, excluded:${_pre}; $_note" "$(( $(now_ms) - _sh_t0 ))"
   fi
 done
 
@@ -649,7 +663,72 @@ if [ -f "$CHECKS_FILE" ]; then
     _to_max="${SUPERVISOR_ADD_CHECK_TIMEOUT_MAX:-7200}"; case "$_to_max" in ''|*[!0-9]*) _to_max=7200 ;; esac
     case "$_to" in ''|*[!0-9]*) _to="$STEP_TO" ;; esac
     [ "$_to" -gt "$_to_max" ] && _to="$_to_max"
-    run_step "$_crit" "$_to" "${_argv[@]}"
+    # Where it runs: the folder it was registered in, when that is the project or one of the run's
+    # repositories (a check registered from a nested repository runs there, and its relative paths
+    # mean what they meant when it was written); anything else runs in the project, as it always did.
+    _rundir="$(check_run_dir "$_line" "$PROJ" "$IDIR")"
+    # What it reads, and the digests of those trees before it runs. A pass from an earlier round of
+    # this run, on the same inputs, stands (lib/check-reuse.sh); never in the final pass, never for a
+    # check registered --always, never in a folder with no base.
+    _rid=""; _rdig=""; _rinputs=()
+    if [ "$FINAL_MODE" = 0 ] && [ -d "$IDIR" ]; then
+      while IFS= read -r _ri; do [ -n "$_ri" ] && _rinputs+=("$_ri"); done < <(check_reuse_inputs "$_line" "$PROJ" "$IDIR" "$_rundir")
+      [ "${#_rinputs[@]}" -gt 0 ] && { _rdig="$(check_reuse_digests "${_rinputs[@]}" 2>/dev/null)" || _rdig=""; }
+      if check_reuse_on && [ -n "$BASE_SHA" ] && [ -n "$_rdig" ] \
+         && [ "$(printf '%s' "$_line" | jq -r '.always // false' 2>/dev/null)" != true ]; then
+        _rid="$(check_reuse_id "$_line")"
+      fi
+      if [ -n "$_rid" ] && _rrec="$(check_reuse_find "$IDIR" "$_rid" "$BASE_SHA" "$_rdig")"; then
+        _rround="$(printf '%s' "$_rrec" | jq -r '.round // empty')"
+        _rwhen="$(printf '%s' "$_rrec" | jq -r '.at | strftime("%Y-%m-%d %H:%M UTC")' 2>/dev/null)"
+        _rnames="$(printf '%s' "$_rdig" | jq -r 'keys | map(split("/") | last) | join(", ")')"
+        add_criterion "$_crit" "$(printf '%s' "$_line" | jq -r '(.argv // []) | map(tostring) | join(" ")')" 0 \
+          "$(printf '%s' "$_rrec" | jq -r '.log')" pass \
+          "not re-run: passed${_rround:+ in round $_rround}${_rwhen:+ at $_rwhen}, and nothing it reads has changed since ($_rnames: same tree)" \
+          0 "$(printf '%s' "$_rrec" | jq -c '{reused:{round:(.round // null), at:.at, duration_ms:(.duration_ms // null), inputs:.inputs, log:.log}}')"
+        # Counts for the repositories it is about, as a pass that ran would.
+        if [ -n "$_x_by_checks" ]; then
+          while IFS= read -r _xd; do
+            [ -n "$_xd" ] || continue
+            check_line_about "$_line" "$_xd" && _x_covered="$_x_covered$_xd"$'\n'
+          done <<EOF_BYCHECKS_R
+$_x_by_checks
+EOF_BYCHECKS_R
+        fi
+        continue
+      fi
+    fi
+    # A result is about the trees it ran on. When they moved while it ran, it proves nothing about
+    # either: it runs once more on the trees as they are, and if they move again it is inconclusive.
+    _rmoved=0
+    for _rtry in 1 2; do
+      LAST_STEP_LOG=""
+      STEP_DIR="$_rundir"; run_step "$_crit" "$_to" "${_argv[@]}"; unset STEP_DIR
+      [ -n "$_rdig" ] || break
+      _rafter="$(check_reuse_digests "${_rinputs[@]}" 2>/dev/null)" || _rafter=""
+      [ "$_rafter" = "$_rdig" ] && break
+      if [ "$_rtry" = 1 ] && [ -n "$_rafter" ]; then
+        drop_last_criterion; _rdig="$_rafter"; continue
+      fi
+      _rmoved=1
+      CRIT_JSON="$(printf '[%s]' "$CRIT_JSON" | jq -c '.[:-1][], (.[-1] | .status = "inconclusive"
+          | .note = "the repositories it reads changed while it ran, twice: its result proves nothing about either tree")' \
+          | paste -sd, -)"
+      break
+    done
+    # Kept for the next round only when it passed on trees that stood still.
+    if [ -n "$_rid" ]; then
+      if [ "$_rmoved" = 0 ] && [ "$(last_criterion_status)" = pass ] && [ -n "$LAST_STEP_LOG" ] && [ -f "$LAST_STEP_LOG" ]; then
+        check_reuse_store "$IDIR" "$_rid" "$(jq -nc --arg b "$BASE_SHA" --argjson d "$_rdig" \
+            --arg r "${VERIFY_ROUND:-}" --argjson at "$(date +%s)" \
+            --argjson ms "$(printf '[%s]' "$CRIT_JSON" | jq '.[-1].duration_ms // null')" \
+            --arg c "$_crit" --arg run "$(check_reuse_run_id "$IDIR")" \
+            '{criterion:$c, base_sha:$b, run_id:$run, inputs:$d, at:$at, duration_ms:$ms} + (if $r == "" then {} else {round:($r|tonumber? // $r)} end)')" \
+          "$LAST_STEP_LOG" || true
+      else
+        check_reuse_forget "$IDIR" "$_rid"
+      fi
+    fi
     # A repository left to the worker's checks is verified once one about it reached a verdict.
     if [ -n "$_x_by_checks" ]; then
       case "$(last_criterion_status)" in
@@ -695,12 +774,13 @@ UNTOUCHED_JSON=false; [ "$UNTESTED" = 1 ] && UNTOUCHED_JSON=true
 EVIDENCE_JSON="$EVIDENCE_DIR/evidence.json"
 HEAD_SHA="$(resolve_base_sha "$PROJ")"
 TREE_DIGEST="$(work_tree_digest "$PROJ" 2>/dev/null || echo "")"
-jq -n --argjson crit "[${CRIT_JSON}]" --arg proj "$PROJ" --arg sid "$SID" --arg base "$BASE_SHA" --arg stacks "$STACKS" --arg vprofile "$VPROFILE" --arg head "$HEAD_SHA" --arg tree "$TREE_DIGEST" \
+VERIFY_MS=$(( $(now_ms) - VERIFY_T0 )); [ "$VERIFY_MS" -ge 0 ] 2>/dev/null || VERIFY_MS=0
+jq -n --argjson crit "[${CRIT_JSON}]" --argjson vms "$VERIFY_MS" --arg proj "$PROJ" --arg sid "$SID" --arg base "$BASE_SHA" --arg stacks "$STACKS" --arg vprofile "$VPROFILE" --arg head "$HEAD_SHA" --arg tree "$TREE_DIGEST" \
       --argjson elsewhere "$ELSEWHERE_JSON" --argjson elsewhere_digests "$ELSEWHERE_DIGESTS" --argjson untouched "$UNTOUCHED_JSON" '
   {project_dir:$proj, session_id:$sid, base_sha:$base, head_sha:$head, work_tree_digest:$tree, stacks:($stacks|split(" ")|map(select(.!=""))),
    verification_profile:$vprofile,
    primary_untouched:$untouched, unverified_elsewhere:$elsewhere, unverified_elsewhere_digests:$elsewhere_digests,
-   criteria:$crit,
+   criteria:$crit, duration_ms:$vms,
    overall_status: (
      # "pass" ONLY when at least one criterion actually passed and nothing failed/was inconclusive.
      # An empty or all-"skipped" set is NOT a pass — it means nothing was verified → inconclusive,

@@ -988,6 +988,7 @@ compose_task_prompt() {   # stdout = full injected task
   printf '  %s "що саме доводиться" -- <команда, що виходить з 0 лише коли твердження істинне>\n' "$idir/add-check"
   printf '  Статус береться з коду виходу, команду читає рев'"'"'юер. Це не спосіб оголосити щось доведеним.\n'
   printf '  Довга перевірка: --timeout <секунди> перед назвою. Важка (повний CI на десятки хвилин): --final — виконається один раз, коли рев'"'"'ю прийме роботу, а не перед кожним раундом. Неправильну чи зайву прибери: --remove "назва"; усі — --list.\n'
+  printf '  Перевірка, що вже пройшла, у наступному раунді не перезапускається, поки не змінились репозиторії, які її команда називає шляхом. Якщо вона залежить від живого сервісу, бази чи конфігурації поза git — --always. Те, що піднімає стек, збирає образи чи запускає браузер проти живого бекенда, реєструй з --final.\n'
   # Checks the previous task registered, set aside when this one began (pipeline.sh record_dispatch).
   # Named, with the way back, only in the brief of the task they were set aside for.
   if [ -s "$idir/checks-set-aside.json" ] \
@@ -1979,7 +1980,7 @@ inject_task() {
 # the message sent the person to reinstall hooks that were fine. The screen is read before the hooks
 # are suspected, because a screen on display is proof and a missing file is only a likelihood.
 #   $1 = the pane's text   $2 = slug      prints one of:
-#   onboarding | login | trust | adddir | mcp | hooks | exited | unknown   (and await_handshake: screen)
+#   onboarding | login | trust | adddir | mcp | hooks | exited | unknown   (and await_handshake: screen, declined)
 handshake_blocker() {
   local pane="${1:-}" slug="${2:-}" ws="$SUP_STATE/worker-settings.json" hook screen
   screen="$(handshake_screen "$pane")"
@@ -2045,7 +2046,7 @@ handshake_screen() {
   esac
 }
 
-handshake_blocker_says() {  # $1=cause  $2=pane text  $3=instance dir
+handshake_blocker_says() {  # $1=cause  $2=pane text  $3=instance dir  $4=the answer given (declined)
   local cause="$1" pane="${2:-}" project=""
   [ -n "${3:-}" ] && project="$(cat "$3/project" 2>/dev/null || true)"
   case "$cause" in
@@ -2057,12 +2058,17 @@ handshake_blocker_says() {  # $1=cause  $2=pane text  $3=instance dir
                 echo "   Claude Code питає, чи додати до сесії теку${added:+ «${added}»} (--add-dir), а у фоні відповісти нікому. Так питає Claude Code від 2.1.327 про кожну теку, якій ще не довіряли. Теку запусків рушій позначає довіреною сам перед стартом; якщо питання про іншу теку, довір її: night-shift trust <тека>" ;;
     mcp)        echo "   Claude Code питає, чи вмикати MCP-сервери цього проєкту${project:+ «${project}»}, а у фоні відповісти нікому. Вирішити можна кнопкою в Булаві або тут: night-shift mcp-decide \"${project:-.}\" enable|skip" ;;
     hooks)      echo "   Стартовий хук рушія не встановлено: у $SUP_STATE/worker-settings.json немає safety-check.sh, або файлу, на який він вказує. Перевстанови рушій: bash install.sh" ;;
-    exited)     echo "   Claude завершився одразу після старту." ;;
+    exited)     if [ -n "${4:-}" ]; then
+                  echo "   Claude закрився після відповіді «$4» на питання свого екрана."
+                else
+                  echo "   Claude завершився одразу після старту."
+                fi ;;
     screen)     echo "   Claude Code питав щось на своєму екрані, і ніхто не відповів, поки старт чекав." ;;
+    declined)   echo "   Claude Code питав щось на своєму екрані, на питання відповіли «${4:-ні}», і після цієї відповіді він закрився. Надішли повідомлення ще раз, і питання повернеться." ;;
     *)          echo "   Claude запущено, але до роботи він так і не дійшов." ;;
   esac
   case "$cause" in
-    exited|unknown|screen)
+    exited|unknown|screen|declined)
       [ -n "$pane" ] || return 0
       echo "   Останнє на його екрані:"
       printf '%s\n' "$pane" | sed '/^[[:space:]]*$/d' | tail -n 6 | sed 's/^/     │ /' ;;
@@ -2071,6 +2077,7 @@ handshake_blocker_says() {  # $1=cause  $2=pane text  $3=instance dir
 
 await_handshake() {  # $1=instance dir  $2=slug (for the log)  $3=seconds (default SUPERVISOR_HANDSHAKE_WAIT)
   local idir="${1:-}" slug="${2:-}" waited="${3:-${SUPERVISOR_HANDSHAKE_WAIT:-0}}" i=0 ses pane asked=0
+  local started asked_pane=""
   local answer_wait="${SUPERVISOR_SCREEN_ANSWER_WAIT:-600}"
   [ -n "$slug" ] || slug="$(basename "${idir:-unknown}")"
   ses="$(session_name "$slug")"
@@ -2080,6 +2087,10 @@ await_handshake() {  # $1=instance dir  $2=slug (for the log)  $3=seconds (defau
   # not waited for — the start is rolled back as before and the screen named in the log.
   [ "${SUPERVISOR_UNATTENDED:-}" = 1 ] && answer_wait=0
   [ "$waited" -gt 0 ] || return 0
+  started="$(date +%s)"
+  # Bulava writes what the person chose here when it answers the start's screen. Not ours to keep
+  # from an earlier start.
+  rm -f "$idir/screen-answer.json"
   while [ "$i" -lt "$waited" ]; do
     [ -f "$idir/handshake-ok" ] && break
     # Nothing left to wait for: Claude is gone, or it sits on a screen of its own that no hook runs
@@ -2098,6 +2109,9 @@ await_handshake() {  # $1=instance dir  $2=slug (for the log)  $3=seconds (defau
           && mv -f "$idir/screen-wait.json.tmp" "$idir/screen-wait.json"
         echo "$(date '+%F %T') [night-shift] Claude is asking on its own screen at start — shown to the director ($slug)" >> "$SUP_STATE/supervisor.log"
       fi
+      # Kept: if the answer makes Claude exit, the pane goes with it, and this is all that is left
+      # of what was asked.
+      asked_pane="$pane"
       asked=$((asked + 1))
       [ "$asked" -ge "$answer_wait" ] && break
       sleep 1; continue
@@ -2119,13 +2133,34 @@ await_handshake() {  # $1=instance dir  $2=slug (for the log)  $3=seconds (defau
     echo "$(date '+%F %T') [night-shift] run-id handshake confirmed after ${i}s ($slug)" >> "$SUP_STATE/supervisor.log"
     return 0
   fi
-  local cause
+  local cause elapsed=$(( $(date +%s) - started ))
   pane="$(tmux capture-pane -p -t "$ses" -S -80 2>/dev/null || true)"
   cause="$(handshake_blocker "$pane" "$slug")"
   [ "$cause" = unknown ] && handshake_screen_asks "$pane" && cause=screen
   [ "$cause" = screen ] && handshake_screen_adddir "$pane" && cause=adddir
-  echo "⚠️ хуки не підтвердили run-id за ${waited}s — робота може піти без нагляду." >&2
-  handshake_blocker_says "$cause" "$pane" "$idir" >&2
+  # Claude asked on its screen and then was gone. The pane went with it, so this used to read as
+  # «Claude завершився одразу після старту» with no screen and the twelve-second budget for a start
+  # that had waited minutes (18 Nov, 1.20). What was asked is kept now, and so is the answer, when
+  # Bulava gave one: it writes the person's choice to screen-answer.json as it sends the keys.
+  # Only a choice that says no — «No…», «Exit», «Cancel», Esc — makes this the person's own doing.
+  # A screen that vanished unanswered, or a «Yes» after which Claude fell over, is still a breakage.
+  local answer=""
+  if [ "$asked" -gt 0 ] && [ -z "$pane" ] && { [ "$cause" = exited ] || [ "$cause" = unknown ]; }; then
+    pane="$asked_pane"
+    answer="$(jq -r '.answer // empty | tostring' "$idir/screen-answer.json" 2>/dev/null | head -n 1 | cut -c1-120)"
+    if [ -n "$answer" ] && answer_declines "$answer"; then
+      cause=declined
+    else
+      cause=exited
+    fi
+  fi
+  rm -f "$idir/screen-answer.json"
+  if [ "$cause" = declined ]; then
+    echo "⚠️ Claude Code закрився після відповіді «${answer}» на питання свого екрана (старт чекав ${elapsed}s)." >&2
+  else
+    echo "⚠️ хуки не підтвердили run-id за ${elapsed}s — робота може піти без нагляду." >&2
+  fi
+  handshake_blocker_says "$cause" "$pane" "$idir" "$answer" >&2
   echo "handshake-blocked=$cause" >&2
   echo "$(date '+%F %T') [night-shift] WARN run-id handshake NOT confirmed ($slug): $cause" >> "$SUP_STATE/supervisor.log"
   # The pane is the only witness, and the rollback that follows kills it — so what it showed is
@@ -2137,6 +2172,12 @@ await_handshake() {  # $1=instance dir  $2=slug (for the log)  $3=seconds (defau
     return 1
   fi
   return 0
+}
+
+# Whether a choice on one of Claude Code's screens says no: its label starts with a refusal, or it is
+# the Esc that such a screen offers to cancel or exit with. $1 = the answer as Bulava sent it.
+answer_declines() {
+  printf '%s' "${1:-}" | grep -Eiq '^[[:space:]]*(no|exit|quit|cancel|decline|deny|reject|esc|escape)([^[:alnum:]]|$)'
 }
 
 # How long a resume waits for its handshake: its own budget, never shorter than a fresh start's, and
@@ -6103,8 +6144,17 @@ browser_mcp_names() {   # $1=project dir
 # same way: they drive his real, signed-in browser too.
 worker_settings_for() {   # $1=instance dir $2=project dir → the settings path to hand the worker
   local idir="$1" d="$2" base="$SUP_STATE/worker-settings.json" f out unattended=false deny='[]' own=false tools
-  local noweb=false srvdeny='[]'
+  local noweb=false srvdeny='[]' noattr=false
   f="$(mcp_decisions_file "$d")"
+  # Claude Code signs every commit and pull request it writes ("Co-Authored-By: Claude …"). A client's
+  # repository is not the place for it: a factory's projects forbid AI attribution, and people stripped
+  # the trailers by hand after three tasks in a row (Nov 2026). Off on a server, as Claude Code's own
+  # setting; SUPERVISOR_COMMIT_ATTRIBUTION=1 keeps it there, =0 turns it off anywhere else too.
+  case "${SUPERVISOR_COMMIT_ATTRIBUTION:-}" in
+    0) noattr=true ;;
+    1) ;;
+    *) [ "${SUPERVISOR_PROFILE:-}" = server ] && noattr=true ;;
+  esac
   [ "${SUPERVISOR_PROFILE:-}" = server ] && srvdeny="$(server_deny_rules)"
   [ "${SUPERVISOR_UNATTENDED:-}" = 1 ] && unattended=true
   [ "${SUPERVISOR_NO_WEB:-}" = 1 ] && noweb=true
@@ -6119,7 +6169,7 @@ worker_settings_for() {   # $1=instance dir $2=project dir → the settings path
     [ -n "$deny" ] || deny='["mcp__chrome-devtools","mcp__claude-in-chrome"]'
   fi
   if [ ! -s "$f" ] && [ "$unattended" = false ] && [ "$own" = false ] && [ "$tools" = '[]' ] \
-     && [ "$noweb" = false ] && [ "$srvdeny" = '[]' ]; then
+     && [ "$noweb" = false ] && [ "$srvdeny" = '[]' ] && [ "$noattr" = false ]; then
     [ -f "$base" ] && printf '%s\n' "$base"
     return 0
   fi
@@ -6141,7 +6191,8 @@ worker_settings_for() {   # $1=instance dir $2=project dir → the settings path
   # over them, so naming his own Chrome here gets nobody into it.
   { if [ -f "$base" ]; then cat "$base"; else echo '{}'; fi; } \
     | jq --slurpfile dec "$f" --argjson unattended "$unattended" --argjson own "$own" --argjson deny "$deny" \
-         --argjson tools "$tools" --argjson noweb "$noweb" --argjson envadd "$envadd" --argjson srvdeny "$srvdeny" '
+         --argjson tools "$tools" --argjson noweb "$noweb" --argjson envadd "$envadd" --argjson srvdeny "$srvdeny" \
+         --argjson noattr "$noattr" '
         (($dec[0] // {}) as $d
          | .enabledMcpjsonServers = (((.enabledMcpjsonServers // []) + ($d.enabled // [])) | unique)
          | .disabledMcpjsonServers = (((.disabledMcpjsonServers // []) + ($d.disabled // [])) | unique))
@@ -6157,7 +6208,8 @@ worker_settings_for() {   # $1=instance dir $2=project dir → the settings path
             | .disableClaudeAiConnectors = true
           else . end
         | if ($srvdeny | length) > 0 then .permissions.deny = (((.permissions.deny // []) + $srvdeny) | unique) else . end
-        | if ($envadd | length) > 0 then .env = ((.env // {}) + $envadd) else . end' \
+        | if ($envadd | length) > 0 then .env = ((.env // {}) + $envadd) else . end
+        | if $noattr then .attribution = {commit: "", pr: ""} | .includeCoAuthoredBy = false else . end' \
       > "$out" 2>/dev/null && { printf '%s\n' "$out"; return 0; }
   [ -f "$base" ] && printf '%s\n' "$base"
   return 0
