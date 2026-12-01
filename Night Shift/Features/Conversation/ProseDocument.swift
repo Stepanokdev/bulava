@@ -711,10 +711,16 @@ nonisolated private struct ProseTextWriter {
         let columns = rows.map { $0.children.count }.max() ?? 0
         guard columns > 0 else { return }
 
+        // A table with collapsed borders asks every block of a cell's paragraph for its table, and a
+        // quote around the table is not a table block: AppKit raised `-[NSTextBlock table]:
+        // unrecognized selector` and the app went down. Inside another block the borders stay
+        // apart, and each cell draws only its own lines, so every line is still drawn once.
+        let nested = !context.blocks.isEmpty
+
         let table = NSTextTable()
         table.numberOfColumns = columns
         table.layoutAlgorithm = .automaticLayoutAlgorithm
-        table.collapsesBorders = true
+        table.collapsesBorders = !nested
         table.hidesEmptyCells = false
         if context.indent > 0 {
             table.setWidth(context.indent, type: .absoluteValueType, for: .margin, edge: .minX)
@@ -729,6 +735,11 @@ nonisolated private struct ProseTextWriter {
                                             startingColumn: c, columnSpan: 1)
                 cell.setBorderColor(ProseInk.line)
                 cell.setWidth(1, type: .absoluteValueType, for: .border)
+                if nested {
+                    // The line on the left is the cell before's, the line above is the row above's.
+                    if c > 0 { cell.setWidth(0, type: .absoluteValueType, for: .border, edge: .minX) }
+                    if r > 0 { cell.setWidth(0, type: .absoluteValueType, for: .border, edge: .minY) }
+                }
                 cell.setWidth(5, type: .absoluteValueType, for: .padding, edge: .minY)
                 cell.setWidth(5, type: .absoluteValueType, for: .padding, edge: .maxY)
                 cell.setWidth(9, type: .absoluteValueType, for: .padding, edge: .minX)
