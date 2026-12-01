@@ -311,6 +311,49 @@ nonisolated final class ProseSelectsAsOneTests: XCTestCase {
         XCTAssertEqual(board.string(forType: .string), expected)
     }
 
+    /// A table inside a quote is drawn. A table with collapsed borders asks every block of a
+    /// cell's paragraph for its table, and the quote around it is not a table block: drawing one
+    /// took the app down with `-[NSTextBlock table]: unrecognized selector`.
+    @MainActor
+    func testATableInsideAQuoteIsDrawn() throws {
+        let answer = "> До таблиці.\n>\n> | A | B |\n> |---|---|\n> | один | два |\n>\n> Після таблиці."
+        let segment = try XCTUnwrap(Self.textSegment(answer))
+        var cells = Set<[Int]>()
+        var collapsing = 0
+        segment.attributed.enumerateAttribute(.paragraphStyle, in: NSRange(location: 0, length: segment.attributed.length)) { value, _, _ in
+            guard let style = value as? NSParagraphStyle, let cell = style.textBlocks.last as? NSTextTableBlock else { return }
+            XCTAssertTrue(style.textBlocks.first is ProseQuoteBlock, "the table stays inside the quote")
+            cells.insert([cell.startingRow, cell.startingColumn])
+            if cell.table.collapsesBorders { collapsing += 1 }
+        }
+        XCTAssertEqual(cells, [[0, 0], [0, 1], [1, 0], [1, 1]], "every cell of the two rows is in the table")
+        // Drawing a collapsing table here would end the test run, not fail this test.
+        guard collapsing == 0 else { return XCTFail("\(collapsing) cells of a table inside a quote collapse their borders") }
+
+        let view = ProseNSTextView.make()
+        view.load(segment)
+        // The height the chat gives it, so the table's last row and bottom border are drawn too.
+        let height = view.fittingHeight(width: 600)
+        XCTAssertGreaterThan(height, 0)
+        view.setFrameSize(NSSize(width: 600, height: height))
+        let bitmap = try XCTUnwrap(view.bitmapImageRepForCachingDisplay(in: view.bounds))
+        view.cacheDisplay(in: view.bounds, to: bitmap)
+    }
+
+    /// A table outside any block keeps its collapsed borders: only a table inside another block
+    /// draws its lines apart.
+    func testATableOutsideAQuoteCollapsesItsBorders() throws {
+        let segment = try XCTUnwrap(Self.textSegment("| A | B |\n|---|---|\n| один | два |"))
+        var cells = 0
+        segment.attributed.enumerateAttribute(.paragraphStyle, in: NSRange(location: 0, length: segment.attributed.length)) { value, _, _ in
+            guard let style = value as? NSParagraphStyle, let cell = style.textBlocks.last as? NSTextTableBlock else { return }
+            XCTAssertEqual(style.textBlocks.count, 1)
+            XCTAssertTrue(cell.table.collapsesBorders)
+            cells += 1
+        }
+        XCTAssertEqual(cells, 4)
+    }
+
     // MARK: - Helpers
 
     private static func textSegment(_ markdown: String) -> ProseTextSegment? {
