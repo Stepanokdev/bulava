@@ -61,9 +61,29 @@ check "write into \$SUP_STATE denied (broad)" 'is_deny "$(gate "$SUPERVISOR_STAT
 # The one place in control state the worker MUST be able to write: the report drop the app's own
 # directive names ("put everything HERE … reports/<task8>"). It was denied, and a run only delivered
 # its report by going around the gate through the shell.
+# The folder is the one this dispatch names (dispatch.json report_key). The test's state dir sits
+# under /var/folders, which the broad fence lets through as scratch: before 1.20.12 that hid that a
+# server (state in ~/.claude/supervisor) refused the very same write (factory runs, 12 and 18 Nov).
+printf '{"id":"f82a2d17-0000","report_key":"f82a2d17"}' > "$IDIR/dispatch.json"
 check "report drop reports/<task8> ALLOWED" \
                                             'is_allow "$(gate "$SUPERVISOR_STATE_DIR/reports/f82a2d17/report.json")"'
 check "report asset in the drop ALLOWED"    'is_allow "$(gate "$SUPERVISOR_STATE_DIR/reports/f82a2d17/after-1.png")"'
+check "Write tool into the drop ALLOWED"    'is_allow "$(TOOL=Write gate "$SUPERVISOR_STATE_DIR/reports/f82a2d17/report.json")"'
+check "another dispatch's report folder DENIED" \
+                                            'is_deny "$(gate "$SUPERVISOR_STATE_DIR/reports/deadbeef/report.json")"'
+check "'..' out of the drop DENIED"         'is_deny "$(gate "$SUPERVISOR_STATE_DIR/reports/f82a2d17/../deadbeef/report.json")"'
+check "\$IDIR/upload (an automation's output folder) ALLOWED" \
+                                            'is_allow "$(TOOL=Write gate "$IDIR/upload/site/runs/r1/index.html")"'
+check "\$IDIR/upload/../dispatch.json DENIED" 'is_deny "$(gate "$IDIR/upload/../dispatch.json")"'
+mkdir -p "$IDIR/upload" "$SUPERVISOR_STATE_DIR/reports/f82a2d17"
+ln -sf "$IDIR/dispatch.json" "$IDIR/upload/link.json"
+check "a symlink in upload to a control file DENIED" 'is_deny "$(gate "$IDIR/upload/link.json")"'
+ln -sfn "$IDIR" "$SUPERVISOR_STATE_DIR/reports/f82a2d17/up"
+check "a linked folder in the drop leading to \$IDIR DENIED" \
+                                            'is_deny "$(gate "$SUPERVISOR_STATE_DIR/reports/f82a2d17/up/dispatch.json")"'
+rm -f "$IDIR/upload/link.json" "$SUPERVISOR_STATE_DIR/reports/f82a2d17/up" "$IDIR/dispatch.json"
+check "with no dispatch.json the drop is DENIED" \
+                                            'is_deny "$(gate "$SUPERVISOR_STATE_DIR/reports/f82a2d17/report.json")"'
 # …and the supervisor's OWN artifacts under the instance dir stay denied, carve-out or not.
 check "\$IDIR/reports still denied"          'is_deny "$(gate "$IDIR/reports/review.json")"'
 

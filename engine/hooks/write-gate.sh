@@ -144,10 +144,50 @@ broad_fence() {
   deny "запис поза межами репозиторію задачі ($abs) — по інших файлах передай через report-finding, не редагуй напряму"
 }
 
-case "$abs/" in
-  "$SUP_C"/reports/*) : ;;
-  "$IDIR_C"/*|"$SUP_C"/*) deny "заборонено писати в керуючий стан ($IDIR)" ;;
-esac
+# Two folders the run is TOLD to write into, so Write and Edit may: its own report folder
+# (`reports/<report_key>`, named by the dispatch, which says "write report.json there") and
+# `$IDIR/upload`, which automation briefs name for a run's output. Before this, the case let
+# `reports/*` past the control-state deny only for `broad_fence` to refuse it as outside the repo:
+# the dispatch's own manifest could not be written (factory runs, 12 and 18 Nov), and the worker wrote it
+# through Bash instead, where no gate looks. The key comes from `dispatch.json` in the run's folder,
+# which the worker cannot write; another dispatch's folder stays closed. A target that is itself a
+# symlink is followed, so a link planted inside an open folder does not lead out of it.
+physical_path() {    # $1 → where a write to it would land: parent folder resolved, links followed
+  local p="$1" n=0 dir base l
+  while :; do
+    dir="$(dirname "$p")"; base="$(basename "$p")"
+    [ -d "$dir" ] && dir="$(cd "$dir" 2>/dev/null && pwd -P)" || dir="$(abs_target / "$dir")"
+    p="$dir/$base"
+    [ -L "$p" ] || break
+    n=$((n + 1)); [ "$n" -le 8 ] || return 1
+    l="$(readlink "$p")" || return 1
+    case "$l" in /*) p="$l" ;; *) p="$dir/$l" ;; esac
+  done
+  printf '%s' "$p"
+}
+
+own_output_dir() {   # → 0 when $abs lies inside an open output folder of this run
+  local rk dirs=() d t
+  rk="$(jq -r '.report_key // empty' "$IDIR/dispatch.json" 2>/dev/null)"
+  case "$rk" in ''|*/*|.|..) ;; *) dirs+=("$SUP_C/reports/$rk") ;; esac
+  dirs+=("$IDIR_C/upload")
+  t="$(physical_path "$abs")" || return 1
+  for d in "${dirs[@]}"; do
+    case "$t/" in "$d"/?*) return 0 ;; esac
+  done
+  return 1
+}
+
+# Matched on the written path AND on where the write would land: a link inside the repo or a
+# scratch folder that points into the run's state is the state.
+abs_phys="$(physical_path "$abs" 2>/dev/null)" || abs_phys="$abs"
+for _p in "$abs" "$abs_phys"; do
+  case "$_p/" in
+    "$SUP_C"/reports/*|"$IDIR_C"/upload/*) own_output_dir && exit 0
+      deny "заборонено писати в керуючий стан ($IDIR): відкриті лише тека звіту цього диспатчу і $IDIR/upload" ;;
+    "$IDIR_C"/*|"$SUP_C"/*) deny "заборонено писати в керуючий стан ($IDIR)" ;;
+  esac
+done
 
 ENGINE_ROOT="$(cd "$HOOK_DIR/.." 2>/dev/null && pwd -P || echo "$HOOK_DIR/..")"
 # The engine is fenced because a worker inside SOMEBODY ELSE's project has no business editing the

@@ -6471,6 +6471,25 @@ plain_folder_run() {   # $1 = instance dir
   [ -n "$sig" ] && signature_verifies "plain-folder|$slug" "$sig"
 }
 
+# A run that began in his plain folder and made it a git repository itself (`git init`, a baseline
+# commit, then the work: a chat on 1 Dec). `plain_folder_run` no longer holds — the folder has commits,
+# and a skipped review must not be licensed by an old signature — but the run has no base-sha either,
+# because there was no git when it started. The copy taken at the start is its base: the first commit
+# may already hold all of the work, so measuring from it would miss exactly what is owed a review.
+plain_folder_became_git() {   # $1 = instance dir → 0 when this run started plain and has a copy to measure from
+  local idir="${1:-}" slug sig proj
+  [ -n "$idir" ] || return 1
+  [ -s "$idir/base-sha" ] && return 1
+  plain_shadow_present "$idir" 2>/dev/null || return 1
+  slug="$(basename "$idir")"
+  proj="$(cat "$idir/project" 2>/dev/null)"
+  [ -n "$proj" ] && [ "$(slug_for "$(canon_path "$proj")")" = "$slug" ] || return 1
+  control_tampered "$idir" && return 1
+  [ -n "$(git -C "$proj" rev-list -n 1 --all 2>/dev/null)" ] || return 1
+  sig="$(jq -r '.signature // empty' "$(plain_folder_file "$slug")" 2>/dev/null)"
+  [ -n "$sig" ] && signature_verifies "plain-folder|$slug" "$sig"
+}
+
 # What the worker is told when it starts on top of the director's uncommitted work.
 #
 # The snapshot keeps the review honest, but it cannot stop the worker from repeating the original

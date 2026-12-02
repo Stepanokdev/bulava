@@ -1271,7 +1271,13 @@ PLAIN_RUN=0
 [ -n "${IDIR_SCOPE:-}" ] && plain_folder_run "$IDIR_SCOPE" && PLAIN_RUN=1
 # Signed as plain, whatever the repositories inside it say below: the folder around them has no git
 # of its own, and what changed in it is read from its copy (lib/plain-shadow.sh) either way.
-PLAIN_SIGNED="$PLAIN_RUN"
+PLAIN_SIGNED="$PLAIN_RUN"; PLAIN_GIT=0
+# …and so is a run that started plain and ran `git init` there: never skipped (PLAIN_RUN stays 0),
+# but measured from the copy taken at its start, since it has no base commit (`plain_folder_became_git`).
+if [ "$PLAIN_RUN" = 0 ] && [ -n "${IDIR_SCOPE:-}" ] && plain_folder_became_git "$IDIR_SCOPE"; then
+  PLAIN_SIGNED=1; PLAIN_GIT=1
+  log "plain folder made a git repository during the run — measured from the copy taken at its start"
+fi
 # A plain folder is a job's only while it holds no code the run wrote. Repositories inside it — an
 # app, its server and its site, each a checkout of its own — are reviewed like any run's: one
 # workspace built two apps, a site and a backend in one, and no review ever read a line.
@@ -1335,8 +1341,9 @@ if [ "${SUPERVISOR_OUTCOME_PROTOCOL:-1}" = 1 ] && [ -n "${IDIR_SCOPE:-}" ] && [ 
         emit_review_json COMPLETE FAIL needs-user "worker declared: failed"; $oc_reset 2>/dev/null || true
         mark_done needs-user; log "outcome: failed → needs-user (no review round)"; exit 0 ;;
       succeeded_no_change|succeeded_research)
-        # A plain folder's run has no base to measure against: its success is settled below.
-        if [ "$PLAIN_RUN" = 1 ]; then
+        # A plain folder's run has no base to measure against: its success is settled below — and so
+        # is one that made the folder a git repository itself (measured from the copy, PLAIN_GIT).
+        if [ "$PLAIN_RUN" = 1 ] || [ "$PLAIN_GIT" = 1 ]; then
           :
         elif [ -n "$BASE_SHA" ] && git -C "$cwd" cat-file -e "$BASE_SHA" 2>/dev/null \
            && oc_diff="$(git -C "$cwd" diff "$BASE_SHA" --stat 2>/dev/null)" \
@@ -1603,6 +1610,18 @@ if [ "${PLAIN_SIGNED:-0}" = 1 ] && [ "${SUPERVISOR_OUTCOME_PROTOCOL:-1}" = 1 ] &
       fi
     else
       PLAIN_ADVANCE=1
+      # A folder the run made a git repository, with no code changed against the copy, is settled
+      # like the plain folder it was: there is nothing for a reviewer to read either way.
+      # Not when the code changed in a repository inside it: the copy leaves those out, and they are
+      # reviewed like any run's work.
+      if [ "$PLAIN_GIT" = 1 ]; then
+        _pg_nested="$(extra_repos_changed "$IDIR_SCOPE" 2>/dev/null || true)"
+        if [ -n "$_pg_nested" ]; then
+          log "plain folder made a git repository: code changed in repositories inside it ($(printf '%s' "$_pg_nested" | tr '\n' ' ')) — reviewed like any run"
+        else
+          PLAIN_RUN=1
+        fi
+      fi
       [ "$_pf_declared" = succeeded_changes ] && log "plain folder: only prose changed since the run began — the declared outcome stands"
     fi
   elif [ "$_pf_declared" = succeeded_changes ]; then
@@ -2186,14 +2205,19 @@ Right after the header lines, answer every id above on a line of its own, exactl
   T1: FIXED
   T2: OPEN — what is still wrong and what done looks like
   T3: SAME AS T1        (when two ids are one defect described twice; answer it under T1)
-An id you do not answer counts as still open. VERDICT: PASS needs every id FIXED.
+  T4: OUTSIDE — what it needs   (only when NO edit of this report can meet it: it asks for a new run,
+                                 an access this run does not have, or a past action undone)
+An id you do not answer counts as still open. VERDICT: PASS needs every id FIXED or OUTSIDE.
+OUTSIDE is not a softer OPEN: if disclosing the problem, marking a result blocked, excluding data or
+rewording a claim in the report would meet the objection, it is OPEN. An OUTSIDE item is shown to the
+director beside the accepted report, who decides on it; the worker is not sent back for it.
 ${_rgroup}Then, only if there are any, a numbered list of NEW defects — ones not on the list above. Tag each:
 [acceptance_failure] when it is grounds for FAIL by the criteria (a claim without a source, a source
 that does not support it, a question from the task left unanswered, invented numbers), or
 [regression_from_patch] when an edit since the last reading introduced it; anything else — wording,
 one more source that would be nice, depth — is [related_improvement] and does not hold the report
 back; [spec_conflict] when the report does what the task explicitly asked and the objection is to the
-task itself (quote it). A defect blocks a report by what it changes for its reader: an answer, a number or a conclusion the task asked for. Precision that leaves those intact — a time off by minutes, which of two files backs a fact the report also backs elsewhere, the form of a citation — is [related_improvement]. End each tagged line with REACH: ordinary (a reader of this report meets it),
+task itself (quote it); [outside_report] when no edit of the report can meet it (as OUTSIDE above). A defect blocks a report by what it changes for its reader: an answer, a number or a conclusion the task asked for. Precision that leaves those intact — a time off by minutes, which of two files backs a fact the report also backs elsewhere, the form of a citation — is [related_improvement]. End each tagged line with REACH: ordinary (a reader of this report meets it),
 data-loss, or rare (it takes an unusual reading to meet it); an item marked REACH: rare does not hold
 the report back.
 Do not read the report again looking for new depth; the full reading is done.
@@ -2231,7 +2255,11 @@ saying what is wrong and what would fix it, most important first. Tag each: [acc
 it is grounds for FAIL by the criteria; [related_improvement] for anything else (wording, one more
 source, depth) — it does not hold the report back; [spec_conflict] when the report does what the task
 explicitly asked and your objection is to the task itself (quote the task's words) — that is for the
-task's author to answer, not for the worker to change. End each line with REACH: ordinary (a reader of
+task's author to answer, not for the worker to change; [outside_report] when no edit of this report can
+meet the objection — it asks for a new run, an access this run lacks, or a past action undone (if
+disclosing it, marking a result blocked or excluding data in the report would meet it, it is
+[acceptance_failure]) — it is shown to the director beside the report, the worker is not sent back
+for it. End each line with REACH: ordinary (a reader of
 this report meets it), data-loss, or rare (it takes an unusual reading to meet it);
 an item marked REACH: rare does not hold the report back."
   review_stage reviewing
@@ -2285,7 +2313,7 @@ $review"
   if [ "$_rcomplete" = 1 ] && [ -n "$_rverdict" ]; then
     _rtmp="$(mktemp "${TMPDIR:-/tmp}/review-answer.XXXXXX")"; printf '%s\n' "$review" > "$_rtmp"
     if [ "$_rfix" = 1 ]; then
-          _lres="$(python3 "$BIN_DIR/lib/review-ledger.py" apply "$LEDGER_F" "$_rtmp" "[]" 2>>"$CODEX_LOG")"; _lrc=$?
+          _lres="$(LEDGER_OUTSIDE=1 python3 "$BIN_DIR/lib/review-ledger.py" apply "$LEDGER_F" "$_rtmp" "[]" 2>>"$CODEX_LOG")"; _lrc=$?
           rm -f "$_rtmp"
       if [ "$_lrc" != 0 ]; then
         log "the report's review ledger could not be read or written (exit $_lrc) — nothing is accepted on it"
@@ -2333,7 +2361,7 @@ $(python3 "$BIN_DIR/lib/review-ledger.py" open "$LEDGER_F" 2>/dev/null)"
   fi
   if [ "$_rcomplete" = 1 ] && [ "$_rverdict" = FAIL ]; then
     _rnum=$(printf '%s\n' "$review" | grep -cE '^[[:space:]]*[0-9]+[.)]' 2>/dev/null || true)
-    _rblk=$(printf '%s\n' "$review" | grep -E '^[[:space:]]*[0-9]+[.)]' 2>/dev/null | grep -vcE '\[(related_improvement|pre_existing)\]' || true)
+    _rblk=$(printf '%s\n' "$review" | grep -E '^[[:space:]]*[0-9]+[.)]' 2>/dev/null | grep -vcE '\[(related_improvement|pre_existing|outside_report)\]' || true)
     _radv=0
     if [ "$_rfix" = 1 ]; then
       [ "${_ropen:-1}" -eq 0 ] && [ "${_rblk:-0}" -eq 0 ] && _radv=1
@@ -2353,6 +2381,18 @@ $(python3 "$BIN_DIR/lib/review-ledger.py" open "$LEDGER_F" 2>/dev/null)"
     run_final_checks || { _rverdict=FAIL; log "report review: the final checks did not pass — the report goes back"; }
   fi
   if [ "$_rverdict" = PASS ]; then
+    # What no edit of the report could meet ([outside_report] now, OUTSIDE on the ledger): accepted
+    # with those notes, which go to the director beside the report instead of round after round to
+    # the worker (two factory reports, 26 Nov and 1 Dec). Read before the ledger goes below.
+    _rout="$(python3 "$BIN_DIR/lib/review-ledger.py" outside "$LEDGER_F" 2>/dev/null | grep . || true)"
+    if [ -n "$_rout" ]; then
+      ACCEPTED_WITH_NOTES=1
+      review="$review
+
+[GATE] Прийнято із зауваженнями, які правкою звіту не виконати (потрібен новий прогін, доступ або скасування вже зробленої дії) — вирішує директор:
+$_rout"
+      log "report review: accepted with $(printf '%s\n' "$_rout" | grep -c .) objection(s) outside the report, shown beside it"
+    fi
     # Before the counts and the list go, as for code. Checked after them, a pass the guard refused
     # started the next review at round 1 again, and nothing ever reached the report's limit: a server
     # ticket (24 Nov 2026) was declared 189 times in six hours on a repository nobody could read.
@@ -2361,7 +2401,8 @@ $(python3 "$BIN_DIR/lib/review-ledger.py" open "$LEDGER_F" 2>/dev/null)"
     emit_review_json COMPLETE PASS passed "$review"
     piece_after_pass && exit 0
     $oc_reset 2>/dev/null || true
-    mark_done passed
+    if [ -n "$_rout" ]; then mark_done passed "Прийнято із зауваженнями"
+    else mark_done passed; fi
     exit 0
   fi
   _next=$((rounds + 1)); echo "$_next" > "$rounds_file"
@@ -2388,6 +2429,11 @@ $(python3 "$BIN_DIR/lib/review-ledger.py" open "$LEDGER_F" 2>/dev/null)"
       exit 0
     fi
     ACCEPTED_WITH_NOTES=1
+    _rout="$(python3 "$BIN_DIR/lib/review-ledger.py" outside "$LEDGER_F" 2>/dev/null | grep . || true)"
+    [ -n "$_rout" ] && review="$review
+
+[GATE] Зауваження, які правкою звіту не виконати (потрібен новий прогін, доступ або скасування вже зробленої дії) — вирішує директор:
+$_rout"
     emit_review_json COMPLETE FAIL passed "$review"
     rm -f "$rounds_file" "$STATE_DIR/rounds-meta-$RUN_KEY" "$STATE_DIR/rounds-findings-$RUN_KEY" "$LEDGER_F" 2>/dev/null || true
     log "report review FAIL at its limit ($_next/$_rmax_text) — accepted with the reviewer's notes, as the task asked"
@@ -2413,9 +2459,18 @@ $(python3 "$BIN_DIR/lib/review-ledger.py" open "$LEDGER_F" 2>/dev/null)"
   emit_review_json COMPLETE FAIL "remediation" "$review"
   gate_event gate.reportReview retrying "Звіт повернуто · зауважень: $_rf" \
     "$(jq -nc --argjson r "$_next" --argjson m "$(rounds_max_json "$_rmax")" --argjson f "${_rf:-0}" '{round:$r, max:$m, findings:$f}')"
+  # An objection no edit of the report can meet is kept on the ledger for the director (shown when the
+  # report is accepted, either way) and not handed to the worker as something to fix.
+  _rback="$(printf '%s\n' "$review" | grep -vE '^[[:space:]]*[0-9]+[.)].*\[outside_report\]' \
+            | grep -vE '^[[:space:]]*[-*•]?[[:space:]]*\**[TN][0-9]+\**[[:space:]]*[:—–-][[:space:]]*\**OUTSIDE')"
+  _rkept="$(python3 "$BIN_DIR/lib/review-ledger.py" outside "$LEDGER_F" 2>/dev/null | grep -c . || true)"
+  case "$_rkept" in ''|*[!0-9]*) _rkept=0 ;; esac
+  [ "$_rkept" -gt 0 ] && _rback="$_rback
+
+(Зауважень, які правкою звіту не виконати: $_rkept. Вони збережені для директора й покажуться поряд зі звітом — їх не виправляй.)"
   jq -n --arg reason "🌙 Рецензент звіту не прийняв його (коло $_next$(rounds_unlimited "$_rmax" || printf ' з %s' "$_rmax")):
 
-$review
+$_rback
 
 Виправ звіт за цими пунктами — без вигаданих джерел і цифр — і заяви результат ще раз." \
     '{decision: "block", reason: $reason}'
@@ -2459,7 +2514,7 @@ if [ -n "${IDIR_SCOPE:-}" ]; then
   [ -n "$EXTRA_CHANGED" ] && log "changes outside the primary folder: $(printf '%s' "$EXTRA_CHANGED" | tr '\n' ' ')"
 fi
 
-if git -C "$cwd" rev-parse --git-dir >/dev/null 2>&1; then
+if [ "$PLAIN_REVIEW" = 0 ] && git -C "$cwd" rev-parse --git-dir >/dev/null 2>&1; then
   if [ -n "$BASE_SHA" ] && git -C "$cwd" cat-file -e "$BASE_SHA" 2>/dev/null; then
     changed="$(git -C "$cwd" diff "$BASE_SHA" --stat 2>/dev/null)$(worker_untracked "$cwd" "${IDIR_SCOPE:-}")$EXTRA_CHANGED"
     if [ -z "$changed" ]; then
@@ -2499,6 +2554,17 @@ rm -f "$STATE_DIR/outcome-nudge-$RUN_KEY" 2>/dev/null || true
 # and no review — a bounded number of times (SUPERVISOR_SERVER_UNDECLARED_MAX), after which it is
 # judged as before. A stop with nothing in the tree never gets here: the outcome protocol above asks
 # and then parks it. An open piece has its own rule, above.
+# A summary is marked as a draft by a word that says so: «DRAFT — mobile results pending», «[DRAFT]
+# …», «ЧЕРНЕТКА: …». Not by the word inside code: a factory fix on 19 Nov was about the DRAFT status itself, its
+# summary named `status=DRAFT` and `ONLY_DRAFT_PILOTING_REQUEST_CAN_BE_EDITED_MSG`, and the worker had
+# to rewrite the summary without the word to be heard. So code spans and fenced blocks are dropped,
+# and the word counts only at the start of a line (after brackets or emphasis) or right before a dash
+# or colon, never joined to `_` or `=`. Only at the start: «Виправлено перехід зі статусу DRAFT: …» and
+# «DRAFT.md updated» and «DRAFT-only requests …» are hand-ins (a hyphen is a separator only after a space), «DRAFT — …», «[DRAFT] …», «**ЧЕРНЕТКА** …» and a bare «DRAFT» are not.
+summary_marked_draft() {   # stdin: the summary → 0 when it is marked as a draft
+  awk '/^[[:space:]]*```/{f=!f; next} !f' | sed 's/`[^`]*`//g' \
+    | grep -Eq '^[[:space:]*_>#(\[]*(DRAFT|ЧЕРНЕТКА|ЧЕРНОВИК)([]*_)]+([[:space:]]|$)|[[:space:]]*(—|–|:)|[[:space:]]+-|[[:space:]]*$)'
+}
 server_undeclared_reason() {   # → why this stop is not a hand-in, or nothing when it is one
   local f="$IDIR_SCOPE/outcome.json" r rid cur
   [ -s "$f" ] || { printf 'no outcome declared'; return 0; }
@@ -2506,8 +2572,7 @@ server_undeclared_reason() {   # → why this stop is not a hand-in, or nothing 
   [ -z "$cur" ] || [ "$rid" = "$cur" ] || { printf 'the outcome on disk is from another run'; return 0; }
   r="$(jq -r '.result // empty' "$f" 2>/dev/null)"
   case "$r" in succeeded_*) ;; *) printf 'no outcome declared'; return 0 ;; esac
-  jq -r '.summary // ""' "$f" 2>/dev/null | grep -Eq '(^|[^[:alpha:]])(DRAFT|ЧЕРНЕТКА|ЧЕРНОВИК)([^[:alpha:]]|$)' \
-    && printf 'the declared summary is marked DRAFT'
+  jq -r '.summary // ""' "$f" 2>/dev/null | summary_marked_draft && printf 'the declared summary is marked DRAFT'
   return 0
 }
 if [ "${SUPERVISOR_PROFILE:-}" = server ] && [ -n "${IDIR_SCOPE:-}" ] && [ "${PLAIN_RUN:-0}" = 0 ] \

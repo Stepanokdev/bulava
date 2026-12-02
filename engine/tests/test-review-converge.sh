@@ -317,6 +317,69 @@ VERDICT: FAIL
 rungate
 check "a report's [spec_conflict] parks it for the task's author" '! blocked && done_is needs-user && [ "$(task_get "$TID" .state)" = needs_input ] && task_get "$TID" .question.text | grep -q "Use only 2025 figures"'
 
+echo "===== a report's objection no edit of the report can meet (factory reports, 26 Nov and 1 Dec) ====="
+report_case
+answer single "STATE: COMPLETE
+VERDICT: FAIL
+1. [outside_report] a clean review run with every fetch in a throwaway clone is needed; the fetch in the reviewed checkout already happened REACH: ordinary"
+rungate
+check "an [outside_report] item alone does not send the report back" 'done_is passed && ! blocked'
+check "it is shown beside the accepted report" 'jq -r ".accepted_with_notes, .summary // .review // \"\"" "$IDIR/reports/review.json" 2>/dev/null | grep -q true && grep -rq "throwaway clone" "$IDIR/reports/review.json"'
+check "the first reading offers the tag"       'grep -q "\[outside_report\]" "$CALLS.single.prompt"'
+
+report_case
+answer single "STATE: COMPLETE
+VERDICT: FAIL
+1. [acceptance_failure] criterion 5 needs a clean run with fetches confined to a throwaway clone REACH: ordinary
+2. [outside_report] the 6 test orgs deleted earlier cannot be restored REACH: ordinary"
+rungate
+check "with an ordinary defect beside it the report goes back" 'blocked && ! done_is passed'
+answer single "STATE: COMPLETE
+VERDICT: FAIL
+T1: OUTSIDE — only a new run in a throwaway clone can meet it; the report already discloses the fetch"
+rungate
+check "a fix check may close an item as OUTSIDE"         'done_is passed && ! blocked'
+check "both objections are shown beside the report"     'grep -q "throwaway clone" "$IDIR/reports/review.json" && grep -q "test orgs" "$IDIR/reports/review.json"'
+check "the fix check was told what OUTSIDE means"       'grep -q "T4: OUTSIDE" "$CALLS.single.prompt"'
+
+report_case
+answer single "STATE: COMPLETE
+VERDICT: FAIL
+1. [acceptance_failure] \"grew 40%\" — the source says 14% REACH: ordinary"
+rungate
+answer single "STATE: COMPLETE
+VERDICT: FAIL
+T1: OUTSIDE"
+rungate
+check "OUTSIDE with no reason closes nothing"            'blocked && ! done_is passed'
+
+LG="$(mktemp)"; AN="$(mktemp)"
+printf '1. [acceptance_failure] null deref in a.ts REACH: ordinary\n' > "$AN"
+python3 "$ROOT/bin/lib/review-ledger.py" init "$LG" "$AN" "[]" one >/dev/null
+printf 'STATE: COMPLETE\nVERDICT: FAIL\nT1: OUTSIDE — needs another run\n' > "$AN"
+python3 "$ROOT/bin/lib/review-ledger.py" apply "$LG" "$AN" "[]" >/dev/null
+check "code review cannot close a defect as OUTSIDE"     '[ "$(python3 "$ROOT/bin/lib/review-ledger.py" count "$LG")" = 1 ]'
+rm -f "$LG" "$AN"
+
+echo "===== a mixed report review: only what the report can fix goes back; the rest reaches the director at the limit ====="
+report_case
+jq '.pipeline_gates.reportMaxRounds = 2 | .pipeline_gates.reportAtLimit = "accept"' "$IDIR/dispatch.json" > "$FAKE/d.tmp" && mv "$FAKE/d.tmp" "$IDIR/dispatch.json"
+answer single "STATE: COMPLETE
+VERDICT: FAIL
+1. [acceptance_failure] \"grew 40%\" — the source says 14% REACH: ordinary
+2. [outside_report] the archived orgs cannot be restored; only a new run would show it REACH: ordinary"
+rungate
+_back="$(printf '%s' "$GATE_OUT" | jq -r .reason)"
+check "the worker is sent the defect it can fix"        'printf "%s" "$_back" | grep -q "the source says 14%"'
+check "but not the objection outside the report"        '! printf "%s" "$_back" | grep -q "archived orgs"'
+check "and is told one is kept for the director"        'printf "%s" "$_back" | grep -q "збережені для директора"'
+answer single "STATE: COMPLETE
+VERDICT: FAIL
+T1: OPEN — still 40%"
+rungate
+check "accepted at the limit"                            'done_is passed'
+check "the earlier outside objection is shown with it"  'grep -q "archived orgs" "$IDIR/reports/review.json"'
+
 echo "===== a late verdict and the attempt record ====="
 mkcase "PRJ-$RANDOM"
 task_on_stop "$IDIR"

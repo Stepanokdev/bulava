@@ -45,11 +45,14 @@ skipped() {
 # pressed the button: `test-report-finding.sh` recorded a finding into the live run instead of
 # refusing outside one, and three suites read a usage guard the machine had tuned. So every test is
 # started with the engine's own variables removed — except the one that belongs to this runner.
+# The gate's own exports count too: a final check runs inside the gate, which has exported the live
+# run's event ids (`RUN_EVENT_*`) and ledger key (`LEDGER_*`); inherited, a suite's events were bound
+# to the live run and its review ledgers continued it (2 Dec: two suites red only as a final check).
 SCRUB=()
 while IFS='=' read -r _name _rest; do
   case "$_name" in
     SUPERVISOR_TEST_JOBS|SUPERVISOR_TEST_SKIP|SUPERVISOR_TEST_CACHE|SUPERVISOR_TEST_CACHE_DIR) ;;
-    SUPERVISOR_*|ORCHESTRATOR_*|IDIR|BULAVA_*)
+    SUPERVISOR_*|ORCHESTRATOR_*|IDIR|BULAVA_*|RUN_EVENT_*|LEDGER_*)
       SCRUB=(${SCRUB[@]+"${SCRUB[@]}"} -u "$_name") ;;
   esac
 done <<EOF_ENV

@@ -64,6 +64,12 @@ found is no progress, and "churn" counts the rounds in a row where new blockers 
 count did not fall, so the gate can say why it stopped. Grouping duplicates is not progress: the
 count before a round is taken after its SAME AS lines are applied.
 
+[outside_report] is not a ledger item either, and "T1: OUTSIDE — why" closes an open one as outside:
+an objection no edit of the report can meet — it asks for a new run, an access the run does not have,
+or a past action undone (26 Nov: a `git fetch` already done; 1 Dec: test organisations already deleted). Sent
+back, it re-asked the same thing for every round left. It is shown beside the accepted report instead
+(`outside`), and the director decides on it.
+
 [spec_conflict] is not a ledger item either: the reviewer disputes something the task decided in so
 many words, and that goes to the task's author as a question (review-gate.sh), never to the worker.
 
@@ -77,7 +83,7 @@ import sys
 
 NUMBERED = re.compile(r"^\s*[0-9]+[.)]\s*(.*)$")
 BLOCKING_TAG = re.compile(r"\[(acceptance_failure|regression_from_patch)\]")
-ADVISORY = re.compile(r"\[(related_improvement|pre_existing|harness_failure|scope_violation|spec_conflict)\]")
+ADVISORY = re.compile(r"\[(related_improvement|pre_existing|harness_failure|scope_violation|spec_conflict|outside_report)\]")
 # "REACH: rare", "**REACH:** rare", "REACH — rare"; the value decides, the spelling around it does not.
 REACH = re.compile(r"\bREACH\**\s*[:—–-]\s*\**\s*(ordinary|data[-_ ]?loss|rare)\b", re.I)
 # "T1: FIXED" and nothing after it but a full stop; "T1: OPEN — why"; "T2: SAME AS T1". Anything
@@ -86,7 +92,8 @@ REACH = re.compile(r"\bREACH\**\s*[:—–-]\s*\**\s*(ordinary|data[-_ ]?loss|ra
 # (the pairs are the SAME AS lines it gave).
 DUPLICATES = re.compile(r"^\s*\**DUPLICATES:\**\s*\**(NONE|NAMED)\**\s*\.?\s*$", re.M | re.I)
 STATUS = re.compile(r"^\s*[-*•]?\s*\**([TN][0-9]+)\**\s*[:—–-]\s*\**"
-                    r"(?:(FIXED)\**\s*\.?\s*$|(OPEN)\**(?=\s*$|\s*[—–:-]|\s+[^?\s])|SAME AS\s+([TN][0-9]+)\**\s*\.?\s*$)")
+                    r"(?:(FIXED)\**\s*\.?\s*$|(OPEN)\**(?=\s*$|\s*[—–:-]|\s+[^?\s])|SAME AS\s+([TN][0-9]+)\**\s*\.?\s*$"
+                    r"|(OUTSIDE)\**\s*[—–:-]\s*(\S.*)$)")
 
 
 def read(path):
@@ -225,15 +232,35 @@ def blocking(text):
     return out
 
 
+OUTSIDE_TAG = re.compile(r"\[outside_report\]")
+
+
+def outside_items(items, text):
+    """Each numbered [outside_report] line of an answer, kept closed on the ledger to be shown later."""
+    n = sum(1 for it in items if it["id"].startswith("O"))
+    have = {it["text"] for it in items if it.get("outside")}
+    for ln in text.splitlines():
+        m = NUMBERED.match(ln)
+        if m and OUTSIDE_TAG.search(ln):
+            body = m.group(1).strip()
+            if body and body not in have:
+                n += 1
+                items.append({"id": "O%d" % n, "text": body, "open": False, "outside": "outside the report"})
+                have.add(body)
+
+
 def statuses(text):
-    """id → FIXED | OPEN | ("SAME", other id). Disagreeing lines for one id read as OPEN."""
+    """id → FIXED | OPEN | ("SAME", other id) | ("OUTSIDE", why). Disagreeing lines for one id read as OPEN."""
     st = {}
     for ln in text.splitlines():
         m = STATUS.match(ln)
         if not m:
             continue
         i = m.group(1).upper()
-        v = ("SAME", m.group(4).upper()) if m.group(4) else ("FIXED" if m.group(2) else "OPEN")
+        if m.group(5):
+            v = ("OUTSIDE", m.group(6).strip())
+        else:
+            v = ("SAME", m.group(4).upper()) if m.group(4) else ("FIXED" if m.group(2) else "OPEN")
         if i in st and st[i] != v:
             v = "OPEN"
         st[i] = v
@@ -283,10 +310,11 @@ def run(cmd, path):
     if cmd == "init":
         text = read(sys.argv[3])
         items = [{"id": "T%d" % (i + 1), "text": t, "open": True} for i, t in enumerate(blocking(text))]
+        outside_items(items, text)
         one = len(sys.argv) > 5 and sys.argv[5] == "one"
         save(path, {"items": items, "stall": 0, "churn": 0, "rounds": 0, "run": os.environ.get("LEDGER_RUN", ""), "grouped": one or len(items) <= 1,
                     "repos": snapshot(sys.argv[4] if len(sys.argv) > 4 else "")})
-        print(len(items))
+        print(sum(1 for it in items if it["open"]))
         return 0
     d = load(path)
     counted = [it for it in d["items"] if not it.get("same_as")]
@@ -294,6 +322,13 @@ def run(cmd, path):
         for it in counted:
             if it["open"]:
                 print("%s: %s" % (it["id"], it["text"]))
+        return 0
+    if cmd == "outside":
+        # What was closed as outside the report: shown beside it when it is accepted.
+        for it in counted:
+            if it.get("outside"):
+                print("%s: %s" % (it["id"], it["text"]) if it["id"].startswith("O")
+                      else "%s: %s — %s" % (it["id"], it["text"], it["outside"]))
         return 0
     if cmd == "count":
         print(sum(1 for it in counted if it["open"]))
@@ -318,7 +353,7 @@ def run(cmd, path):
         ids = {it["id"] for it in d["items"]}
         def merge_ok(it, v):
             # Only onto a known defect still open: "SAME AS" a closed one would close this one unfixed.
-            return isinstance(v, tuple) and v[1] in ids and canonical(d["items"], v[1]) != it["id"] \
+            return isinstance(v, tuple) and v[0] == "SAME" and v[1] in ids and canonical(d["items"], v[1]) != it["id"] \
                 and (by_id(d["items"], canonical(d["items"], v[1]))["open"] or not it["open"])
         # Grouping. Until one answer has said which ids are one defect, nothing on the list closes:
         # "T1: FIXED" with "T2: OPEN" may be one defect still open, and the reviewer has to see both
@@ -326,7 +361,8 @@ def run(cmd, path):
         # (DUPLICATES: NONE / NAMED) and every SAME AS it gave holds; one that points at an unknown or
         # a closed id groups nothing. A ledger written before this field existed counts as grouped.
         grouped_before = bool(d.get("grouped", True))
-        sames = [(it, st.get(it["id"])) for it in d["items"] if isinstance(st.get(it["id"]), tuple)]
+        sames = [(it, st.get(it["id"])) for it in d["items"]
+                 if isinstance(st.get(it["id"]), tuple) and st.get(it["id"])[0] == "SAME"]
         decl = DUPLICATES.search(text)
         grouped_now = grouped_before or (bool(decl) and all(merge_ok(it, v) for it, v in sames))
         # Duplicates first: T2 SAME AS T1 makes T2 follow T1 from now on.
@@ -341,8 +377,16 @@ def run(cmd, path):
         said_open = {canonical(d["items"], i) for i, v in st.items() if v == "OPEN"}
         closed = []
         for it in was_open:
-            if grouped_now and st.get(it["id"]) == "FIXED" and it["id"] not in said_open:
+            v = st.get(it["id"])
+            if grouped_now and v == "FIXED" and it["id"] not in said_open:
                 it["open"] = False
+                closed.append(it["id"])
+            elif grouped_now and isinstance(v, tuple) and v[0] == "OUTSIDE" and it["id"] not in said_open \
+                    and os.environ.get("LEDGER_OUTSIDE") == "1":
+                # Only a report's review offers this status (LEDGER_OUTSIDE): code can always be changed.
+                # No edit of the report meets it: off the list that goes back, kept to be shown.
+                it["open"] = False
+                it["outside"] = v[1]
                 closed.append(it["id"])
         n = sum(1 for it in d["items"] if it["id"].startswith("N"))
         added = []
@@ -354,6 +398,7 @@ def run(cmd, path):
             n += 1
             d["items"].append({"id": "N%d" % n, "text": t, "open": True})
             added.append("N%d" % n)
+        outside_items(d["items"], text)
         open_now = sum(1 for it in d["items"] if it["open"] and not it.get("same_as"))
         if was_open:
             # Fewer open than this round found is progress; a closing paid for with a new blocker is not.

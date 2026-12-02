@@ -301,6 +301,40 @@ printf '%s\n' "$(plain_shadow_changed_code "$GIDIR" "$G")" | grep -qx app/roulet
 declare_outcome succeeded_changes; rungate >/dev/null
 grep -qF '+const spin = () => "later"' "$CODEX_PROMPT" 2>/dev/null && ok "the next declared change is reviewed with it" || bad "the earlier code was not in the next review"
 
+echo "===== the run makes the folder a git repository (a chat, 1 Dec): still reviewed from the copy ====="
+# The worker ran `git init`, committed the untouched folder as a baseline and then its work. The run
+# has no base-sha (the folder had no git at the start), and with commits in it the folder no longer
+# counted as plain, so the copy was not read either: "succeeded_changes but no diff".
+mkcase
+( cd "$G" && git init -q && git config user.email t@t && git config user.name t && git add -A && git commit -qm baseline \
+    && printf 'const spin = () => "git-init"\n' > app/roulette.js && git commit -qam work )
+declare_outcome succeeded_changes
+out="$(rungate)"
+reviewed && ok "git init mid-run: reviewed" || bad "git init mid-run: not reviewed: $(reason "$out" 2>/dev/null || printf '%s' "$out")"
+grep -qF '+const spin = () => "git-init"' "$CODEX_PROMPT" 2>/dev/null && ok "the work committed after the baseline is in the patch" || bad "the change is not in the prompt"
+printf '%s' "$out" | grep -q 'діффу немає' && bad "told there is no diff" || ok "not told there is no diff"
+done_is passed && ok "a PASS passes" || bad "done=$(cat "$GIDIR/done" 2>/dev/null)"
+
+mkcase
+( cd "$G" && printf 'const spin = () => "first"\n' > app/roulette.js && git init -q && git config user.email t@t \
+    && git config user.name t && git add -A && git commit -qm "everything at once" )
+declare_outcome succeeded_changes; rungate >/dev/null
+grep -qF '+const spin = () => "first"' "$CODEX_PROMPT" 2>/dev/null && ok "work already inside the first commit is reviewed too" || bad "the first commit's work was missed"
+
+mkcase
+( cd "$G" && git init -q && git config user.email t@t && git config user.name t && git add -A && git commit -qm baseline )
+declare_outcome succeeded_research
+out="$(rungate)"
+done_is passed && ok "git init and nothing else: a research result stands" || bad "research after git init → $(cat "$GIDIR/done" 2>/dev/null): $out"
+
+mkcase
+( cd "$G" && git clone -q -b develop "$UP" app-ios && cd app-ios && git config user.email t@t && git config user.name t \
+    && echo "only-nested" > theme.swift && git add -A && git commit -qm nested )
+( cd "$G" && git init -q && git config user.email t@t && git config user.name t && printf 'app-ios/\n' > .gitignore \
+    && git add -A && git commit -qm baseline )
+declare_outcome succeeded_research; rungate >/dev/null
+reviewed && ok "git init at the root, code only in a repository inside: reviewed" || bad "the nested repository's code passed unreviewed ($(cat "$GIDIR/done" 2>/dev/null))"
+
 echo "===== 5. the start: a chat he sits at is copied, an automation's run is not ====="
 S="$TMP/IdeaBank"; mkdir -p "$S"; printf 'x = 1\n' > "$S/app.py"
 before="$(listing "$S")"

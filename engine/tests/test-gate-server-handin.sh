@@ -95,6 +95,27 @@ rungate s5 server >/dev/null
 check "reviewed"                           '[ -f "$CALLED" ]'
 check "the counter is cleared"             '[ ! -f "$SUPERVISOR_STATE_DIR/server-undeclared-$RID" ] || true'
 
+echo "===== server: DRAFT inside code is not a draft marker (a factory ticket, 19 Nov) ====="
+mkcase
+declare_as 'Requests in DRAFT status can be edited: `status=DRAFT`, ONLY_DRAFT_PILOTING_REQUEST_CAN_BE_EDITED_MSG'
+out="$(rungate s7 server)"
+check "reviewed, not sent back as a draft" '[ -f "$CALLED" ]'
+check "no DRAFT reason"                    '! reason "$out" | grep -q "marked DRAFT"'
+mkcase
+declare_as "ЧЕРНЕТКА: мобільні перевірки ще йдуть"
+out="$(rungate s8 server)"
+check "a Ukrainian marker still holds it"  '[ ! -f "$CALLED" ]'
+
+for _ok in "DRAFT-only requests can now be edited" "DRAFT.md updated with the new flow" "Updated DRAFT: edits work" "Виправлено перехід зі статусу DRAFT: тепер чернетку можна редагувати"; do
+  mkcase; declare_as "$_ok"; rungate "s9-$RANDOM" server >/dev/null
+  check "a hand-in, not a draft: «${_ok}»"   '[ -f "$CALLED" ]'
+done
+
+for _draft in "DRAFT — mobile results pending" "DRAFT - mobile results pending" "DRAFT: mobile pending"; do
+  mkcase; declare_as "$_draft"; rungate "s10-$RANDOM" server >/dev/null
+  check "still a draft: «${_draft}»"         '[ ! -f "$CALLED" ]'
+done
+
 echo "===== Mac profile: as before ====="
 mkcase
 rungate s6 "" >/dev/null
