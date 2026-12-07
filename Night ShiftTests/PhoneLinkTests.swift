@@ -377,14 +377,137 @@ nonisolated final class PhoneLinkTests: XCTestCase {
     @MainActor
     func testFoldersAreAddedOnTheMacOnly() async throws {
         let (phone, _, _) = try await pairedPhone()
-        for op in ["product.add", "folder.connect", "resource.add"] {
+        for op in ["folder.connect", "resource.add"] {
             let answer = try await phone.request(op, ["path": "/Users"])
             XCTAssertEqual((answer["error"] as? [String: Any])?["code"] as? String, LinkErrorCode.notOnPhone, op)
         }
+        let outside = try await phone.request("product.add", ["name": "Users", "path": "/Users"])
+        XCTAssertEqual((outside["error"] as? [String: Any])?["code"] as? String, LinkErrorCode.badRequest,
+                       "a folder outside the home folder is never connected")
         let unknown = try await phone.request("anything.else", [:])
         XCTAssertEqual((unknown["error"] as? [String: Any])?["code"] as? String, LinkErrorCode.unknownOperation)
         XCTAssertTrue(model.products.products.isEmpty)
         phone.close()
+    }
+
+    /// Another app on this Mac that cannot scan the code is handed the code as a link.
+    /// The panel then closes before the link is pasted: the code and the listener stay for it.
+    @MainActor
+    func testACopiedPairingLinkOutlivesThePanel() async throws {
+        let (payload, port) = try await pairingCode()
+        link.handOutPairing()
+        link.endPairing() // the panel closed
+        XCTAssertNotNil(link.pairingPayload, "the copied code is still open")
+        XCTAssertNil(link.beginPairing().map { $0.url == link.pairingPayload?.url ? nil : $0 } ?? nil,
+                     "opening the panel again shows the same code, not a new one that voids the link")
+        let bot = TestPhone(port: port, pin: payload["k"] as! String)
+        try await bot.connect()
+        let welcome = try await bot.hello(pairing: payload["t"] as? String)
+        XCTAssertEqual(welcome["type"] as? String, "welcome", "the pasted link pairs after the panel closed")
+        XCTAssertNil(link.pairingPayload, "used once, then gone")
+        bot.close()
+    }
+
+    @MainActor
+    func testANotCopiedCodeDiesWithThePanel() async throws {
+        _ = try await pairingCode()
+        link.endPairing()
+        XCTAssertNil(link.pairingPayload)
+    }
+
+    @MainActor
+    func testAProductIsAddedByNameAloneAndOnlyOnce() async throws {
+        let (phone, _, _) = try await pairedPhone()
+        let first = try await phone.request("product.add", ["name": "  Axim deck "])
+        XCTAssertEqual(first["ok"] as? Bool, true)
+        let result = first["result"] as? [String: Any]
+        XCTAssertEqual(result?["name"] as? String, "Axim deck")
+        XCTAssertEqual(result?["duplicate"] as? Bool, false)
+        XCTAssertEqual(model.products.products.count, 1)
+        XCTAssertTrue(model.products.products[0].resources.isEmpty, "no folder: those are connected at the Mac")
+        let again = try await phone.request("product.add", ["name": "axim DECK"])
+        XCTAssertEqual((again["result"] as? [String: Any])?["duplicate"] as? Bool, true)
+        XCTAssertEqual((again["result"] as? [String: Any])?["productID"] as? String, result?["productID"] as? String)
+        XCTAssertEqual(model.products.products.count, 1, "asked twice, one product")
+        let empty = try await phone.request("product.add", ["name": "   "])
+        XCTAssertEqual(empty["ok"] as? Bool, false)
+        phone.close()
+    }
+
+    /// Another app on this Mac makes a project's folder and hands it to Bulava: one product with
+    /// that folder, once, however often the request comes; only folders inside the home folder.
+    @MainActor
+    func testAProductIsAddedWithItsFolderOnlyOnce() async throws {
+        let (phone, _, _) = try await pairedPhone()
+        let home = NSHomeDirectory()
+        let folder = (home as NSString).appendingPathComponent("BulavaLinkTest-\(UUID().uuidString.prefix(8))")
+        try FileManager.default.createDirectory(atPath: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(atPath: folder) }
+
+        let first = try await phone.request("product.add", ["name": "Hero landing", "path": folder, "brief": "Hero with video"])
+        XCTAssertEqual(first["ok"] as? Bool, true, "\(first)")
+        let result = first["result"] as? [String: Any]
+        XCTAssertEqual(result?["duplicate"] as? Bool, false)
+        XCTAssertEqual(model.products.products.count, 1)
+        let product = model.products.products[0]
+        XCTAssertEqual(product.name, "Hero landing")
+        XCTAssertEqual(product.brief, "Hero with video")
+        XCTAssertEqual(product.resources.count, 1)
+        let connected = product.resources[0].projectID.flatMap { model.projects.project(id: $0) }?.path
+        XCTAssertEqual(connected.map(Slug.canonicalPath), Slug.canonicalPath(folder), "the folder is the product's")
+
+        let again = try await phone.request("product.add", ["name": "Something else", "path": folder])
+        XCTAssertEqual((again["result"] as? [String: Any])?["duplicate"] as? Bool, true)
+        XCTAssertEqual((again["result"] as? [String: Any])?["productID"] as? String, result?["productID"] as? String)
+        XCTAssertEqual(model.products.products.count, 1, "the same folder twice, one product")
+
+        let other = (home as NSString).appendingPathComponent("BulavaLinkTest-\(UUID().uuidString.prefix(8))")
+        try FileManager.default.createDirectory(atPath: other, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(atPath: other) }
+        let taken = try await phone.request("product.add", ["name": "hero LANDING", "path": other])
+        XCTAssertEqual((taken["error"] as? [String: Any])?["code"] as? String, LinkErrorCode.nameTaken,
+                       "a name that already has other folders is not given a second one")
+
+        let missing = try await phone.request("product.add", ["name": "Ghost", "path": folder + "-missing"])
+        XCTAssertEqual(missing["ok"] as? Bool, false, "a folder that is not there")
+        let relative = try await phone.request("product.add", ["name": "Rel", "path": "Developer/x"])
+        XCTAssertEqual(relative["ok"] as? Bool, false, "a relative path")
+        XCTAssertEqual(model.products.products.count, 1)
+        phone.close()
+    }
+
+    /// A product made by its name alone gets its folder when one comes for the same name.
+    @MainActor
+    func testAProductMadeByNameTakesItsFolderLater() async throws {
+        let (phone, _, _) = try await pairedPhone()
+        let folder = (NSHomeDirectory() as NSString).appendingPathComponent("BulavaLinkTest-\(UUID().uuidString.prefix(8))")
+        try FileManager.default.createDirectory(atPath: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(atPath: folder) }
+        let named = try await phone.request("product.add", ["name": "Deck"])
+        let id = (named["result"] as? [String: Any])?["productID"] as? String
+        let withFolder = try await phone.request("product.add", ["name": "deck", "path": folder])
+        XCTAssertEqual((withFolder["result"] as? [String: Any])?["productID"] as? String, id)
+        XCTAssertEqual(model.products.products.count, 1)
+        XCTAssertEqual(model.products.products[0].resources.count, 1)
+        phone.close()
+    }
+
+    func testOnlyAFolderInsideHomeIsAccepted() throws {
+        let base = FileManager.default.temporaryDirectory.appendingPathComponent("home-\(UUID().uuidString)")
+        let home = base.appendingPathComponent("me")
+        let inside = home.appendingPathComponent("Developer/new")
+        let outside = base.appendingPathComponent("elsewhere")
+        try FileManager.default.createDirectory(at: inside, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: outside, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: base) }
+        let link = home.appendingPathComponent("escape")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: outside)
+        XCTAssertNotNil(MobileLink.folderInsideHome(inside.path, home: home.path))
+        XCTAssertNil(MobileLink.folderInsideHome(home.path, home: home.path), "the home folder itself")
+        XCTAssertNil(MobileLink.folderInsideHome(outside.path, home: home.path))
+        XCTAssertNil(MobileLink.folderInsideHome(link.path, home: home.path), "a link that points out of home")
+        XCTAssertNil(MobileLink.folderInsideHome(home.path + "/Developer/../../elsewhere", home: home.path))
+        XCTAssertNil(MobileLink.folderInsideHome(home.path + "-sibling", home: home.path))
     }
 
     @MainActor

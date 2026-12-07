@@ -203,7 +203,15 @@ record_dispatch() {
   fi
   # So does the plan of a long project kept with the run: a new request is not its next piece. (A
   # task a bridge named keeps its plan with the task record, and a new task is a new record.)
-  [ "${RELATION:-}" != continue ] && pieces_set_aside "$IDIR"
+  # A plan a resume brought back is the conversation's, like its checks: only a new task said outright
+  # sets it aside. Otherwise it is set aside under the old dispatch and named in this one's brief.
+  if [ -f "$IDIR/pieces-restored" ]; then
+    rm -f "$IDIR/pieces-restored" 2>/dev/null
+    [ "${RELATION:-}" != continue ] && explicit_new_task "$MSG" && pieces_set_aside "$IDIR" "$DISPATCH_ID"
+  elif [ "${RELATION:-}" != continue ]; then
+    rm -f "$IDIR/pieces-set-aside.json" 2>/dev/null
+    pieces_set_aside "$IDIR" "$DISPATCH_ID"
+  fi
   # The frames shown to the reviewer belong to the task they were shown for, exactly like its checks.
   if [ "${RELATION:-}" != continue ] && [ -s "$IDIR/review-frames.jsonl" ]; then
     _prev_did="$(jq -r '.id // empty' "$IDIR/dispatch.json" 2>/dev/null || true)"

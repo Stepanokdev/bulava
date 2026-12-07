@@ -256,11 +256,30 @@ piece_declared_since_review() {   # $1=instance dir → 0 when a review of the o
 # A new request in the same run is not the next piece of the last one: its plan, kept with the run,
 # is set aside under the dispatch it belonged to. A plan kept with a task is left alone — a new task
 # is a new record.
-pieces_set_aside() {   # $1=instance dir
-  local idir="$1" did
+pieces_set_aside() {   # $1=instance dir  [$2=the dispatch it is set aside for; default the current one]
+  local idir="$1" did for
   [ -s "$idir/pieces.json" ] && [ ! -s "$idir/task-id" ] || return 0
   did="$(jq -r '.id // empty' "$idir/dispatch.json" 2>/dev/null || true)"
   mkdir -p "$idir/dispatches" 2>/dev/null || true
-  mv -f "$idir/pieces.json" "$idir/dispatches/${did:-previous}.pieces.json" 2>/dev/null \
-    || rm -f "$idir/pieces.json" 2>/dev/null || true
+  # Never deleted when it cannot be moved: a plan that stays where it was is a nuisance, a plan
+  # removed is the work forgotten.
+  mv -f "$idir/pieces.json" "$idir/dispatches/${did:-previous}.pieces.json" 2>/dev/null || return 0
+  rm -f "$idir/pieces-restored" 2>/dev/null
+  # Said to the worker in the brief of the task it was set aside for, with `piece resume`.
+  for="${2:-$did}"
+  jq -nc --arg d "$for" --arg f "$idir/dispatches/${did:-previous}.pieces.json" '{dispatch_id:$d, file:$f}' \
+    > "$idir/pieces-set-aside.json" 2>/dev/null || true
+}
+
+# `piece resume`: the plan set aside last comes back as it was — each piece's base and criteria.
+pieces_resume() {   # $1=instance dir → prints the file brought back; 1 when there is none or a plan is there
+  local idir="$1" f=""
+  [ -s "$(pieces_file "$idir")" ] && return 1
+  f="$(jq -r '.file // empty' "$idir/pieces-set-aside.json" 2>/dev/null)"
+  [ -n "$f" ] && [ -s "$f" ] || f="$(ls -t "$idir"/dispatches/*.pieces.json 2>/dev/null | head -1)"
+  [ -n "$f" ] && [ -s "$f" ] || return 1
+  jq -e '.pieces | type == "array"' "$f" >/dev/null 2>&1 || return 1
+  pieces_write "$idir" < "$f" || return 1
+  rm -f "$f" "$idir/pieces-set-aside.json" 2>/dev/null
+  printf '%s' "$f"
 }

@@ -55,6 +55,74 @@
         }
       }
     },
+    "Copy the pairing link" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Скопировать ссылку для подключения"
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Скопіювати посилання для під’єднання"
+          }
+        }
+      }
+    },
+    "Only an existing folder inside your home folder can be connected." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Подключить можно только существующую папку внутри вашей домашней папки."
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Під’єднати можна лише наявну папку всередині вашої домашньої папки."
+          }
+        }
+      }
+    },
+    "A product with this name already has other folders." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "У продукта с таким названием уже есть другие папки."
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Продукт із такою назвою вже має інші папки."
+          }
+        }
+      }
+    },
+    "For another app on this Mac that cannot scan the code. Works once." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Для другой программы на этом Mac, которая не может отсканировать код. Работает один раз."
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Для іншої програми на цьому Маку, яка не може відсканувати код. Працює один раз."
+          }
+        }
+      }
+    },
     "Nothing in “%@” could be checked automatically." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -68,6 +136,23 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "У «%@» нічого перевірити автоматично."
+          }
+        }
+      }
+    },
+    "Pairing link copied" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ссылка для подключения скопирована"
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Посилання для під’єднання скопійовано"
           }
         }
       }

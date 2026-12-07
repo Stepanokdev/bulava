@@ -170,11 +170,16 @@ own_output_dir() {   # → 0 when $abs lies inside an open output folder of this
   local rk dirs=() d t
   rk="$(jq -r '.report_key // empty' "$IDIR/dispatch.json" 2>/dev/null)"
   case "$rk" in ''|*/*|.|..) ;; *) dirs+=("$SUP_C/reports/$rk") ;; esac
-  dirs+=("$IDIR_C/upload")
+  dirs+=("$IDIR_C/upload" "$IDIR_C/notes")
   t="$(physical_path "$abs")" || return 1
   for d in "${dirs[@]}"; do
     case "$t/" in "$d"/?*) return 0 ;; esac
   done
+  # The run's notes (STANDARDS.md «Нотатки прогону»): the decisions taken for the director, and
+  # notes/ for plans, research and drafts. Not `plan.md` or `research.md` at the top: preflight writes
+  # those (publish_to_instance), the gate reads plan.md into the reviewer's brief, and a worker that
+  # could rewrite them could rewrite what its work is judged against.
+  case "$t" in "$IDIR_C/decisions.md") return 0 ;; esac
   return 1
 }
 
@@ -183,8 +188,9 @@ own_output_dir() {   # → 0 when $abs lies inside an open output folder of this
 abs_phys="$(physical_path "$abs" 2>/dev/null)" || abs_phys="$abs"
 for _p in "$abs" "$abs_phys"; do
   case "$_p/" in
-    "$SUP_C"/reports/*|"$IDIR_C"/upload/*) own_output_dir && exit 0
-      deny "заборонено писати в керуючий стан ($IDIR): відкриті лише тека звіту цього диспатчу і $IDIR/upload" ;;
+    "$SUP_C"/reports/*|"$IDIR_C"/upload/*|"$IDIR_C"/notes/*|"$IDIR_C"/decisions.md/)
+      own_output_dir && exit 0
+      deny "заборонено писати в керуючий стан ($IDIR): відкриті лише тека звіту цього диспатчу, $IDIR/upload, $IDIR/notes і $IDIR/decisions.md" ;;
     "$IDIR_C"/*|"$SUP_C"/*) deny "заборонено писати в керуючий стан ($IDIR)" ;;
   esac
 done

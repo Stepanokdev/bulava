@@ -173,6 +173,7 @@ stop_instance() {  # $1 = slug
   # …and the copy of a folder with no git, so a resume measures from what was accepted there.
   plain_shadow_keep "$idir"
   checks_keep "$idir"
+  pieces_keep "$idir"   # …and the plan of a long project, with each piece's base and criteria
   # …and, for a task a bridge named, the attempt is closed on its record with the commits it left.
   task_on_stop "$idir" 2>/dev/null || true
   rm -rf "$idir"   # removing the dir makes the watchdog loop exit
@@ -1374,6 +1375,7 @@ $gone}"
       thread_carry_save "$IDIR"
       plain_shadow_keep "$IDIR"
       checks_keep "$IDIR"
+      pieces_keep "$IDIR"
       ASIDE="$SUP_STATE/resume-aside/$SLUG.$$"
       mkdir -p "$SUP_STATE/resume-aside" 2>/dev/null
       if ! mv "$IDIR" "$ASIDE" 2>/dev/null; then
@@ -1433,6 +1435,8 @@ $gone}"
     fi
     # The checks the conversation registered come back with it (supervisor-lib checks_keep).
     checks_restore "$IDIR" && echo "$(date '+%F %T') [checks] $SLUG: the conversation's registered checks brought back with the resume" >> "$SUP_STATE/supervisor.log"
+    # …and the plan of its long project (supervisor-lib pieces_keep).
+    pieces_restore "$IDIR" && echo "$(date '+%F %T') [pieces] $SLUG: the conversation's plan of pieces brought back with the resume" >> "$SUP_STATE/supervisor.log"
     if restore_run_base "$IDIR" "$SLUG" "$PROJECT_DIR"; then
       # The session this resumes started on top of the director's uncommitted work: it is measured
       # against the base the review last accepted, not against HEAD, and the worker is reminded

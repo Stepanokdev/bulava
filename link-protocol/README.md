@@ -114,8 +114,19 @@ safe to show.
 | `activity.register` | `kind` (`start` \| `update`), `token` (hex, or empty to forget), `environment` | empty; an iPhone's Live Activity tokens |
 | `device.forget` | — | empty; the Mac removes this phone |
 
-`product.add`, `folder.connect`, `resource.add`, `resource.remove` are refused with
-`not_on_phone`: folders are connected at the Mac, where they are. Any other unknown op is
+`product.add` with `name` alone (no `path`) adds a product by its name, without folders:
+`{productID, name, duplicate}` — a product of that name already there (case and accents aside) is
+the answer, with `duplicate: true`.
+
+`product.add` with `name` and `path` (and a `brief`?), offered as the capability
+`products.addFolder`, is for another app on the Mac that has just
+made a project's folder: `path` must be an existing folder strictly inside the Mac user's home
+folder, links followed (else `bad_request`), and it is connected the way the Mac's own sheet
+connects a folder picked by hand. The product that already has this folder is the answer, with
+`duplicate: true`, so a request sent again makes one product. A product of that name with no
+folders (one made by name alone) takes the folder; one with other folders refuses (`name_taken`).
+`folder.connect`, `resource.add` and `resource.remove` are refused with `not_on_phone`: a product's
+further folders are connected at the Mac, where they are. Any other unknown op is
 `unknown_operation`.
 
 Buttons in `context.get`, `skills.get` and `report.open` answers are `ActionDTO`s like any other;

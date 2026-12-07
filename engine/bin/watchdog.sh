@@ -211,6 +211,7 @@ while [ -d "$IDIR" ]; do
       thread_carry_save "$IDIR"   # the chat's task outlives this folder (lib/thread-carry.sh)
       plain_shadow_keep "$IDIR"   # …and the copy of a folder with no git (lib/plain-shadow.sh)
       checks_keep "$IDIR"         # …and the checks the worker registered
+      pieces_keep "$IDIR"         # …and the plan of a long project
       rm -rf "$IDIR"
       _any_instance || rm -f "$SUP_STATE/night-mode"
       exit 0

@@ -59,7 +59,8 @@ director loses a night and still has to decide.
 ### Нотатки прогону — у теці прогону, не в репозиторії
 
 Плани, дослідження, чернетки, борги, блокери і рішення, які ти ухвалюєш під час роботи, пиши в
-`$IDIR/` (`decisions.md`, `plan.md`, `research.md`, `notes/`). НЕ створюй у репозиторії продукту
+`$IDIR/`: рішення — у `$IDIR/decisions.md`, плани, дослідження й чернетки — у `$IDIR/notes/` (`notes/plan.md`,
+`notes/research.md`). `$IDIR/plan.md` і `$IDIR/research.md` пише підготовка задачі, не ти. НЕ створюй у репозиторії продукту
 `PLAN.md`, `MANAGER-PLAN.md`, `IMPLEMENTATION-BRIEF.md`, `FOREMAN-RESEARCH.md`, `BLOCKED.md`,
 `REVIEW-DEBT.md`, `DECISIONS.md` та інші службові файли сесії.
 

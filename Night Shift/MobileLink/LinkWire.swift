@@ -26,6 +26,7 @@ nonisolated enum LinkProtocol {
         "actions", "questions", "attachments.upload", "files", "reports", "settings.models",
         "attention", "products.manage", "commands", "context", "skills", "push",
         "finished", "liveActivity", "audio.transcribe", "files.open", "reports.decide",
+        "products.addFolder",
     ]
 
     static let defaultPort: UInt16 = 47_291
@@ -125,8 +126,10 @@ nonisolated enum LinkErrorCode {
     /// Another device answered the report meanwhile: nothing was sent. Its answer comes with the
     /// report when it is read again, and a correction builds on it.
     static let decisionsConflict = "decisions_conflict"
-    /// Deliberately not offered to a phone. Adding folders is the one such thing today.
+    /// Deliberately not offered to a phone: connecting a folder to a product that has one already.
     static let notOnPhone = "not_on_phone"
+    /// `product.add` with a folder named a product that already has other folders: nothing was done.
+    static let nameTaken = "name_taken"
     static let tooLarge = "too_large"
     static let failed = "failed"
     /// A recording sent for transcription found no Whisper here: this build has none, or its model

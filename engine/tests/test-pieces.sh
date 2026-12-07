@@ -210,7 +210,7 @@ echo "===== a new request does not inherit the last one's plan ====="
 mkcase; piece plan "Острів" >/dev/null
 check "the plan is there"                 '[ -s "$IDIR/pieces.json" ]'
 ( . "$ROOT/bin/lib/pieces.sh"; pieces_set_aside "$IDIR" )
-check "pipeline.sh sets it aside for a new request" 'grep -q "\[ \"\${RELATION:-}\" != continue \] && pieces_set_aside" "$ROOT/bin/pipeline.sh"'
+check "pipeline.sh sets it aside for a new request" 'grep -q "pieces_set_aside \"\$IDIR\" \"\$DISPATCH_ID\"" "$ROOT/bin/pipeline.sh"'
 check "archived aside for a new request"  '[ ! -e "$IDIR/pieces.json" ] && ls "$IDIR"/dispatches/*.pieces.json >/dev/null 2>&1'
 
 echo "===== the product's specification binds a piece too ====="

@@ -13,6 +13,9 @@
 #       specification, the review holds the piece to it as well: criteria cannot water it down.
 #   piece status
 #       The plan: ✓ accepted, ▶ open, · later.
+#   piece resume
+#       Bring back the plan the engine set aside when a message was taken for a new task — every
+#       piece as it was, with its own base and criteria — and go on with it.
 #
 #   Nothing here accepts a piece. The review does, when it passes the open piece; then it sends
 #   you to the next one.
@@ -23,9 +26,9 @@ usage() { sed -n '/^# USAGE/,/^set -u/p' "$SELF" | sed 's/^# \{0,1\}//; $d'; }
 
 op="${1:-}"
 case "$op" in
-  plan|start|status) shift ;;
+  plan|start|status|resume) shift ;;
   ""|-h|--help) usage; [ -n "$op" ]; exit $? ;;
-  *) echo "piece: невідома дія «${op}» (plan, start або status)" >&2; exit 2 ;;
+  *) echo "piece: невідома дія «${op}» (plan, start, status або resume)" >&2; exit 2 ;;
 esac
 
 # The run this process belongs to — the same lookup `add-check` makes.
@@ -42,8 +45,31 @@ fi
 
 case "$op" in
 status)
-  pieces_present "$IDIR" || { echo "плану ще немає: piece plan \"…\" \"…\""; exit 0; }
+  if ! pieces_present "$IDIR"; then
+    aside="$(ls -t "$IDIR"/dispatches/*.pieces.json 2>/dev/null | head -1)"
+    if [ -n "$aside" ]; then
+      echo "плану зараз немає — відкладено попередній:"
+      jq -r '.pieces[] | (if .state == "accepted" then "  ✓ " elif .state == "open" then "  ▶ " else "  · " end) + "\(.n). \(.title)"' "$aside" 2>/dev/null
+      echo "повернути: piece resume"
+    else
+      echo "плану ще немає: piece plan \"…\" \"…\""
+    fi
+    exit 0
+  fi
   pieces_ladder "$IDIR"
+  exit 0 ;;
+
+resume)
+  if pieces_present "$IDIR"; then echo "план і так на місці:"; pieces_ladder "$IDIR"; exit 0; fi
+  from="$(pieces_resume "$IDIR")" || { echo "❌ відкладеного плану немає — нічого повертати" >&2; exit 1; }
+  echo "план повернуто (з $(basename "$from")):"
+  pieces_ladder "$IDIR"
+  open="$(piece_open "$IDIR")"
+  if [ -n "$open" ]; then
+    echo "у роботі шматок $(jq -r .n <<<"$open") «$(jq -r .title <<<"$open")» від $(jq -r '.base_sha[0:9]' <<<"$open") — доведи його й заяви результат."
+  elif [ -n "$(piece_next_planned_title "$IDIR")" ]; then
+    echo "далі: piece start -- \"критерій\" … («$(piece_next_planned_title "$IDIR")»)"
+  fi
   exit 0 ;;
 
 plan)

@@ -64,6 +64,10 @@ final class MobileLink {
     private var refreshScheduled = false
     private var ticker: Task<Void, Never>?
     private var pairingExpiry: Task<Void, Never>?
+    /// The code was copied as a link (for a device on this Mac that cannot scan it): it then lives
+    /// out its five minutes — or its first use — even after the panel closes, and the Mac keeps
+    /// listening for it, so the link pasted a minute later still works.
+    private var pairingHandedOut = false
     private var everPaired: Bool { !devices.devices.isEmpty || pairedThisRun }
     private var pairedThisRun = false
 
@@ -225,6 +229,8 @@ final class MobileLink {
     /// not. The code dies in five minutes, when the panel closes, or at its first use.
     @discardableResult
     func beginPairing() -> PairingPayload? {
+        // A link handed out a minute ago is still the one to use: drawing a new code would void it.
+        if pairingHandedOut, let payload = pairingPayload { return payload }
         startServer()
         guard let identity else { return nil }
         let code = devices.openPairing()
@@ -247,8 +253,15 @@ final class MobileLink {
             guard let self, !Task.isCancelled, self.pairingPayload == payload else { return }
             self.pairingPayload = nil
             self.devices.closePairing()
+            if self.pairingHandedOut { self.pairingHandedOut = false; self.stopServerIfIdle() }
         }
         return payload
+    }
+
+    /// The panel's "Copy the pairing link": the code outlives the panel until it is used or expires.
+    func handOutPairing() {
+        guard pairingPayload != nil else { return }
+        pairingHandedOut = true
     }
 
     /// The listener's port can settle after the code was drawn (a busy default port). Redrawn
@@ -259,6 +272,7 @@ final class MobileLink {
     }
 
     func endPairing() {
+        if pairingHandedOut, pairingPayload != nil { return } // the copied link lives out its time
         pairingExpiry?.cancel()
         pairingPayload = nil
         devices.closePairing()
@@ -313,6 +327,7 @@ final class MobileLink {
                                                   appVersion: hello.app.version)
                 pairingExpiry?.cancel()
                 pairingPayload = nil
+                pairingHandedOut = false
                 pairedThisRun = true
                 session.accept(deviceID: credential.deviceID, app: hello.app,
                                welcome: LinkWelcome(protocolVersion: negotiated, desktop: desktop,
@@ -765,7 +780,26 @@ final class MobileLink {
             refresh()
             return .success(LinkEmpty())
 
-        case "product.add", "folder.connect", "resource.add", "resource.remove":
+        case "product.add" where args?["path"] == nil:
+            // A product by its name alone — what someone asks for away from the Mac ("make a product
+            // for the Axim deck"). Its folders are still connected at the Mac. Asked twice, the
+            // product that already has that name is the answer, so a request sent again makes one.
+            guard let name = args?["name"]?.string?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !name.isEmpty else { return bad("name") }
+            if let existing = model.products.products.first(where: {
+                $0.name.compare(name, options: [.caseInsensitive, .diacriticInsensitive]) == .orderedSame
+            }) {
+                return .success(ProductAddedDTO(productID: existing.id.uuidString, name: existing.name, duplicate: true))
+            }
+            let product = model.products.add(name: name)
+            model.adoptRemovedProducts(into: product)
+            refresh()
+            return .success(ProductAddedDTO(productID: product.id.uuidString, name: product.name, duplicate: false))
+
+        case "product.add":
+            return addProduct(withFolder: args, model: model)
+
+        case "folder.connect", "resource.add", "resource.remove":
             // Folders are connected at the Mac, where their contents are. A phone that asks anyway
             // — an old build, a hand-made request — is told so, and nothing happens.
             return .failure(LinkError(code: LinkErrorCode.notOnPhone,
@@ -774,6 +808,71 @@ final class MobileLink {
         default:
             return .failure(LinkError(code: LinkErrorCode.unknownOperation, message: request.op))
         }
+    }
+
+    // MARK: A product with its folder
+
+    /// `product.add {name, path, brief?}`: a product whose folder another app on this Mac has just
+    /// made — a new project started from somewhere other than this window. The folder must already
+    /// be there and lie inside the home folder; it is connected as a workspace folder, the way the
+    /// Mac's own sheet connects one picked by hand. Sent again (a lost answer, a restart), the
+    /// product that already has this folder is the answer, so one request makes one product.
+    private func addProduct(withFolder args: LinkJSON?, model: AppModel) -> Outcome {
+        guard let name = args?["name"]?.string?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty,
+              let raw = args?["path"]?.string, raw.hasPrefix("/") else {
+            return .failure(LinkError(code: LinkErrorCode.badRequest, message: "name, path"))
+        }
+        guard let path = Self.folderInsideHome(raw) else {
+            return .failure(LinkError(code: LinkErrorCode.badRequest,
+                                      message: String(localized: "Only an existing folder inside your home folder can be connected.")))
+        }
+        let canonical = Slug.canonicalPath(path)
+        let holder = model.products.products.first { product in
+            product.resources.contains { resource in
+                resource.projectID.flatMap { model.projects.project(id: $0) }
+                    .map { Slug.canonicalPath($0.path) == canonical } ?? false
+            }
+        }
+        if let holder {
+            return .success(ProductAddedDTO(productID: holder.id.uuidString, name: holder.name, duplicate: true))
+        }
+        let namesake = model.products.products.first {
+            $0.name.compare(name, options: [.caseInsensitive, .diacriticInsensitive]) == .orderedSame
+        }
+        if let namesake, !namesake.resources.isEmpty {
+            return .failure(LinkError(code: LinkErrorCode.nameTaken,
+                                      message: String(localized: "A product with this name already has other folders.")))
+        }
+        let project = model.projects.add(path: canonical)
+        model.enrichProjectGit(project.id)
+        let detected = ProjectScanner.detect(path: canonical).kind
+        let resource = ProductResource(name: (canonical as NSString).lastPathComponent,
+                                       kind: detected == .unknown ? .folder : .repository,
+                                       access: .workspace, projectID: project.id)
+        let brief = args?["brief"]?.string?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let product: Product
+        if let namesake {
+            // A product made by its name alone earlier (`product.add {name}`) gets its folder now.
+            model.products.addResource(resource, to: namesake.id)
+            product = model.products.product(id: namesake.id) ?? namesake
+        } else {
+            product = model.products.add(name: name, resources: [resource], brief: brief)
+        }
+        model.adoptRemovedProducts(into: product)
+        refresh()
+        return .success(ProductAddedDTO(productID: product.id.uuidString, name: product.name, duplicate: false))
+    }
+
+    /// The folder `raw` names, links followed, when it exists and lies strictly inside the home
+    /// folder; nil otherwise. A link inside home that points out of it is refused like the place it
+    /// points to.
+    nonisolated static func folderInsideHome(_ raw: String, home: String = NSHomeDirectory()) -> String? {
+        let resolved = URL(fileURLWithPath: raw).standardizedFileURL.resolvingSymlinksInPath().path
+        let root = URL(fileURLWithPath: home).standardizedFileURL.resolvingSymlinksInPath().path
+        var isDirectory: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: resolved, isDirectory: &isDirectory), isDirectory.boolValue,
+              resolved.hasPrefix(root + "/") else { return nil }
+        return resolved
     }
 
     // MARK: Attachments
@@ -1084,6 +1183,12 @@ nonisolated struct HistoryPageDTO: Codable, Equatable, Sendable {
 
 nonisolated struct SentDTO: Codable, Equatable, Sendable {
     var entryID: String
+    var duplicate: Bool
+}
+
+nonisolated struct ProductAddedDTO: Codable, Equatable, Sendable {
+    var productID: String
+    var name: String
     var duplicate: Bool
 }
 

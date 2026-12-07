@@ -1000,6 +1000,13 @@ compose_task_prompt() {   # stdout = full injected task
     fi
   fi
 
+  # The plan of a long project the previous task left, set aside when this one began.
+  local _plan_note; _plan_note="$(pieces_aside_note "$idir")"
+  if [ -n "$_plan_note" ]; then
+    printf '\n[ПЛАН] %s\n' "$_plan_note"
+    printf '  Якщо це повідомлення — про ту саму роботу (питання по ходу, уточнення), відповідай і поверни план: %s resume — далі за ним, шматок за шматком. Якщо це справді нова задача, план чекає, поки до нього повернуться.\n' "$idir/piece"
+  fi
+
   printf '\n[ЗАВЕРШЕННЯ] Коли задача РЕАЛЬНО завершена — заяви результат РІВНО один раз:\n'
   printf '  %s <result> "короткий підсумок"\n' "$idir/report-outcome"
   printf '  result: succeeded_changes (є зміни коду) | succeeded_no_change (нічого міняти не треба) | succeeded_research (дослідження/фізибіліті — деліверабл це звіт) | blocked (потрібен доступ/людина) | needs_input (потрібне рішення) | failed (не вдалося).\n'
@@ -6667,6 +6674,71 @@ checks_restore() {   # $1=new instance dir → 0 when checks were brought back
   : > "$idir/checks-restored"
 }
 checks_forget() { rm -f "$(checks_kept "${1:-}")" 2>/dev/null; return 0; }
+
+# The plan of a long project kept with the run (bin/lib/pieces.sh) goes the same way as its checks.
+# It lived only in the run folder, so the idle teardown, a stop or a resume took it away: a chat with
+# piece 1 accepted and three more planned came back with no plan at all, nothing said, and the worker
+# stopped after the piece in hand (4–5 Dec). Kept beside the state by the folder's slug: the
+# plan with each piece's own base and criteria, the frames of the open piece, and the plans a new
+# task set aside (dispatches/*.pieces.json), so `piece resume` can still bring one back after a
+# resume. A plan kept with a task a bridge named already outlives the folder (pieces_home).
+pieces_kept_dir() { printf '%s/kept-pieces/%s' "$SUP_STATE" "${1:-}"; }
+pieces_keep() {   # $1=instance dir (before it is removed)
+  local idir="${1%/}" dst tmp f any=0
+  [ -s "$idir/task-id" ] && return 0
+  dst="$(pieces_kept_dir "$(basename "$idir")")"
+  tmp="$dst.tmp.$$"; rm -rf "$tmp" 2>/dev/null
+  mkdir -p "$tmp/aside" 2>/dev/null || return 0
+  for f in pieces.json review-frames.jsonl; do
+    [ -s "$idir/$f" ] && cp -f "$idir/$f" "$tmp/$f" 2>/dev/null && any=1
+  done
+  for f in "$idir"/dispatches/*.pieces.json; do
+    [ -s "$f" ] && cp -f "$f" "$tmp/aside/" 2>/dev/null && any=1
+  done
+  # Mirrors what the run had when it went, none included: a plan finished or dropped stays so.
+  rm -rf "$dst.old.$$" 2>/dev/null
+  [ -d "$dst" ] && mv "$dst" "$dst.old.$$" 2>/dev/null
+  if [ "$any" = 1 ] && mv "$tmp" "$dst" 2>/dev/null; then
+    rm -rf "$dst.old.$$" 2>/dev/null
+  else
+    rm -rf "$tmp" 2>/dev/null
+    # A failed swap puts the old copy back; nothing to keep removes it.
+    if [ "$any" = 1 ] && [ -d "$dst.old.$$" ]; then mv "$dst.old.$$" "$dst" 2>/dev/null; else rm -rf "$dst.old.$$" 2>/dev/null; fi
+  fi
+  return 0
+}
+pieces_restore() {   # $1=new instance dir → 0 when a plan in progress was brought back
+  local idir="${1%/}" src f got=1
+  [ -d "$idir" ] && [ ! -s "$idir/task-id" ] && [ ! -s "$idir/pieces.json" ] || return 1
+  src="$(pieces_kept_dir "$(basename "$idir")")"
+  [ -d "$src" ] || return 1
+  for f in "$src"/aside/*.pieces.json; do
+    [ -s "$f" ] || continue
+    mkdir -p "$idir/dispatches" 2>/dev/null && cp -f "$f" "$idir/dispatches/" 2>/dev/null
+  done
+  [ -s "$src/review-frames.jsonl" ] && cp -f "$src/review-frames.jsonl" "$idir/review-frames.jsonl" 2>/dev/null
+  if [ -s "$src/pieces.json" ] && cp -f "$src/pieces.json" "$idir/pieces.json" 2>/dev/null; then
+    # The conversation's, like restored checks: only a new task said outright sets it aside.
+    : > "$idir/pieces-restored"; got=0
+  fi
+  return "$got"
+}
+
+# A plan a new task set aside (pipeline.sh, task-boundary): named to the worker in the brief, with
+# the way back, because a question about the same work is sometimes taken for a new task — and the
+# plan then went quietly, and the work with it.
+pieces_aside_note() {   # $1=instance dir → the plan set aside for this dispatch, as lines; empty if none
+  local idir="$1" f did
+  [ -s "$idir/pieces-set-aside.json" ] || return 0
+  did="$(jq -r '.id // empty' "$idir/dispatch.json" 2>/dev/null)"
+  [ "$(jq -r '.dispatch_id // empty' "$idir/pieces-set-aside.json" 2>/dev/null)" = "$did" ] || return 0
+  f="$(jq -r '.file // empty' "$idir/pieces-set-aside.json" 2>/dev/null)"
+  [ -n "$f" ] && [ -s "$f" ] && [ ! -s "$idir/pieces.json" ] || return 0
+  jq -r '[.pieces[] | select(.state != "accepted")] as $left
+         | select(($left | length) > 0)
+         | "План довгого проєкту відкладено як попередню задачу — лишилось \($left | length): "
+           + ($left | map("«" + .title + "»") | join(", ")) + "."' "$f" 2>/dev/null
+}
 
 # The final code review by a team of focused reviewers.
 [ -f "$_SUP_BIN_DIR/lib/review-team.sh" ] && . "$_SUP_BIN_DIR/lib/review-team.sh"

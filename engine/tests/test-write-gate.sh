@@ -75,6 +75,11 @@ check "'..' out of the drop DENIED"         'is_deny "$(gate "$SUPERVISOR_STATE_
 check "\$IDIR/upload (an automation's output folder) ALLOWED" \
                                             'is_allow "$(TOOL=Write gate "$IDIR/upload/site/runs/r1/index.html")"'
 check "\$IDIR/upload/../dispatch.json DENIED" 'is_deny "$(gate "$IDIR/upload/../dispatch.json")"'
+check "the run's decisions.md (its notes) ALLOWED"   'is_allow "$(TOOL=Write gate "$IDIR/decisions.md")"'
+check "research.md (preflight's, read by consult) DENIED" 'is_deny "$(TOOL=Write gate "$IDIR/research.md")"'
+check "\$IDIR/notes/… ALLOWED"                      'is_allow "$(TOOL=Write gate "$IDIR/notes/day-1.md")"'
+check "plan.md (read into the review brief) DENIED" 'is_deny "$(TOOL=Write gate "$IDIR/plan.md")"'
+check "a control file beside the notes DENIED"      'is_deny "$(TOOL=Write gate "$IDIR/outcome.json")"'
 mkdir -p "$IDIR/upload" "$SUPERVISOR_STATE_DIR/reports/f82a2d17"
 ln -sf "$IDIR/dispatch.json" "$IDIR/upload/link.json"
 check "a symlink in upload to a control file DENIED" 'is_deny "$(gate "$IDIR/upload/link.json")"'

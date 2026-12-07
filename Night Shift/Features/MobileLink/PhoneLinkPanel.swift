@@ -141,7 +141,23 @@ struct PhoneLinkPanel: View {
                     .foregroundStyle(Palette.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)
                 expiry
+                copyPairing
             }
+        }
+    }
+
+    /// The same code as a link, for another app on this Mac that cannot point a camera at the screen:
+    /// it pairs with the link pasted into its settings. One use, like the code.
+    @ViewBuilder private var copyPairing: some View {
+        if let payload = link.pairingPayload {
+            Button {
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(payload.url, forType: .string)
+                link.handOutPairing() // usable after this panel closes, for its five minutes
+                model.toast = ToastMessage(text: String(localized: "Pairing link copied"), kind: .success)
+            } label: { Text("Copy the pairing link") }
+                .buttonStyle(.bulava(.quiet))
+                .help(Text("For another app on this Mac that cannot scan the code. Works once."))
         }
     }
 

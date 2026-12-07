@@ -48,11 +48,14 @@ skipped() {
 # The gate's own exports count too: a final check runs inside the gate, which has exported the live
 # run's event ids (`RUN_EVENT_*`) and ledger key (`LEDGER_*`); inherited, a suite's events were bound
 # to the live run and its review ledgers continued it (2 Dec: two suites red only as a final check).
+# And the verifier's own mode: a final check runs under `VERIFY_FINAL=1`, and every suite that drives
+# verify.sh inherited it — only final checks ran, no stack, empty evidence: fourteen suites red only
+# as a final check (5 Dec).
 SCRUB=()
 while IFS='=' read -r _name _rest; do
   case "$_name" in
     SUPERVISOR_TEST_JOBS|SUPERVISOR_TEST_SKIP|SUPERVISOR_TEST_CACHE|SUPERVISOR_TEST_CACHE_DIR) ;;
-    SUPERVISOR_*|ORCHESTRATOR_*|IDIR|BULAVA_*|RUN_EVENT_*|LEDGER_*)
+    SUPERVISOR_*|ORCHESTRATOR_*|IDIR|BULAVA_*|RUN_EVENT_*|LEDGER_*|VERIFY_*)
       SCRUB=(${SCRUB[@]+"${SCRUB[@]}"} -u "$_name") ;;
   esac
 done <<EOF_ENV

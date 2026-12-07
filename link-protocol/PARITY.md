@@ -11,7 +11,7 @@ phone by decision · 🔜 not yet on the phone.
 | Desktop | How the phone does it | Status |
 |---|---|---|
 | Product list with state | Drawer: every product, its state dot, pinned first | ✅ |
-| Add a product / connect a folder / add a resource | Refused by the Mac (`not_on_phone`). Folders are connected where they are | ⛔ |
+| Add a product / connect a folder / add a resource | A product by its name alone (`product.add {name}`) is made by the Mac, once per name; a product with an existing folder inside the home folder (`product.add {name, path}`), once per folder, is for an app on the Mac. The phone app offers neither yet. Further folders or resources are refused (`not_on_phone`): folders are connected where they are | ⛔ |
 | Chats of a product, pinned first | Drawer, under each product | ✅ |
 | New chat | `+` beside the product, or the pencil in the top bar. The chat id is the phone's | ✅ |
 | Rename, pin, archive a chat | Top bar menu | ✅ |
