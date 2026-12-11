@@ -64,6 +64,14 @@ resume)
   from="$(pieces_resume "$IDIR")" || { echo "❌ відкладеного плану немає — нічого повертати" >&2; exit 1; }
   echo "план повернуто (з $(basename "$from")):"
   pieces_ladder "$IDIR"
+  # The checks registered for the plan's task were set aside with it (pipeline.sh): the plan's end
+  # is judged by them, so they come back with it.
+  _own="$(pieces_json "$IDIR" | jq -r '.task.dispatch_id // empty' 2>/dev/null)"
+  if [ -n "$_own" ] && [ -s "$IDIR/dispatches/$_own.checks.jsonl" ] \
+     && [ "$(jq -r '.file // empty' "$IDIR/checks-set-aside.json" 2>/dev/null)" = "$IDIR/dispatches/$_own.checks.jsonl" ]; then
+    ( cd "$PWD" && IDIR="$IDIR" bash "$BIN_DIR/add-check.sh" --restore-all ) >/dev/null 2>&1 \
+      && echo "перевірки, зареєстровані для задачі цього плану, повернуто (add-check --list)."
+  fi
   open="$(piece_open "$IDIR")"
   if [ -n "$open" ]; then
     echo "у роботі шматок $(jq -r .n <<<"$open") «$(jq -r .title <<<"$open")» від $(jq -r '.base_sha[0:9]' <<<"$open") — доведи його й заяви результат."
@@ -83,7 +91,7 @@ plan)
           else .pieces += [{n: ((.pieces | map(.n) | max // 0) + 1), title: $title, state: "planned", criteria: []}]
           end)
       # More pieces after the last one was accepted: the plan goes on, its end is not being settled.
-      | if any(.pieces[]; .state != "accepted") then del(.closing) else . end' | pieces_write "$IDIR" || { echo "❌ не зміг записати план" >&2; exit 1; }
+      | if any(.pieces[]; .state != "accepted") then del(.closing) else . end' | pieces_task_stamp "$IDIR" | pieces_write "$IDIR" || { echo "❌ не зміг записати план" >&2; exit 1; }
   pieces_ladder "$IDIR"
   exit 0 ;;
 

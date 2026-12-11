@@ -467,7 +467,15 @@ kept finding the next rare case, the earlier items mostly closed, and a run neve
   the round ceiling, the task's own included, would leave his message unread, that list gets
   `SUPERVISOR_ROUNDS_AFTER_MESSAGE` rounds, 2, from the round he wrote at), and the next review
   is a fix check told that he wrote. While a plan goes on, `review.json` of an accepted piece says
-  `disposition: "piece-accepted"` with `piece`; `passed` is the run's.
+  `disposition: "piece-accepted"` with `piece`, written so from the start; `passed` is the run's,
+  written when the plan's end is settled (with `plan_dispatch_id`, the dispatch the plan was made
+  for). Before that the reviewer is asked once whether the accepted pieces cover the task as it
+  reads now (`SUPERVISOR_PLAN_COVERAGE`, on): something missing goes back to the worker, and after
+  `SUPERVISOR_PLAN_CLOSING_ASKS` to a person with the list; no readable answer is recorded as a
+  step Codex missed and the worker's declaration stands. A new task waiting when a piece is
+  accepted ends the stop with no verdict on the run. A plan records the task it was made for
+  (`task` in `pieces.json`); brought back under another dispatch by `piece resume`, its end is held
+  against that task and that task's registered checks come back with it.
 
 The verdict belongs to the commits the reviewer read: they are taken before the call, a commit that
 lands during it voids the answer (twice in a row asks a person), so does a repository that joined

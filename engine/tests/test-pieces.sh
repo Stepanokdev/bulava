@@ -38,6 +38,10 @@ cat > "$FAKE/codex" <<'EOF'
 #!/bin/bash
 if [ "${@: -1}" = - ]; then _p="$(cat)"; set -- "${@:1:$(($# - 1))}" "$_p"; fi   # the engine sends prompts on stdin
 if [ "${1:-}" = login ]; then echo "Logged in using ChatGPT"; exit 0; fi
+if echo "$*" | grep -q "PLAN COVERAGE CHECK"; then
+  printf '%s\n' "${@: -1}" > "$(dirname "$0")/coverage-prompt"
+  printf '%s\n' "${FAKE_COVERAGE:-COVERAGE: COMPLETE}"; exit 0
+fi
 if echo "$*" | grep -q "HANDOFF | BLOCKED"; then
   : > "$CALLED"; printf '%s\n' "${@: -1}" > "$PROMPT"
   [ -n "${FAKE_DURING:-}" ] && bash -c "$FAKE_DURING" >/dev/null 2>&1   # something that happens while the review runs
@@ -388,6 +392,10 @@ reset_review_budget "$IDIR"; rm -f "$IDIR/done" "$IDIR/done-digest"; declare_don
 check "he writes: round 4 is reviewed, the count is not started over" '[ -f "$CALLED" ] && [ "$(rounds_now)" = 4 ]'
 work fix a.ts; declare_done; out="$(srv s-c8)"
 check "round 5 parks it — two rounds, not the task's whole budget again" '[ "$(rounds_now)" = 5 ] && [ "$(cat "$IDIR/done" 2>/dev/null)" = needs-user ]'
+ceiling_case 3 3
+reset_review_budget "$IDIR"; declare_done; out="$(SUPERVISOR_ROUNDS_AFTER_MESSAGE=1 srv s-c9)"
+check "parked at the ceiling with the list open, before any stall" '[ "$(rounds_now)" = 4 ] && [ "$(cat "$IDIR/done" 2>/dev/null)" = needs-user ] && [ "$(jq .stall "$LF")" -lt 2 ]'
+check "the ceiling says why, in the journal and in the run's record" 'grep "\"kind\":\"terminal\"" "$SUPERVISOR_STATE_DIR/decisions.jsonl" | tail -1 | jq -r .why | grep -q "Стеля раундів рев.ю (4) досягнута" && jq -r "select(.stage == \"run\") | .note // empty" "$IDIR/run-events.jsonl" | tail -1 | grep -q "Стеля раундів"'
 mkcase; piece plan "Острів" "Фабрика" >/dev/null; piece start -- "озеро" >/dev/null
 LF="$SUPERVISOR_STATE_DIR/review-ledger-$RID"
 python3 "$LEDGER_PY" init "$LF" "$FAKE/team" "[]" one >/dev/null

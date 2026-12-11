@@ -34,6 +34,10 @@ cat > "$FAKE/codex" <<'EOF'
 #!/bin/bash
 if [ "${@: -1}" = - ]; then _p="$(cat)"; set -- "${@:1:$(($# - 1))}" "$_p"; fi   # the engine sends prompts on stdin
 if [ "${1:-}" = login ]; then echo "Logged in using ChatGPT"; exit 0; fi
+if echo "$*" | grep -q "PLAN COVERAGE CHECK"; then
+  printf '%s\n' "${@: -1}" > "$(dirname "$0")/coverage-prompt"
+  printf '%s\n' "${FAKE_COVERAGE:-COVERAGE: COMPLETE}"; exit 0
+fi
 if echo "$*" | grep -q "HANDOFF | BLOCKED"; then
   printf '%s\n' "${@: -1}" > "$CALLED"
   [ -n "${FAKE_DURING:-}" ] && bash -c "$FAKE_DURING" >/dev/null 2>&1   # something that happens while the review runs
@@ -59,7 +63,7 @@ mkcase(){   # [long] — a long project with a piece open
   printf '%s\n' "$RID" > "$IDIR/run-id"
   printf '%s\n' "night-$RID" > "$IDIR/session"
   printf '%s\n' "$(git -C "$PROJ" rev-parse HEAD)" > "$IDIR/base-sha"
-  jq -nc --arg t "$THREAD" '{id:"D-1", at:"2026-11-05T19:00:00Z", task:"Тендери: таблиця", thread_id:$t}' > "$IDIR/dispatch.json"
+  jq -nc --arg t "$THREAD" --arg task "${TASK_TEXT:-Тендери: таблиця}" '{id:"D-1", at:"2026-11-05T19:00:00Z", task:$task, thread_id:$t}' > "$IDIR/dispatch.json"
   if [ "${1:-}" = long ]; then
     piece plan "Документи" "Рішення" >/dev/null
     piece start -- "документи видно" >/dev/null
@@ -169,23 +173,25 @@ check "the stop did not wait for the lock"   '[ $((t1 - t0)) -lt 20 ]'
 check "and the holder's lock is untouched"   '[ "$(cat "$IDIR/pipeline.lock/pid")" = "$holder" ]'
 kill "$holder" 2>/dev/null; wait "$holder" 2>/dev/null; rm -rf "$IDIR/pipeline.lock"
 
-echo "===== a long project yields to a new task at the end of the piece ====="
-mkcase long
-envelope 00000009 msg-scope new "Нова задача: автоматичний go/no-go"
-out="$(rungate s9)"
-check "the piece is accepted"                '[ "$(jq -r ".pieces[0].state" "$IDIR/pieces.json")" = accepted ]'
-check "the next piece is not opened"         '! reason "$out" | grep -q "Наступний за планом"'
-check "the turn ends (no block)"             '[ -z "$(reason "$out")" ]'
-check "his new task waits for the pump"      '[ "$(queued)" = 1 ]'
-
 w(){ echo "work $RANDOM" >> "$PROJ/src/a.ts"; git -C "$PROJ" commit -qam "$1"; }
 state_now(){ cat "$IDIR/done" 2>/dev/null; }
 rj(){ RJ="$(run_reports_dir "$(slug_for "$PROJ")")/review.json"; }
 run_said(){ jq -r 'select(.stage == "run") | .state' "$IDIR/run-events.jsonl" 2>/dev/null | grep -c "^$1$"; }   # what the app and its push read
 terminals(){ grep '"kind":"terminal"' "$SUPERVISOR_STATE_DIR/decisions.jsonl" 2>/dev/null | grep -c "\"slug\":\"$(basename "$IDIR")\""; }
 
+echo "===== a long project yields to a new task at the end of the piece ====="
+mkcase long; rj
+envelope 00000009 msg-scope new "Нова задача: автоматичний go/no-go"
+out="$(rungate s9)"
+check "nothing says the run passed — its plan has a piece left: no done, no run event, no terminal" '[ -z "$(state_now)" ] && [ "$(run_said passed)" = 0 ] && [ "$(terminals)" = 0 ]'
+check "the review record is the piece's"     '[ "$(jq -r .disposition "$RJ")" = piece-accepted ] && [ "$(jq -r .piece "$RJ")" = 1 ]'
+check "the piece is accepted"                '[ "$(jq -r ".pieces[0].state" "$IDIR/pieces.json")" = accepted ]'
+check "the next piece is not opened"         '! reason "$out" | grep -q "Наступний за планом"'
+check "the turn ends (no block)"             '[ -z "$(reason "$out")" ]'
+check "his new task waits for the pump"      '[ "$(queued)" = 1 ]'
+
 echo "===== one run, start to finish: «далі C і D» arrives mid-plan, and the run goes B → C → D by itself ====="
-mkcase long
+mkcase long; rj
 envelope 00000021 msg-cd continue "Далі зроби ще Експорт і Друк"
 out="$(rungate e1)"
 check "his message is handed over at the stop"  'reason "$out" | grep -q "Далі зроби ще Експорт і Друк" && reason "$out" | grep -q "piece plan"'
@@ -201,24 +207,46 @@ check "D accepted: the worker is asked to hold it against the task, his words qu
 check "nothing has said passed so far: no done, no run event, no terminal" '[ -z "$(state_now)" ] && [ "$(run_said passed)" = 0 ] && [ "$(terminals)" = 0 ]'
 redeclare; out="$(rungate e6)"
 check "the whole task's outcome closes it"      '[ "$(state_now)" = passed ] && [ -z "$(reason "$out")" ]'
+check "the reviewer was asked whether the plan covers the task, with his message" 'grep -q "Тендери: таблиця" "$FAKE/coverage-prompt" && grep -q "Далі зроби ще Експорт і Друк" "$FAKE/coverage-prompt" && grep -q "4. Друк" "$FAKE/coverage-prompt"'
+check "the review record is the run's now: passed, as done says — what the app's Accept reads" '[ "$(jq -r .disposition "$RJ")" = passed ] && [ "$(jq -r .verdict "$RJ")" = PASS ] && [ "$(jq -r ".piece // empty" "$RJ")" = "" ]'
 check "and only now is it said, once"           '[ "$(run_said passed)" = 1 ] && [ "$(terminals)" = 1 ]'
 
 echo "===== the same when the task named C and D from the start and the plan left them out ====="
-mkcase long; rj
-jq '.task = "Тендери: Документи, Рішення, а далі Експорт і Друк"' "$IDIR/dispatch.json" > "$IDIR/d.t" && mv "$IDIR/d.t" "$IDIR/dispatch.json"
+TASK_TEXT="Тендери: Документи, Рішення, а далі Експорт і Друк" mkcase long; rj
 redeclare; rungate o1 >/dev/null
 piece start -- "рішення видно" >/dev/null; w b; redeclare; out="$(rungate o2)"
 check "the plan's last piece does not pass the run" '[ -z "$(state_now)" ] && [ "$(run_said passed)" = 0 ] && [ "$(terminals)" = 0 ] && reason "$out" | grep -q "Звір зроблене з задачею"'
 check "the record of that review is the piece's, not the run's" '[ "$(jq -r .disposition "$RJ")" = piece-accepted ]'
-piece plan "Експорт" "Друк" >/dev/null                      # the worker sees what the plan left out
+# The worker says the whole task is done right there. The reviewer holds the plan against the task.
+MISSING="$(printf 'COVERAGE: MISSING\n- «Експорт»: у плані немає\n- «Друк»: у плані немає')"
+redeclare; out="$(FAKE_COVERAGE="$MISSING" rungate o2b)"
+check "a premature «done» after B closes nothing: no done, no run event, no terminal" '[ -z "$(state_now)" ] && [ "$(run_said passed)" = 0 ] && [ "$(terminals)" = 0 ] && [ "$(jq -r .disposition "$RJ")" = piece-accepted ]'
+check "the reviewer read the task as the brief gave it" 'grep -q "а далі Експорт і Друк" "$FAKE/coverage-prompt"'
+check "the worker is told what is missing"    'reason "$out" | grep -q "«Експорт»: у плані немає" && reason "$out" | grep -q "piece plan"'
+check "and that declaration is set aside"     '[ ! -e "$IDIR/outcome.json" ]'
+redeclare; out="$(FAKE_COVERAGE="$MISSING" rungate o2c)"
+check "said again with nothing planned: it goes to the director, with the reason, not passed" '[ "$(state_now)" = needs-user ] && [ "$(run_said passed)" = 0 ] && grep "\"kind\":\"terminal\"" "$SUPERVISOR_STATE_DIR/decisions.jsonl" | tail -1 | jq -r .why | grep -q "план не покрив" && jq -r .findings "$RJ" | grep -q "Друк"'
+rm -f "$IDIR/done" "$IDIR/done-digest"
+piece plan "Експорт" "Друк" >/dev/null                      # the worker plans what the plan left out
 out="$(rungate o3)"
 check "with pieces planned again the plan goes on" 'reason "$out" | grep -q "«Експорт»" && [ -z "$(state_now)" ]'
 piece start -- "експорт працює" >/dev/null; w c; redeclare; out="$(rungate o4)"
 check "C accepted, on to D, nothing said about the run" 'reason "$out" | grep -q "Наступний за планом: «Друк»" && [ -z "$(state_now)" ] && [ "$(run_said passed)" = 0 ] && [ "$(jq -r .disposition "$RJ")" = piece-accepted ]'
 piece start -- "друк працює" >/dev/null; w d; redeclare; out="$(rungate o5)"
-check "D accepted, the plan ends again, still not passed" 'reason "$out" | grep -q "це був останній у плані" && [ -z "$(state_now)" ] && [ "$(run_said passed)" = 0 ] && [ "$(terminals)" = 0 ]'
+check "D accepted, the plan ends again, still not passed" 'reason "$out" | grep -q "це був останній у плані" && [ -z "$(state_now)" ] && [ "$(run_said passed)" = 0 ] && [ "$(terminals)" = 1 ]'
 redeclare; rungate o6 >/dev/null
-check "passed only on the whole task's outcome, after D" '[ "$(state_now)" = passed ] && [ "$(run_said passed)" = 1 ] && [ "$(terminals)" = 1 ]'
+check "passed only on the whole task's outcome, after D" '[ "$(state_now)" = passed ] && [ "$(run_said passed)" = 1 ] && [ "$(terminals)" = 2 ] && [ "$(jq -r .disposition "$RJ")" = passed ]'
+
+echo "===== the record never says passed while a piece is being accepted ====="
+# Sampled through the whole stop: a gate cut off right after the acceptance must leave no `passed`.
+mkcase long; rj
+redeclare
+( while :; do jq -r '.disposition // empty' "$RJ" 2>/dev/null >> "$FAKE/seen"; done ) & sampler=$!
+rungate i1 >/dev/null
+kill "$sampler" 2>/dev/null; wait "$sampler" 2>/dev/null
+check "the piece was accepted and the record was sampled" '[ "$(jq -r ".pieces[0].state" "$IDIR/pieces.json")" = accepted ] && grep -q "^piece-accepted$" "$FAKE/seen"'
+check "at no moment did it read passed"       '! grep -q "^passed$" "$FAKE/seen"'
+rm -f "$FAKE/seen"
 
 echo "===== a new task waiting when the LAST piece is accepted: the plan's end goes aside open ====="
 mkcase long; rj
@@ -229,15 +257,26 @@ out="$(rungate n2)"
 check "the last piece is accepted and the turn ends for his task" '[ "$(jq -r ".pieces[1].state" "$IDIR/pieces.json")" = accepted ] && [ -z "$(reason "$out")" ] && [ "$(queued)" = 1 ]'
 check "nothing says the run passed: no done, no run event, no terminal, no passed review record" '[ -z "$(state_now)" ] && [ "$(run_said passed)" = 0 ] && [ "$(terminals)" = 0 ] && [ "$(jq -r .disposition "$RJ")" = piece-accepted ]'
 check "the plan's end is not settled"           '[ -n "$(pieces_closing "$IDIR")" ]'
-pieces_set_aside "$IDIR"                                    # what the new task's pipeline does
-check "it goes aside with the plan"             '[ ! -e "$IDIR/pieces.json" ]'
+# What the new task's pipeline does (pipeline.sh): the plan and the checks of the task in hand go
+# aside under its id, and the dispatch is replaced by the new one.
+( cd "$PROJ" && IDIR="$IDIR" bash "$ROOT/bin/add-check.sh" "таблиця відкривається" -- true >/dev/null )
+pieces_set_aside "$IDIR"
+mv -f "$IDIR/checks.jsonl" "$IDIR/dispatches/D-1.checks.jsonl"
+jq -nc --arg f "$IDIR/dispatches/D-1.checks.jsonl" '{dispatch_id:"D-2", file:$f}' > "$IDIR/checks-set-aside.json"
+jq -nc --arg t "$THREAD" '{id:"D-2", at:"2026-11-05T23:00:00Z", task:"Нова задача: звіт для ради", thread_id:$t}' > "$IDIR/dispatch.json"
+check "it goes aside with the plan"             '[ ! -e "$IDIR/pieces.json" ] && [ -s "$IDIR/dispatches/D-1.pieces.json" ]'
 rm -f "$(pending_dir "$IDIR")"/*.json
-pieces_resume "$IDIR" >/dev/null                            # `piece resume`, after the new task
+resumed="$(piece resume)"                                   # after the new task, under its dispatch
+check "the plan comes back knowing whose it is" '[ "$(jq -r .task.dispatch_id "$IDIR/pieces.json")" = D-1 ] && [ "$(jq -r .id "$IDIR/dispatch.json")" = D-2 ]'
+check "with the checks registered for its task" 'jq -e "select(.criterion == \"таблиця відкривається\")" "$IDIR/checks.jsonl" >/dev/null && printf "%s" "$resumed" | grep -q "перевірки"'
 check "brought back, it is still open"          '[ -n "$(pieces_closing "$IDIR")" ]'
 out="$(rungate n3)"
 check "a stop then asks for the whole task's outcome; the declaration in place is not it" 'reason "$out" | grep -q "прогін ще не закрито" && [ -z "$(state_now)" ] && [ "$(run_said passed)" = 0 ]'
+check "held against the plan's own task, not the one that came last" 'reason "$out" | grep -q "Тендери: таблиця" && ! reason "$out" | grep -q "звіт для ради"'
 redeclare; rungate n4 >/dev/null
 check "and a declaration made after it closes the plan" '[ "$(state_now)" = passed ] && [ "$(run_said passed)" = 1 ]'
+check "the reviewer compared it with the plan's task" 'grep -q "Тендери: таблиця" "$FAKE/coverage-prompt" && ! grep -q "звіт для ради" "$FAKE/coverage-prompt"'
+check "and the record names the dispatch the plan was made for" '[ "$(jq -r .disposition "$RJ")" = passed ] && [ "$(jq -r .plan_dispatch_id "$RJ")" = D-1 ]'
 
 echo "===== he writes while the last review runs, and the message is still in the queue ====="
 # The pump does not deliver while a review is running, so the message waits as an envelope. The gate

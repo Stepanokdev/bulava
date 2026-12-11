@@ -233,6 +233,12 @@ nonisolated enum RunNoteWording {
         Template("Фінальні перевірки не пройшли — роботу повернуто") { _, b in
             String(localized: "The final checks did not pass — the work was sent back", bundle: b)
         },
+        Template("Стеля раундів рев'ю \\((\\S+)\\) досягнута, а зауваження ще відкриті — потрібне твоє рішення") { g, b in
+            String(localized: "The review reached its ceiling of \(g[0] ?? "") rounds with remarks still open — your decision is needed", bundle: b)
+        },
+        Template("Усі шматки плану прийнято, і виконавець заявив, що задачу виконано, але рецензент бачить у задачі те, чого план не покрив\\. Напиши, чи продовжувати\\.") { _, b in
+            String(localized: "Every piece of the plan is accepted and the worker says the task is done, but the reviewer finds parts of the task the plan did not cover. Write whether to go on.", bundle: b)
+        },
         Template("Рев'ю кілька раундів поспіль не закрило жодного зауваження — зупинено, потрібне твоє рішення") { _, b in
             String(localized: "The review closed none of its remarks for several rounds in a row — stopped, your decision is needed", bundle: b)
         },
@@ -457,6 +463,9 @@ nonisolated enum RunNoteWording {
         Template("позиції Codex немає") { _, b in String(localized: "there is no position from Codex", bundle: b) },
         Template("звіт перевіряв Claude — директор дозволив замінити Codex") { _, b in
             String(localized: "Claude checked the report — the director allowed it to stand in for Codex", bundle: b)
+        },
+        Template("звірку плану із задачею Codex не виконав — прогін закрито за заявою виконавця") { _, b in
+            String(localized: "Codex did not compare the plan with the task — the run was closed on the worker’s word", bundle: b)
         },
         Template("код перевіряв Claude — директор дозволив замінити Codex") { _, b in
             String(localized: "Claude checked the code — the director allowed it to stand in for Codex", bundle: b)

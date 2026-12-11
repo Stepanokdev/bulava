@@ -38,6 +38,7 @@ export SUPERVISOR_REVIEW_TEAM
 # tokens. A run that keeps getting better keeps going; one that does not is stopped by the stall
 # limit, whatever the ceiling. 0 for either ceiling means no limit.
 : "${SUPERVISOR_MAX_ROUNDS:=5}"          # base patience: always allow at least this many FAIL rounds
+: "${SUPERVISOR_PLAN_COVERAGE:=1}"       # at a long project's end the reviewer is asked whether the accepted pieces cover the task (0 = the worker's declaration alone)
 : "${SUPERVISOR_ROUNDS_AFTER_MESSAGE:=2}" # rounds a kept review list has, at least, after the director writes at its ceiling
 : "${SUPERVISOR_MAX_ROUNDS_HARD:=20}"    # absolute ceiling per session (0 = none; the stall limit still stops a loop)
 : "${SUPERVISOR_REPORT_REVIEW_ROUNDS:=5}" # rounds a research report gets when its task or pipeline names none (0 = none)
@@ -183,7 +184,7 @@ if [ "${SUPERVISOR_PROFILE:-}" = server ]; then
   export SUPERVISOR_PROFILE SUPERVISOR_CODEX_UNAVAILABLE SUPERVISOR_CODEX_UNAVAILABLE_AFTER_HOURS
 fi
 
-export SUPERVISOR_ROUNDS_AFTER_MESSAGE
+export SUPERVISOR_ROUNDS_AFTER_MESSAGE SUPERVISOR_PLAN_COVERAGE
 export SUPERVISOR_MAX_ROUNDS SUPERVISOR_MAX_ROUNDS_HARD SUPERVISOR_REPORT_REVIEW_ROUNDS SUPERVISOR_STALL_LIMIT \
        SUPERVISOR_MAX_RUN_SECONDS \
   SUPERVISOR_USAGE_GUARD SUPERVISOR_USAGE_WEEK_GUARD \

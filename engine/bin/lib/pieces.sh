@@ -281,6 +281,27 @@ pieces_set_aside() {   # $1=instance dir  [$2=the dispatch it is set aside for; 
     > "$idir/pieces-set-aside.json" 2>/dev/null || true
 }
 
+# The task a plan was made for: written with the plan's first pieces (piece.sh) — the dispatch in
+# hand then and its text. A plan set aside for a new task and brought back with `piece resume`
+# stands under another dispatch; its end is still held against its own task.
+pieces_task_stamp() {   # $1=instance dir → the plan JSON on stdin, with .task set when it had none
+  local idir="$1" d="$1/dispatch.json"
+  jq --arg id "$(jq -r '.id // empty' "$d" 2>/dev/null)" --arg t "$(jq -r '.task // ""' "$d" 2>/dev/null | clip_utf8 6000)" \
+     'if (.task // null) == null and ($id != "" or $t != "") then .task = {dispatch_id:$id, text:$t} else . end'
+}
+pieces_task_text() {   # $1=instance dir → the plan's own task, or the dispatch's when it never recorded one
+  local t; t="$(pieces_json "$1" | jq -r '.task.text // empty' 2>/dev/null)"
+  [ -n "$t" ] || t="$(jq -r '.task // ""' "$1/dispatch.json" 2>/dev/null)"
+  printf '%s' "$t"
+}
+pieces_task_note() {   # $1=instance dir → the plan's task, only when the dispatch in hand is another one
+  local own cur
+  own="$(pieces_json "$1" | jq -r '.task.dispatch_id // empty' 2>/dev/null)"
+  cur="$(jq -r '.id // empty' "$1/dispatch.json" 2>/dev/null)"
+  [ -n "$own" ] && [ -n "$cur" ] && [ "$own" != "$cur" ] || return 0
+  pieces_json "$1" | jq -r '.task.text // empty' 2>/dev/null | clip_utf8 3000
+}
+
 # `piece resume`: the plan set aside last comes back as it was — each piece's base and criteria.
 pieces_resume() {   # $1=instance dir → prints the file brought back; 1 when there is none or a plan is there
   local idir="$1" f=""
@@ -316,6 +337,7 @@ pieces_resume() {   # $1=instance dir → prints the file brought back; 1 when t
 #    "followups": [{"id", "text", "at"}],          the director's messages delivered during the plan
 #    "director_at_s": epoch,                       when he last wrote to this run, by any way in
 #    "director_outcome": "<fingerprint>",          the declaration that stood when he did
+#    "task": {"dispatch_id": "...", "text": "..."}, the task the plan was made for
 #    "closing": {"asked": n, "state": "<tree print>", "widened": bool, "at", "piece_outcome", "tail"}}
 
 # The run's repositories as they are now, in one line: the piece just accepted, to tell "nothing

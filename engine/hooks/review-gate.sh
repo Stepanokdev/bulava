@@ -197,10 +197,13 @@ fi
 # What the worker is told at the end of the plan (lib/pieces.sh): hold the result against the task
 # as it stands now, then plan what is still owed or declare the whole task's outcome.
 piece_closing_ask() {   # $1=the first line
-  local said; said="$(pieces_followups_lines "$IDIR_SCOPE")"
+  local said own; said="$(pieces_followups_lines "$IDIR_SCOPE")"; own="$(pieces_task_note "$IDIR_SCOPE")"
   jq -n --arg reason "$1
 
-Звір зроблене з задачею, як вона звучить зараз, а не лише з планом, який ти склав на початку.${said:+
+Звір зроблене з задачею, як вона звучить зараз, а не лише з планом, який ти склав на початку.${own:+
+
+Цей план складено для іншої задачі, ніж та, що прийшла останньою. Звіряй із нею:
+$own}${said:+
 
 Поки план був у роботі, директор написав:
 $said}
@@ -241,17 +244,6 @@ plan_end_settle() {
   pieces_closing_done "$IDIR_SCOPE" || true
 }
 
-# The review record of a piece that was accepted while the run goes on. It was written as `passed`
-# before the piece was accepted (emit_review_json, with every check a pass has); left so, it read as
-# the run's own acceptance for as long as the plan went on, and through the plan's end.
-review_json_piece() {   # $1=the piece's number
-  [ -n "${REVIEW_JSON:-}" ] && [ -s "$REVIEW_JSON" ] || return 0
-  jq --arg n "${1:-}" 'if .disposition == "passed" then .disposition = "piece-accepted" | .piece = ($n | tonumber? // $n) else . end' \
-     "$REVIEW_JSON" > "$REVIEW_JSON.tmp.$$" 2>/dev/null && mv -f "$REVIEW_JSON.tmp.$$" "$REVIEW_JSON" 2>/dev/null \
-    || rm -f "$REVIEW_JSON.tmp.$$" 2>/dev/null
-  return 0
-}
-
 # The review passed the open piece of a long project: accept it and, while the plan has more, send
 # the worker on to the next piece instead of finishing. 0 = sent on (the caller exits), 1 = finish.
 piece_after_pass() {
@@ -274,14 +266,12 @@ piece_after_pass() {
         # still asks for the whole task's outcome. This stop publishes nothing about it.
         log "long project: last piece $n accepted; the director sent a new task — yielding to it, the plan's end stays open"
         gate_event gate.piece accepted "Шматок $n «${title}» прийнято. Ти надіслав нову задачу — беруся за неї; підсумок цього плану ще попереду"
-        review_json_piece "$n"
         exit 0
       fi
       reset_review_budget "$IDIR_SCOPE" "шматок $n прийнято"
       [ -s "$IDIR_SCOPE/outcome.json" ] && mv -f "$IDIR_SCOPE/outcome.json" "$IDIR_SCOPE/outcome.piece-$n.json" 2>/dev/null
       rm -f "$(review_frames_file "$IDIR_SCOPE")" 2>/dev/null
       log "long project: last piece $n «${title}» accepted — the worker is asked to hold the result against the task before the run closes"
-      review_json_piece "$n"
       piece_closing_ask "✅ Шматок $n «${title}» прийнято рев'ю — це був останній у плані. Прогін ще не закрито."
       return 0 ;;
     dirty)
@@ -313,9 +303,10 @@ piece_after_pass() {
   if new_task_waiting "$IDIR_SCOPE"; then
     log "long project: piece $n «${title}» accepted; the director sent a new task — yielding to it instead of opening «${next}»"
     gate_event gate.piece accepted "Шматок $n «${title}» прийнято. Ти надіслав нову задачу — беруся за неї замість «${next}»"
-    return 1
+    # The stop is let through with no verdict on the run: its plan still has pieces to do, and goes
+    # aside with them for his task. (It used to be written as passed here.)
+    exit 0
   fi
-  review_json_piece "$n"
   local _spec_note; _spec_note="$(piece_spec_note "$IDIR_SCOPE" "$cwd")"
   log "long project: piece $n «${title}» accepted at $(git -C "$cwd" rev-parse --short HEAD 2>/dev/null); next «${next}»"
   jq -n --arg reason "✅ Шматок $n «${title}» прийнято рев'ю. Не повертайся до нього, якщо не знайдеш у ньому дефект.
@@ -1033,7 +1024,15 @@ emit_review_json() {
 STILL OPEN FROM THE REVIEW:
 $(python3 "$BIN_DIR/lib/review-ledger.py" open "$LEDGER_F" 2>/dev/null)"
   fi
-  jq -n --arg sid "$session_id" --arg st "${1:-}" --arg vd "${2:-}" \
+  # A pass of a long project's open piece is that piece's record, not the run's: written so from
+  # the start (a stop cut off between this and the acceptance leaves no `passed` behind). The run's
+  # own `passed` is written when the plan's end is settled, or by the review of work after it.
+  local _piece_n=""
+  if [ "${3:-}" = passed ] && [ "${EMIT_FOR_PIECE:-0}" = 1 ] && [ -n "${IDIR_SCOPE:-}" ]; then
+    _piece_n="$(piece_open "$IDIR_SCOPE" | jq -r '.n // empty' 2>/dev/null)"
+    [ -n "$_piece_n" ] && set -- "${1:-}" "${2:-}" piece-accepted "${4:-}"
+  fi
+  jq -n --arg sid "$session_id" --arg st "${1:-}" --arg vd "${2:-}" --arg piece "$_piece_n" --arg ptask "${EMIT_PLAN_TASK:-}" \
         --arg disp "${3:-}" --arg mode "$(runspec_mode "${IDIR_SCOPE:-}")" \
         --arg round "$(( ${rounds:-0} + 1 ))" --arg verify "${verify_status:-}" \
         --arg findings "${4:-}" --arg ts "$(date '+%F %T')" \
@@ -1043,7 +1042,9 @@ $(python3 "$BIN_DIR/lib/review-ledger.py" open "$LEDGER_F" 2>/dev/null)"
        state:$st, verdict:$vd, disposition:$disp, verify_status:$verify,
        reviewer:$reviewer, findings:$findings}
       + (if ($open | length) > 0 then {open_items:$open} else {} end)
-      + (if $awn == "1" then {accepted_with_notes:true} else {} end)' > "$REVIEW_JSON" 2>/dev/null || true
+      + (if $awn == "1" then {accepted_with_notes:true} else {} end)
+      + (if $piece != "" then {piece:($piece | tonumber? // $piece)} else {} end)
+      + (if $ptask != "" then {plan_dispatch_id:$ptask} else {} end)' > "$REVIEW_JSON" 2>/dev/null || true
 }
 
 note_progress() {
@@ -1465,8 +1466,74 @@ if [ -n "${IDIR_SCOPE:-}" ] && [ "${PLAIN_RUN:-0}" = 0 ] && [ -n "$(pieces_closi
   # (plan_end_check reads that again as it publishes). The final checks go the usual way through
   # mark_done: a pass on this very tree and these very commands is taken from the round it passed in
   # (lib/check-reuse.sh), and one registered or changed since the last piece runs now.
+  # Before that, the reviewer is asked one thing: does the plan, as accepted, cover the task as it
+  # reads now. The plan is the worker's own list and so is the declaration; a task that named four
+  # parts, a plan of two and a "done" would otherwise close on the worker's word alone. Only scope
+  # is asked — the pieces were reviewed one by one. An answer that names something missing goes back
+  # to the worker (SUPERVISOR_PLAN_CLOSING_ASKS times, then to the director with the list). No
+  # readable answer after two tries is recorded as a step Codex missed (codex_gap) and the
+  # declaration stands, as elsewhere when Codex cannot be reached.
+  plan_coverage() {   # → 0 covered, 1 something is missing (PLAN_MISSING holds it)
+    local prompt ans try
+    PLAN_MISSING=""
+    [ "${SUPERVISOR_PLAN_COVERAGE:-1}" = 1 ] || return 0
+    prompt="PLAN COVERAGE CHECK. A long project was built piece by piece; every piece below was reviewed and accepted. Do NOT review code or quality. Answer one question: does the TASK, as it reads now with the director's later messages, ask for a deliverable that no accepted piece covers?
+Count only what the task or a later message asks for in so many words. Polish, ideas, and what the worker's summary leaves to the director by name are not missing.
+
+THE TASK:
+$(pieces_task_text "$IDIR_SCOPE" | clip_utf8 6000)
+
+THE DIRECTOR'S LATER MESSAGES:
+$(pieces_followups_lines "$IDIR_SCOPE" | clip_utf8 4000)
+
+THE ACCEPTED PIECES (title, then the criteria each was reviewed against):
+$(pieces_json "$IDIR_SCOPE" | jq -r '.pieces[] | "\(.n). \(.title)" + ([.criteria[]? | "\n   - " + .] | join(""))' 2>/dev/null | clip_utf8 6000)
+
+THE WORKER'S SUMMARY OF THE WHOLE TASK:
+$(jq -r '.summary // ""' "$IDIR_SCOPE/outcome.json" 2>/dev/null | clip_utf8 3000)
+
+Answer in exactly this form, the first line one of the two:
+COVERAGE: COMPLETE
+COVERAGE: MISSING
+and after MISSING one line per missing deliverable, each starting with \"- \", quoting the task's words."
+    for try in 1 2; do
+      ans="$(cd "$cwd" 2>/dev/null && printf '%s' "$prompt" | perl -e 'alarm shift; exec @ARGV' 300 \
+        codex exec $(codex_effort_flags) --sandbox read-only --skip-git-repo-check -- - 2>>"$CODEX_LOG")" || true
+      if printf '%s\n' "$ans" | grep -q '^COVERAGE: COMPLETE'; then
+        log "long project: the reviewer finds the task covered by the accepted pieces"
+        return 0
+      fi
+      if printf '%s\n' "$ans" | grep -q '^COVERAGE: MISSING'; then
+        PLAN_MISSING="$(printf '%s\n' "$ans" | grep '^- ' | clip_utf8 2000)"
+        [ -n "$PLAN_MISSING" ] || PLAN_MISSING="- (рецензент не назвав, чого саме бракує)"
+        log "long project: the reviewer finds the task not covered by the plan: $(printf '%s' "$PLAN_MISSING" | tr '\n' ' ' | clip_utf8 300)"
+        return 1
+      fi
+    done
+    log "long project: no readable answer to the plan coverage check — recorded as a step Codex missed, the declaration stands"
+    codex_gap "$IDIR_SCOPE" review "звірку плану із задачею Codex не виконав — прогін закрито за заявою виконавця" 2>/dev/null || true
+    return 0
+  }
   plan_close() {
     plan_end_check
+    if ! plan_coverage; then
+      if [ "$_cl_asked" -lt "$_cl_max" ]; then
+        pieces_closing_asked "$IDIR_SCOPE" >/dev/null
+        mv -f "$IDIR_SCOPE/outcome.json" "$IDIR_SCOPE/outcome.before-coverage.json" 2>/dev/null || true
+        piece_closing_ask "🧩 Усі шматки плану прийнято, але рецензент звірив план із задачею й бачить, що зроблено не все:
+$PLAN_MISSING"
+        exit 0
+      fi
+      _cl_why="Усі шматки плану прийнято, і виконавець заявив, що задачу виконано, але рецензент бачить у задачі те, чого план не покрив. Напиши, чи продовжувати."
+      log "long project: the plan does not cover the task after $_cl_asked asks — parked as needs-user, not passed"
+      emit_review_json COMPLETE FAIL needs-user "$_cl_why
+$PLAN_MISSING"
+      mark_done needs-user "$_cl_why"
+      exit 0
+    fi
+    plan_end_check
+    EMIT_PLAN_TASK="$(pieces_json "$IDIR_SCOPE" | jq -r '.task.dispatch_id // empty' 2>/dev/null)"
+    emit_review_json COMPLETE PASS passed "План виконано: усі шматки прийнято ($_cl_total). $(jq -r '.summary // ""' "$IDIR_SCOPE/outcome.json" 2>/dev/null | clip_utf8 1500)"
     gate_event gate.piece accepted "План виконано: усі шматки прийнято ($_cl_total)"
     mark_done passed "План виконано: усі шматки прийнято ($_cl_total)"
     exit 0
@@ -3661,7 +3728,7 @@ $VERIFY_BUDGET_NOTE}" \
   if [ "$next" -ge "$SUPERVISOR_MAX_ROUNDS_HARD" ] && [ "$LEDGER_OPEN" -gt 0 ]; then
     emit_review_json COMPLETE FAIL needs-user "$review"
     log "FAIL at hard ceiling ($next) with $LEDGER_OPEN item(s) still open — parking as needs-user"
-    mark_done needs-user
+    mark_done needs-user "Стеля раундів рев'ю ($SUPERVISOR_MAX_ROUNDS_HARD) досягнута, а зауваження ще відкриті — потрібне твоє рішення"
     exit 0
   fi
   if [ "$next" -ge "$SUPERVISOR_MAX_ROUNDS_HARD" ]; then
@@ -3730,7 +3797,7 @@ if [ "$BOUNDED" = 1 ]; then
     mark_done debt
     exit 0
   fi
-  emit_review_json COMPLETE PASS passed "$review"
+  EMIT_FOR_PIECE=1 emit_review_json COMPLETE PASS passed "$review"
   rm -f "$rounds_file" "$remed_file" "$STATE_DIR/remed-meta-$RUN_KEY" "$harness_file" "$LEDGER_F" 2>/dev/null || true
   log "bounded PASS — task accepted"
   piece_after_pass && exit 0
@@ -3748,7 +3815,7 @@ if [ "${verify_status:-}" = inconclusive ]; then
   exit 0
 fi
 
-emit_review_json COMPLETE PASS passed "$review"
+EMIT_FOR_PIECE=1 emit_review_json COMPLETE PASS passed "$review"
 log "work accepted by task-scoped review"
 piece_after_pass && exit 0
 mark_done passed

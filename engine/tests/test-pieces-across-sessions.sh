@@ -61,6 +61,9 @@ echo "===== 1. stop → resume → «продовжуй»: the plan is still the
 "${APP[@]}" bash "$NS" start "$P" --no-attach >/dev/null 2>&1
 message "Збудуй бота: місток, особа, роботи, пульс — шматками"
 piece plan "Місток" "Особа" "Роботи" "Пульс" >/dev/null
+D1="$(jq -r .id "$IDIR/dispatch.json")"
+[ -n "$D1" ] && [ "$(jq -r .task.dispatch_id "$IDIR/pieces.json")" = "$D1" ] && jq -r .task.text "$IDIR/pieces.json" | grep -q "Збудуй бота" \
+  && ok "the plan records the task it was made for" || bad "no task on the plan: $(jq -c .task "$IDIR/pieces.json")"
 piece start -- "усі звернення в одному місці" >/dev/null
 B1="$(git -C "$P" rev-parse HEAD)"
 jq '.pieces[0].state = "accepted"' "$IDIR/pieces.json" > "$TMP/p" && mv "$TMP/p" "$IDIR/pieces.json"
@@ -91,6 +94,11 @@ printf %s "$prompt" | grep -q "piece resume" && ok "…with the way back" || bad
 piece status | grep -q "piece resume" && ok "«piece status» says a plan is waiting" || bad "status: $(piece status)"
 piece resume >/dev/null
 [ "$(ladder)" = "$want" ] && ok "«piece resume» brought it back exactly" || bad "resumed: $(ladder)"
+D2="$(jq -r .id "$IDIR/dispatch.json")"
+[ -n "$D2" ] && [ "$D2" != "$D1" ] && [ "$(jq -r .task.dispatch_id "$IDIR/pieces.json")" = "$D1" ] \
+  && ok "under the new task's dispatch it still names its own task" || bad "task binding: plan $(jq -r .task.dispatch_id "$IDIR/pieces.json"), dispatch $D2, first $D1"
+( . "$ENG/bin/lib/pieces.sh"; pieces_task_note "$IDIR" ) | grep -q "Збудуй бота" \
+  && ok "and its end will be held against that task's words" || bad "the plan's task is not quoted"
 piece resume | grep -q "і так на місці" && ok "a second resume changes nothing" || bad "second resume"
 
 echo "===== 3. a plan set aside survives a stop and a resume ====="
