@@ -564,6 +564,8 @@ extension AppModel {
         setupBlocked.remove(chatID)
         toolBlocked[chatID] = nil
         gitConsentBlocked[chatID] = nil
+        workspaceBlocked[chatID] = nil
+        WorkspaceRefusals.forget(entryID: entryID)
         dirtyTreeBlocked[chatID] = nil
         stopDirtyTreeWatch("chat:\(chatID)")
         heavyFilesBlocked[chatID] = nil
@@ -644,6 +646,109 @@ extension AppModel {
         // Free checks: trusting a folder cannot change whether Claude or Codex answers, and
         // re-proving that costs a paid turn for nothing.
         Task { await refreshReadiness(force: true, depth: .free) }
+    }
+
+    /// A refused folder that is really a workspace gets the panel's own offer under the message.
+    ///
+    /// Bound to the folder the engine refused and to the message it refused: the same refusal
+    /// marker also covers other folder problems, so the offer appears only when THAT folder is
+    /// still one of the product's resources and scans as a workspace — never for another resource.
+    func offerWorkspaceSplit(chatID: UUID, entryID: UUID, folder: String,
+                             scanned: [String: FolderConnection] = [:]) async -> FolderConnection? {
+        guard let chat = conversations.chat(id: chatID),
+              let product = products.product(id: chat.productID),
+              let resource = product.resources.first(where: { r in
+                  r.projectID.flatMap { projects.project(id: $0) }.map {
+                      Slug.canonicalPath($0.path) == Slug.canonicalPath(folder)
+                  } ?? false
+              }) else { return nil }
+        let connection: FolderConnection
+        if let known = scanned[folder] { connection = known } else { connection = await WorkspaceScan.connection(for: folder) }
+        guard connection.isExpansion,
+              conversations.entry(id: entryID)?.delivery == .failed,
+              lastFailedMessage(in: chatID)?.id == entryID else { return connection }
+        workspaceResources[resource.id] = connection
+        workspaceBlocked[chatID] = WorkspaceBlock(entryID: entryID, resourceID: resource.id, folder: folder)
+        return connection
+    }
+
+    /// After a launch: the refusals recorded on disk whose message is still the chat's refused one.
+    /// A message that failed for any other reason has no record, and so no offer.
+    func restoreWorkspaceOffers() async {
+        adoptEngineRefusals(log: await client.paths.stateDir.appendingPathComponent("supervisor.log"))
+        var scanned: [String: FolderConnection] = [:]
+        for (entryID, folder) in WorkspaceRefusals.all() {
+            guard let entry = conversations.entry(id: entryID), entry.delivery == .failed,
+                  let chatID = entry.chatID, workspaceBlocked[chatID] == nil else {
+                WorkspaceRefusals.forget(entryID: entryID)
+                continue
+            }
+            if let connection = await offerWorkspaceSplit(chatID: chatID, entryID: entryID,
+                                                          folder: folder, scanned: scanned) {
+                scanned[folder] = connection
+            }
+        }
+    }
+
+    /// Refusals from before this version kept no record of their own, but the engine wrote each one
+    /// into its log: «<time> [start] REFUSED <folder>». A chat's refused message is matched to such a
+    /// line when the folder is one of its product's and the refusal came within minutes after the
+    /// message was sent — the refusal of THAT message, of THAT folder, and nothing looser.
+    func adoptEngineRefusals(log: URL) {
+        guard let handle = try? FileHandle(forReadingFrom: log) else { return }
+        defer { try? handle.close() }
+        let size = (try? handle.seekToEnd()) ?? 0
+        try? handle.seek(toOffset: size > 4_000_000 ? size - 4_000_000 : 0)
+        guard let data = try? handle.readToEnd(), let text = String(data: data, encoding: .utf8) else { return }
+        let clock = DateFormatter()
+        clock.locale = Locale(identifier: "en_US_POSIX")
+        clock.timeZone = .current
+        clock.dateFormat = "yyyy-MM-dd HH:mm:ss"
+        var refusals: [(Date, String)] = []
+        for line in text.split(separator: "\n") where line.contains(" [start] REFUSED ") {
+            let parts = line.components(separatedBy: " [start] REFUSED ")
+            guard parts.count == 2, let at = clock.date(from: parts[0]) else { continue }
+            refusals.append((at, Slug.canonicalPath(parts[1].trimmingCharacters(in: .whitespaces))))
+        }
+        guard !refusals.isEmpty else { return }
+        let known = Set(WorkspaceRefusals.all().map(\.0))
+        // Every refused message each log line could belong to. A line is evidence for a message only
+        // when it could belong to no other: two chats on the same folder sent minutes apart cannot
+        // be told apart by a time and a path, and a guess would offer a resend under a message that
+        // failed for another reason.
+        var claims: [Int: [UUID]] = [:]
+        var lines: [UUID: (folder: String, refusals: [Int])] = [:]
+        // Messages already tied to a refusal take part too: their line is theirs, and must not
+        // become the only match of another message after a restart.
+        for chat in conversations.chats where !chat.archived {
+            guard let failed = lastFailedMessage(in: chat.id),
+                  let product = products.product(id: chat.productID) else { continue }
+            let folders = Set(product.allProjectIDs.compactMap { projects.project(id: $0).map { Slug.canonicalPath($0.path) } })
+            let window = failed.at.addingTimeInterval(-60)...failed.at.addingTimeInterval(20 * 60)
+            let hits = refusals.indices.filter { window.contains(refusals[$0].0) && folders.contains(refusals[$0].1) }
+            guard let first = hits.first, hits.allSatisfy({ refusals[$0].1 == refusals[first].1 }) else { continue }
+            lines[failed.id] = (refusals[first].1, hits)
+            for i in hits { claims[i, default: []].append(failed.id) }
+        }
+        for (entryID, match) in lines where !known.contains(entryID)
+            && match.refusals.allSatisfy({ claims[$0] == [entryID] }) {
+            WorkspaceRefusals.record(entryID: entryID, folder: match.folder)
+        }
+    }
+
+    /// Connect the workspace's repositories one by one, then send the message that stopped on it.
+    /// Consumed before acting, so a second press — or a phone tap delivered twice — does nothing.
+    func connectWorkspace(thenRetry entryID: UUID, in chatID: UUID) {
+        guard let block = workspaceBlocked[chatID], block.entryID == entryID,
+              let chat = conversations.chat(id: chatID) else { return }
+        workspaceBlocked[chatID] = nil
+        WorkspaceRefusals.forget(entryID: entryID)
+        connectRepositoriesInside(resourceID: block.resourceID, productID: chat.productID)
+        guard products.product(id: chat.productID)?.resources.contains(where: { $0.id == block.resourceID }) == false
+        else { return }
+        // Other refused chats of the same product were moved off the folder by the split too.
+        for (other, b) in workspaceBlocked where b.resourceID == block.resourceID { workspaceBlocked[other] = nil }
+        retryDirectMessage(entryID: entryID)
     }
 
     /// The director allowed git in this folder — record it and retry what did not go through.
@@ -1017,7 +1122,8 @@ extension AppModel {
                             return
                         }
                         if stopOnStartTheyMustClear(chatID: chat.id, entryID: entryID,
-                                                    output: launch.stdout + launch.stderr) {
+                                                    output: launch.stdout + launch.stderr,
+                                                    folder: primary.path) {
                             return
                         }
                         if ClaudeOnboarding.engineSawIt(launch.stdout + launch.stderr) {
@@ -1728,7 +1834,7 @@ extension AppModel {
     /// message where there is one — not as a breakage offered for repair and sent to us as a report.
     /// Internal for tests.
     @discardableResult
-    func stopOnStartTheyMustClear(chatID: UUID, entryID: UUID, output: String) -> Bool {
+    func stopOnStartTheyMustClear(chatID: UUID, entryID: UUID, output: String, folder: String? = nil) -> Bool {
         if StartRefusal.needsSignIn(output) {
             signInBlocked[chatID] = SignInBlock(noticeEntryID: nil, askedEntryID: entryID)
             failChat(chatID, String(localized: "Claude Code is not signed in on this Mac, so this was not sent. Sign in and send it again."), .needsYou)
@@ -1746,6 +1852,11 @@ extension AppModel {
         if StartRefusal.notAProject(output) {
             let said = StartRefusal.withoutMarkers(output)
             failChat(chatID, said.isEmpty ? String(localized: "Night Shift did not start.") : said, .needsYou)
+            if let folder {
+                // Kept on disk: the offer is for THIS refusal of THIS folder, and outlives a restart.
+                WorkspaceRefusals.record(entryID: entryID, folder: folder)
+                Task { await offerWorkspaceSplit(chatID: chatID, entryID: entryID, folder: folder) }
+            }
             return true
         }
         return false
@@ -2168,5 +2279,29 @@ extension AppModel {
             return
         }
         reportViewer = ReportViewer(taskID: nil, title: title, htmlURL: url, isVideo: false)
+    }
+}
+
+
+/// Which message the engine refused for which workspace folder, kept across launches. The offer
+/// under a refused message is shown only for a refusal recorded here — not for a message that
+/// failed for any other reason.
+@MainActor
+enum WorkspaceRefusals {
+    private static var file: JSONFile<[String: String]> { JSONFile(url: AppSupport.file("workspace-refusals.json")) }
+
+    static func record(entryID: UUID, folder: String) {
+        var all = file.load() ?? [:]
+        all[entryID.uuidString] = folder
+        file.save(all)
+    }
+
+    static func forget(entryID: UUID) {
+        guard var all = file.load(), all.removeValue(forKey: entryID.uuidString) != nil else { return }
+        file.save(all)
+    }
+
+    static func all() -> [(UUID, String)] {
+        (file.load() ?? [:]).compactMap { k, v in UUID(uuidString: k).map { ($0, v) } }
     }
 }

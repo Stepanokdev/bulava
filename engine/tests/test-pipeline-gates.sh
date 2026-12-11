@@ -214,9 +214,9 @@ check "a bare PASS that answers no id is not a pass: T1 goes back" '! done_is pa
 out="$(FAKE_REPORT_NOSTATE=1 rungate s-led-2)"
 check "\"VERDICT: PASS\" with no STATE: COMPLETE accepts nothing: T1 open, the ledger kept" '! done_is passed && [ ! -s "$IDIR/done" ] && [ "$(python3 "$ROOT/bin/lib/review-ledger.py" open "$LEDGER" | cut -d: -f1)" = T1 ] && grep -q "PASS without STATE: COMPLETE" "$SUPERVISOR_STATE_DIR/supervisor.log"'
 FAKE_REPORT_VERDICT=FAIL rungate s-led-2 >/dev/null
-# One closed and one new is the same number open: not progress (lib/review-ledger.py), so the
-# no-progress count goes on from the round before.
-check "T1 fixed and a new tagged defect: N1 open, no progress" '[ "$(python3 "$ROOT/bin/lib/review-ledger.py" open "$LEDGER" | cut -d: -f1)" = N1 ] && [ "$(jq .stall "$LEDGER")" -ge 1 ]'
+# One closed and one new is the same number open: not a stall — an item was closed — but churn
+# (lib/review-ledger.py counts the two apart; either stops the review at its limit).
+check "T1 fixed and a new tagged defect: N1 open, churn" '[ "$(python3 "$ROOT/bin/lib/review-ledger.py" open "$LEDGER" | cut -d: -f1)" = N1 ] && [ "$(jq .stall "$LEDGER")" = 0 ] && [ "$(jq .churn "$LEDGER")" -ge 1 ]'
 FAKE_REPORT_VERDICT=PASS rungate s-led-2 >/dev/null
 check "every id FIXED and PASS: accepted, the ledger gone"   'done_is passed && [ ! -e "$LEDGER" ]'
 

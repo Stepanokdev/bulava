@@ -1118,8 +1118,29 @@ extension AppModel {
 
 extension AppModel {
 
+    /// The folders a conversation's paths may resolve to, read now: what the phone may open and
+    /// link (MobileLink, LinkProjection) is decided on this, never on a kept answer — a folder
+    /// disconnected a second ago is no longer one.
     func fileRoots(forProductID id: UUID?, chatID: UUID? = nil) -> [URL] {
         guard let id else { return [] }
+        return computeFileRoots(forProductID: id, chatID: chatID)
+    }
+
+    /// The same, for drawing: asked by every Markdown block of every answer on screen, inside its
+    /// body. Walking the backlog and asking the disk about each folder per block and per redraw was
+    /// a visible part of opening a long chat (7 Dec), so the answer is kept for a few seconds. Only
+    /// what a path in an answer is drawn as depends on it; opening it goes through the live check.
+    func fileRootsForDrawing(forProductID id: UUID?, chatID: UUID? = nil) -> [URL] {
+        guard let id else { return [] }
+        let key = id.uuidString + (chatID?.uuidString ?? "")
+        if let kept = fileRootsCache[key], Date().timeIntervalSince(kept.at) < 5 { return kept.roots }
+        let roots = computeFileRoots(forProductID: id, chatID: chatID)
+        if fileRootsCache.count > 200 { fileRootsCache.removeAll(keepingCapacity: true) }
+        fileRootsCache[key] = (Date(), roots)
+        return roots
+    }
+
+    private func computeFileRoots(forProductID id: UUID, chatID: UUID?) -> [URL] {
         var roots: [URL] = []
 
         if let product = products.product(id: id) {

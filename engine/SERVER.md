@@ -222,14 +222,16 @@ the run's id for a run with no task,
 apart from a code review's), with the same stable ids as code review: each later round answers
 those ids against the report as it now is (FIXED / OPEN / SAME AS), and a new defect blocks only when
 tagged `[acceptance_failure]` or `[regression_from_patch]`. A PASS with an id still open is a FAIL.
-An item tagged `REACH: rare` does not hold the report back. `SUPERVISOR_STALL_LIMIT` rounds in which
-the open count did not fall end the review as its limit would: `needs-user`
+An item tagged `REACH: rare` does not hold the report back. `SUPERVISOR_STALL_LIMIT` rounds in a row
+that closed nothing, or that each brought a new objection with the list no shorter, end the review as
+its limit would: `needs-user`
 with `open_items` in `review.json`, or accepted with notes under `--report-at-limit accept`. Read from
 scratch every round, one report came back 10, 10, 10, 8 findings and reached its limit every attempt.
 
 `0` for either count means no limit. A run that stops making progress is still parked after
 `SUPERVISOR_STALL_LIMIT` rounds without progress (code review, scoped fixes included), and every run still ends after
-`SUPERVISOR_MAX_RUN_SECONDS` of review rounds (8 h), so `0` is safe to try. Any `--report-*` flag
+`SUPERVISOR_MAX_RUN_SECONDS` of review rounds (8 h, counted from the run's start, the director's last
+message or the last round that left the list of open items shorter), so `0` is safe to try. Any `--report-*` flag
 also asks for the report to be reviewed. A criteria file that cannot be read, or a count that is not
 a whole number, is refused with exit 2 before anything starts.
 
@@ -443,21 +445,29 @@ kept finding the next rare case, the earlier items mostly closed, and a run neve
 
 - An id the answer does not mention stays open. A PASS with ids still open is asked again once, and
   then counts as a FAIL with those ids sent back.
-- Progress is the open count going down. A round that closes one id and gains a new blocker is
-  not progress, and two such rounds in a row park the run saying that every fix opens a new blocker
-  (on a server one task went 6 → 4 → 2 → 2 open items, "progress" every round, for eight hours). Two
+- A fix check that does not move is counted two ways. A round that closes nothing and leaves the
+  list no shorter is a stall. A round that brings new blockers and leaves the list no shorter is
+  churn, and two such rounds in a row park the run saying that every fix opens a new blocker
+  (on a server one task went 6 → 4 → 2 → 2 open items, "progress" every round, for eight hours);
+  churn ends only when the list gets shorter. Two
   members may describe one defect twice; the first fix check is asked
   to name such pairs (`T2: SAME AS T1`, or `DUPLICATES: NONE`), and until an answer has done that a
   closed id is not counted as progress. After that two ids for one defect close together or not at
   all, so duplicates cannot look like progress. No extra call: the team's round is 3 calls, every
-  round after it 1. No fall in the open count for `SUPERVISOR_STALL_LIMIT` rounds
-  parks the run for a person, without waiting for the base patience (`SUPERVISOR_MAX_ROUNDS`), and
+  round after it 1. `SUPERVISOR_STALL_LIMIT` rounds in a row of either kind
+  park the run for a person, without waiting for the base patience (`SUPERVISOR_MAX_ROUNDS`), and
   with the open ids in `review.json`. At the round ceiling with ids still open it is `needs-user`,
   not debt.
 - Outside a fix check, progress is counted on blocking findings only: advisory ones
   (`[related_improvement]`, `[pre_existing]`) and the tooling's (`[harness_failure]`) do not count.
 - A new request, `task-boundary new`, the next piece of a long project, or a piece judged by changed
-  rules clears the ledger and the review budget; the whole team reads again.
+  rules clears the ledger and the review budget; the whole team reads again. One exception: a message
+  from the director while a piece of a long project is open with items on its list keeps the list
+  and its ids with its round count, which only grows (only the no-progress counts start again; when
+  the round ceiling, the task's own included, would leave his message unread, that list gets
+  `SUPERVISOR_ROUNDS_AFTER_MESSAGE` rounds, 2, from the round he wrote at), and the next review
+  is a fix check told that he wrote. While a plan goes on, `review.json` of an accepted piece says
+  `disposition: "piece-accepted"` with `piece`; `passed` is the run's.
 
 The verdict belongs to the commits the reviewer read: they are taken before the call, a commit that
 lands during it voids the answer (twice in a row asks a person), so does a repository that joined

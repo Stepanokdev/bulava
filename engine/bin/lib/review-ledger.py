@@ -57,12 +57,14 @@ characters, while another reviewer called the same point covered by the author's
 One with no REACH that quotes nothing answered still parks, as before. spec-group joins the items
 the gate is about to ask by their quote, so the author reads each dispute once, not once per reviewer.
 
-Progress is the open count going down. It used to be "an id closed", and the same server task closed
-one id and gained one [regression_from_patch] round after round (6 → 4 → 2 → 2 open, stall 0 every
-time): the fixes were breeding the blockers. Now a round that does not leave fewer open items than it
-found is no progress, and "churn" counts the rounds in a row where new blockers came in and the open
-count did not fall, so the gate can say why it stopped. Grouping duplicates is not progress: the
-count before a round is taken after its SAME AS lines are applied.
+Two counts say a fix check is not moving, and each stops the review after SUPERVISOR_STALL_LIMIT
+rounds in a row. "stall": nothing asked for was closed and the list is no shorter. "churn": new
+blockers came in and the list is no shorter — the fixes breeding the blockers (a server task closed
+one id and gained one [regression_from_patch] round after round, 6 → 4 → 2 → 2 open). Churn ends only
+when the list gets shorter, so a round of each kind in turn still stops. They were one count for a
+while, and "nothing closed" followed by "one closed, three new" parked a piece with blockers its
+worker had not been shown once. Grouping duplicates is not progress: the count before a round is
+taken after its SAME AS lines are applied.
 
 [outside_report] is not a ledger item either, and "T1: OUTSIDE — why" closes an open one as outside:
 an objection no edit of the report can meet — it asks for a new run, an access the run does not have,
@@ -341,6 +343,12 @@ def run(cmd, path):
             d["run"], d["stall"], d["churn"] = rid, 0, 0
             save(path, d)
         return 0
+    if cmd == "rearm":
+        # The same person, the same piece of work, a new word from them (reset_review_budget): the
+        # open items stay, with their ids, and the no-progress counts start again.
+        d["stall"], d["churn"] = 0, 0
+        save(path, d)
+        return 0
     if cmd == "repos":
         print(json.dumps(d.get("repos") or []))
         return 0
@@ -401,9 +409,21 @@ def run(cmd, path):
         outside_items(d["items"], text)
         open_now = sum(1 for it in d["items"] if it["open"] and not it.get("same_as"))
         if was_open:
-            # Fewer open than this round found is progress; a closing paid for with a new blocker is not.
-            d["stall"] = 0 if open_now < len(was_open) else int(d.get("stall", 0)) + 1
-            d["churn"] = int(d.get("churn", 0)) + 1 if (added and open_now >= len(was_open)) else 0
+            # Two ways a fix check fails to move, counted apart, each stopping the review at its own
+            # SUPERVISOR_STALL_LIMIT rounds in a row.
+            #   stall: nothing the worker was asked for was closed and the list is no shorter.
+            #   churn: a round brought new blockers and the list is no shorter — every fix opening
+            #          another. A round that neither adds nor shortens leaves the count as it is, so
+            #          the two cannot take turns for ever; only a shorter list ends it.
+            # They were one count: "nothing closed" one round and "T13 closed, three new ones" the
+            # next read as two rounds without progress, and a piece was parked for a person with
+            # blockers its worker had never been shown (9 Dec).
+            net = open_now < len(was_open)
+            d["stall"] = 0 if (closed or net) else int(d.get("stall", 0)) + 1
+            if net:
+                d["churn"] = 0
+            elif added:
+                d["churn"] = int(d.get("churn", 0)) + 1
         d["grouped"] = grouped_now
         d["rounds"] = int(d.get("rounds", 0)) + 1
         snap = snapshot(sys.argv[4] if len(sys.argv) > 4 else "")

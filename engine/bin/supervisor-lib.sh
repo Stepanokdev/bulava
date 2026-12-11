@@ -2678,14 +2678,78 @@ reset_review_budget() {  # $1=instance dir [$2=why, for the log]
     key="$(tr -d '[:space:]' < "$idir/claude-session-id")"
   fi
   [ -n "$key" ] || return 0
-  rm -f "$SUP_STATE/remediations-$key" "$SUP_STATE/remed-meta-$key" "$SUP_STATE/rounds-$key" \
-        "$SUP_STATE/rounds-meta-$key" "$SUP_STATE/rounds-findings-$key" "$SUP_STATE/harness-$key" \
-        "$SUP_STATE/handoffs-$key" "$SUP_STATE/misdeclared-$key" "$SUP_STATE/review-ledger-$key" "$SUP_STATE/report-ledger-$key" "$SUP_STATE/moved-$key" \
-        "$SUP_STATE/spec-pending-$key" "$SUP_STATE/guard-blocks-$key" 2>/dev/null || true
+  # The director wrote while a piece of a long project was in review with items still open. The
+  # piece and its criteria are the same, and so is what the review is still owed: the list stays,
+  # with its ids, and only its no-progress counts start again. Dropped with the rest, as it was, the
+  # next stop was the whole team reading the same tree from nothing — «продовжуй» after a park cost
+  # ten new findings in place of the three that were open, twice in one day (9 Dec), and a piece
+  # took 38 hours. A new task and an accepted piece (both name their reason) still start clean.
+  # A task a bridge named keeps its plan and its ledger with the task, not the run (pieces_home,
+  # the gate's ledger_key): read from the same places, or its open piece would lose the list anyway.
+  local keep=0 lkey="$key" plan="$idir/pieces.json" tid="" lib="${_SUP_BIN_DIR:-$(dirname "${BASH_SOURCE[0]}")}/lib/review-ledger.py"
+  tid="$(cat "$idir/task-id" 2>/dev/null || true)"
+  if [ -n "$tid" ] && declare -F task_exists >/dev/null && task_exists "$tid"; then
+    lkey="$(task_key "$tid")"; plan="$(task_dir "$tid")/pieces.json"
+  fi
+  local lf="$SUP_STATE/review-ledger-$lkey"
+  # A long project's plan notes when he wrote, whichever way the message came in (the pipeline, a
+  # direct send, the retry queue — all of them end here): a declared outcome older than that
+  # answers the task as it was, and the plan's end does not close on it (lib/pieces.sh,
+  # pieces_outcome_current). While the plan's end waits, the declaration is set aside at once and
+  # the asking starts again.
+  if [ -z "${2:-}" ] && [ -s "$plan" ] \
+     && jq -e 'any(.pieces[]?; .state != "accepted") or ((.closing // null) != null and (.closing.done // false) == false)' "$plan" >/dev/null 2>&1; then
+    if jq --argjson s "$(date +%s)" --arg oc "$(cksum < "$idir/outcome.json" 2>/dev/null | awk '{print $1 "-" $2}')" '.director_at_s = $s | .director_outcome = $oc
+          | if (.closing // null) != null and (.closing.done // false) == false
+            then .closing.widened = true | .closing.asked = 1 else . end' "$plan" > "$plan.tmp.$$" 2>/dev/null \
+       && jq -e '.pieces | type == "array"' "$plan.tmp.$$" >/dev/null 2>&1; then
+      mv -f "$plan.tmp.$$" "$plan" 2>/dev/null || rm -f "$plan.tmp.$$"
+    else
+      rm -f "$plan.tmp.$$" 2>/dev/null
+    fi
+    if jq -e '(.closing // null) != null and (.closing.done // false) == false' "$plan" >/dev/null 2>&1 && [ -s "$idir/outcome.json" ]; then
+      mv -f "$idir/outcome.json" "$idir/outcome.before-followup.json" 2>/dev/null || true
+    fi
+  fi
+  if [ -z "${2:-}" ] && [ -s "$lf" ] && [ -s "$plan" ] \
+     && jq -e 'any(.pieces[]?; .state == "open")' "$plan" >/dev/null 2>&1 \
+     && [ "$(python3 "$lib" count "$lf" 2>/dev/null || echo 0)" -gt 0 ] 2>/dev/null \
+     && python3 "$lib" rearm "$lf" 2>/dev/null; then
+    keep=1
+    : > "$SUP_STATE/ledger-kept-$lkey" 2>/dev/null || true
+  fi
+  # With the list kept, its round count is kept too and only grows: the next round is the next
+  # number. The round his message came at is written beside it; the gate, which knows the ceiling
+  # in force (the engine's, the pipeline's or the task's own), gives the list a few rounds from
+  # there (SUPERVISOR_ROUNDS_AFTER_MESSAGE) when the ceiling would otherwise leave him unread.
+  if [ "$keep" = 1 ]; then
+    local _r; _r="$(cat "$SUP_STATE/rounds-$key" 2>/dev/null || echo 0)"
+    case "$_r" in ''|*[!0-9]*) _r=0 ;; esac
+    printf '%s\n' "$_r" > "$SUP_STATE/rounds-heard-$key" 2>/dev/null || true
+  else
+    rm -f "$SUP_STATE/rounds-$key" "$SUP_STATE/rounds-meta-$key" "$SUP_STATE/rounds-findings-$key" \
+          "$SUP_STATE/rounds-heard-$key" 2>/dev/null || true
+  fi
+  rm -f "$SUP_STATE/remediations-$key" "$SUP_STATE/remed-meta-$key" "$SUP_STATE/harness-$key" \
+        "$SUP_STATE/handoffs-$key" "$SUP_STATE/misdeclared-$key" "$SUP_STATE/report-ledger-$key" "$SUP_STATE/moved-$key" \
+        "$SUP_STATE/guard-blocks-$key" 2>/dev/null || true
+  if [ "$keep" = 0 ]; then
+    # (A task's own ledger is not the run's to drop: it is kept across the task's attempts.)
+    rm -f "$SUP_STATE/review-ledger-$key" "$SUP_STATE/spec-pending-$key" \
+          "$SUP_STATE/ledger-kept-$key" "$SUP_STATE/ledger-kept-$lkey" 2>/dev/null || true
+  fi
   # spec-decisions-$key stays: what the author already answered is still answered under a new request.
   : > "$idir/started-at" 2>/dev/null || true
-  printf '%s [review-budget] %s — бюджет виправлень і годинник прогону обнулено (%s)\n' \
-    "$(date '+%F %T')" "$why" "$key" >> "$SUP_STATE/supervisor.log" 2>/dev/null || true
+  # A run parked for him (`needs-user`) and then written to by him is no longer waiting for him. The
+  # verdict was left standing on this way in, and the gate reads a standing verdict over an
+  # unchanged tree as "nothing new — not reviewing again": a run the clock parked before its review
+  # stayed unreviewed after he asked about it, with the chat showing it stopped (10 Dec). An
+  # accepted run keeps its verdict: a question about finished work is not a reason to review it again.
+  if [ -z "${2:-}" ] && [ "$(tr -d '[:space:]' < "$idir/done" 2>/dev/null)" = needs-user ]; then
+    rm -f "$idir/done" "$idir/done-digest" 2>/dev/null || true
+  fi
+  printf '%s [review-budget] %s — бюджет виправлень і годинник прогону обнулено (%s)%s\n' \
+    "$(date '+%F %T')" "$why" "$key" "$([ "$keep" = 1 ] && printf ' — відкритий шматок: список зауважень рев%sю лишається' "'")" >> "$SUP_STATE/supervisor.log" 2>/dev/null || true
   return 0
 }
 
@@ -5009,7 +5073,7 @@ extra_repos_diffstat() {   # $1=instance dir
 # Directory names that hold machine-generated content. Skipped while looking for repositories, and
 # excluded from the very first checkpoint of a folder we had to create a repository for: they are
 # what turns a checkpoint into a five-minute object write, and none of them is anybody's source.
-SUPERVISOR_HEAVY_DIRS="${SUPERVISOR_HEAVY_DIRS:-node_modules venv .venv virtualenv .tox __pycache__ .mypy_cache .pytest_cache .ruff_cache .gradle .m2 .stack-work .terraform .serverless DerivedData Pods Carthage .build .next .nuxt .svelte-kit .parcel-cache .turbo .cache .playwright-mcp .pnpm-store bower_components}"
+SUPERVISOR_HEAVY_DIRS="${SUPERVISOR_HEAVY_DIRS:-node_modules venv .venv virtualenv .tox __pycache__ .mypy_cache .pytest_cache .ruff_cache .gradle .m2 .stack-work .terraform .serverless DerivedData SourcePackages Pods Carthage .build .dart_tool .kotlin .next .nuxt .svelte-kit .parcel-cache .turbo .cache .playwright-mcp .pnpm-store bower_components}"
 
 # Run a command with a clock we hold ourselves.
 #
@@ -5112,6 +5176,7 @@ nested_repos_in() {   # $1=dir
   # level below the limit. `.git` is matched first so a directory of that name is never mistaken
   # for anything else, and it is pruned so the walk does not wander through git's own storage.
   local -a prune=()
+  local scan_started; scan_started="$(date +%s)"
   for line in $SUPERVISOR_HEAVY_DIRS; do prune+=( -name "$line" -o ); done
   run_bounded "$budget" "$out" "$err" \
     find -P "$d" -xdev -mindepth 1 -maxdepth "$((depth + 1))" \( ${prune[@]+"${prune[@]}"} -false \) -prune \
@@ -5127,6 +5192,39 @@ nested_repos_in() {   # $1=dir
   if [ -s "$err" ]; then
     incomplete=1
     why="${why:-є підтека, яку не читаю: $(head -1 "$err" | tr -d "\n" | cut -c1-120)}"
+  fi
+
+  # Directories below the limit are looked into once more, with no depth limit, on what is left of
+  # the same clock. A depth on its own proves nothing: the folder that was refused (7 Dec) was a
+  # research folder whose only depth was an app bundle copied into a report, and the director was
+  # told to connect "the repository" of a folder that had none. Only the clock can say "not seen".
+  if [ "$incomplete" = 0 ] && [ "$rc" = 0 ]; then
+    local -a deeper=()
+    while IFS= read -r line; do
+      case "$line" in */.git|*/HEAD) ;; ?*) deeper[${#deeper[@]}]="$line" ;; esac
+    done < "$out"
+    if [ "${#deeper[@]}" -gt 0 ]; then
+      local left out2 err2 rc2
+      left=$((budget - ($(date +%s) - scan_started)))
+      [ "$left" -lt 1 ] && left=0
+      out2="$(mktemp 2>/dev/null)" && err2="$(mktemp 2>/dev/null)" || { rm -f "$out" "$err"; return 3; }
+      run_bounded "$left" "$out2" "$err2" \
+        find -P "${deeper[@]}" -xdev \( ${prune[@]+"${prune[@]}"} -false \) -prune \
+          -o -name .git -print -prune \
+          -o \( -type f -name HEAD \) -print
+      rc2=$?
+      if [ "$rc2" = 3 ]; then incomplete=1; why="огляд не вклався у ${budget} с"
+      elif [ "$rc2" != 0 ]; then incomplete=1; why="обхід теки завершився помилкою (find: $rc2)"
+      elif [ -s "$err2" ]; then
+        incomplete=1; why="є підтека, яку не читаю: $(head -1 "$err2" | tr -d "\n" | cut -c1-120)"
+      fi
+      if [ "$incomplete" = 0 ]; then
+        # Seen whole: the directories below the limit are no longer a gap, only what was in them.
+        { grep -E '/(\.git|HEAD)$' "$out"; cat "$out2"; } > "$out.all" 2>/dev/null
+        mv -f "$out.all" "$out"
+      fi
+      rm -f "$out2" "$err2" 2>/dev/null
+    fi
   fi
 
   # Candidates are turned into ROOTS first and sorted as roots — not as markers.
@@ -5306,9 +5404,14 @@ workspace_container_reason() {   # $1=dir → reason on stdout; 0 = refuse, 1 = 
   # Somebody else's git storage inside. `git add -A` does not know these are repositories — it has
   # no `.git` to stop at — so it would stage their objects into our commit.
   if [ -n "$stores" ]; then
-    printf 'У цій теці лежать git-сховища, а не проєкти:\n'
-    printf '%s\n' "$stores" | sed 's/^bare /  • bare: /; s/^broken /  • пошкоджене: /' \
+    # Named one per line only while the list is readable: thirty SwiftPM clones listed in full
+    # filled the screen twice over and the sentence that says what to do was lost under them (7 Dec).
+    local ns shown=8
+    ns="$(printf '%s\n' "$stores" | grep -c .)"
+    printf 'У цій теці лежать git-сховища, а не проєкти (%s):\n' "$ns"
+    printf '%s\n' "$stores" | head -n "$shown" | sed 's/^bare /  • bare: /; s/^broken /  • пошкоджене: /' \
       | sed "s#$d/##"
+    [ "$ns" -gt "$shown" ] && printf '  …і ще %s\n' "$((ns - shown))"
     printf 'Git тут я не роблю: інакше їхні обʼєкти потраплять у мій коміт. Підключай робочі копії.\n'
     return 0
   fi
@@ -5339,7 +5442,7 @@ workspace_container_reason() {   # $1=dir → reason on stdout; 0 = refuse, 1 = 
   if [ "$scan_rc" = 3 ]; then
     printf 'Не зміг оглянути цю теку до кінця (%s), тому не роблю в ній git — там можуть бути чужі репозиторії.\n' \
       "${why:-огляд обірвався}"
-    printf 'Підключи потрібний репозиторій окремо. Якщо тека справді просто велика — підніми ліміт: SUPERVISOR_WORKSPACE_SCAN_TIMEOUT / SUPERVISOR_WORKSPACE_SCAN_DEPTH.\n'
+    printf 'Підключи потрібний репозиторій окремо.\n'
     return 0
   fi
   return 1

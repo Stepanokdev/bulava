@@ -130,14 +130,30 @@ echo "===== a folder we could not see the whole of is not an ordinary folder ===
 # only counts — and the difference is the entire bug. The walk that gave up on a nine-gigabyte
 # workspace answered "ordinary folder", and the next thing to run was git init over fifteen
 # checkouts. Each way the walk can come back short is checked, because each one produced that answer.
-# Deeper than the walk goes: found nothing, and says so rather than pretending the folder is empty.
-DEEP="$TMP/deep"; mkdir -p "$DEEP/a/b/c/d/e/f/g/h" && ( cd "$DEEP/a/b/c/d/e/f/g/h" && git init -q )
+# Deeper than the depth limit is looked into, on the same clock: two repositories down there are
+# found and named, not guessed at — and a folder that is only deep (an app bundle copied into a
+# report, 7 Dec) is an ordinary folder, not a refusal.
+DEEP="$TMP/deep"; mkdir -p "$DEEP/a/b/c/d/e/f/g/h" "$DEEP/x/y/z/w/v/u"
+( cd "$DEEP/a/b/c/d/e/f/g/h" && git init -q ); ( cd "$DEEP/x/y/z/w/v/u" && git init -q )
 out="$(SUPERVISOR_WORKSPACE_SCAN_DEPTH=3 start "$DEEP")"
-case "$out" in *"оглянути цю теку до кінця"*)
-    ok "a repository below the depth limit is not read as an empty folder" ;;
-  *) bad "it walked past the depth limit and called the folder ordinary" ;; esac
-[ -e "$DEEP/.git" ] && bad "it made a repository out of a folder it had not finished looking at" \
+case "$out" in *"2 репозиторії"*"a/b/c/d/e/f/g/h"*)
+    ok "repositories below the depth limit are found and named" ;;
+  *) bad "repositories below the depth limit were not found — got: $(printf '%s' "$out" | head -2)" ;; esac
+[ -e "$DEEP/.git" ] && bad "it made a repository over repositories it found below the limit" \
                     || ok "and nothing was created in it"
+BUNDLE="$TMP/bundle"; mkdir -p "$BUNDLE/artifacts/r/bin/App.app/Map.bundle/en.lproj/x/y"
+echo hi > "$BUNDLE/notes.md"
+out="$(SUPERVISOR_WORKSPACE_SCAN_DEPTH=3 start "$BUNDLE")"
+case "$out" in *"оглянути цю теку до кінця"*|*"робоча тека"*)
+    bad "a folder that is only deep is still refused: $(printf '%s' "$out" | head -1)" ;;
+  *) ok "a folder that is only deep, with no repository anywhere, is not refused" ;; esac
+# Xcode's SwiftPM cache is a pile of bare clones inside a project; it is build output, not storage.
+SPM="$TMP/spm"; mkdir -p "$SPM/.build-ios-release/SourcePackages/repositories"
+git init -q --bare "$SPM/.build-ios-release/SourcePackages/repositories/Alamofire-63cd6d99"
+echo code > "$SPM/main.swift"
+out="$(start "$SPM")"
+case "$out" in *"git-сховища"*) bad "Xcode's SwiftPM cache is still refused as foreign git storage" ;;
+  *) ok "bare clones in an Xcode SourcePackages cache are build output, not a refusal" ;; esac
 
 # …and the case that made this fire on innocent folders: a leaf sitting exactly ON the limit, with
 # nothing under it and no repository anywhere. It hides nothing, and it used to be refused.

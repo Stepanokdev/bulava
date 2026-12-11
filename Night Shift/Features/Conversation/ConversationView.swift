@@ -30,6 +30,19 @@ struct ConversationView: View {
     @State private var findShown = false
     @FocusState private var findFocused: Bool
 
+    /// How much of the chat's end is in the thread, and for which chat.
+    ///
+    /// A lazy stack still measures: to stand at the end of a chat it sized every row above the
+    /// place it stopped at, and a chat of four hundred long answers held the window still for one
+    /// to three seconds on opening, and hitched while scrolling (7 Dec, his tenders chat). The phone
+    /// shows the end and earlier pages on request, and does not lag. So does this: the last
+    /// `pageSize` entries, and a page more each time the reader reaches the top of what is shown.
+    /// Kept as the entry the thread starts at, not as a count: a new answer at the end grows the
+    /// thread instead of pushing its oldest entry out from under somebody reading it. Keyed by
+    /// chat, so a chat just opened starts from one page without a frame of the last one's.
+    @State private var window = TailWindow()
+    static let pageSize = 30
+
     private var product: Product? { model.products.product(id: productID) }
 
     private var chatID: UUID? { model.conversations.displayedChatID(for: productID) }
@@ -43,6 +56,9 @@ struct ConversationView: View {
     private var activity: NowLine? { model.directActivity(for: chatID) }
     private var queueCount: Int { model.directQueueCount(for: chatID) }
     private var isFresh: Bool { entries.isEmpty }
+    /// The part of the chat the thread holds: from the entry it starts at to the end.
+    private var shownEntries: ArraySlice<ConversationEntry> { window.shown(of: entries, in: chatID) }
+    private var hiddenCount: Int { max(0, entries.count - shownEntries.count) }
 
     var body: some View {
         ScrollViewReader { proxy in
@@ -55,7 +71,7 @@ struct ConversationView: View {
                         if isFresh {
                             invitation
                         } else {
-                            feed
+                            feed(proxy)
                         }
 
                         if !entries.contains(where: { $0.kind == .question }) {
@@ -158,6 +174,8 @@ struct ConversationView: View {
             .environment(\.findMark, findMark)
             .environment(\.chatReadOnly, archived != nil)
             .task(id: chatID) {
+                // The page it opened on, held by its first entry from now on.
+                window = TailWindow(chatID: chatID, firstID: entries.suffix(Self.pageSize).first?.id)
                 built.reset()
                 closeFind(focusComposer: false)
                 follow.rejoin()
@@ -353,13 +371,14 @@ struct ConversationView: View {
         scroll = ScrollPosition(idType: UUID.self)
         let target = place.scrollID
         let wanted = place.entryID
+        showFrom(wanted)
         proxy.scrollTo(wanted, anchor: .top)
         _Concurrency.Task { @MainActor in
             for _ in 0..<60 {
                 try? await _Concurrency.Task.sleep(for: .milliseconds(40))
                 guard follow.pinned, find.active?.scrollID == target else { return }
                 if built.ids.contains(wanted) { break }
-                let order = entries.map(\.id)
+                let order = shownEntries.map(\.id)
                 guard let goal = order.firstIndex(of: wanted) else { return }
                 let near = order.indices.filter { built.ids.contains(order[$0]) }
                     .min { abs($0 - goal) < abs($1 - goal) }
@@ -475,6 +494,25 @@ struct ConversationView: View {
         }
     }
 
+    /// A page more of the chat's beginning. The reader stays on what they were reading: the
+    /// entry that was first is put back at the top once the new rows are in.
+    private func showEarlier(_ proxy: ScrollViewProxy) {
+        guard let chatID, let keep = shownEntries.first?.id,
+              let earlier = window.earlier(of: entries, in: chatID) else { return }
+        window = earlier
+        _Concurrency.Task { @MainActor in
+            try? await _Concurrency.Task.sleep(for: .milliseconds(30))
+            guard self.chatID == chatID, !follow.following else { return }
+            proxy.scrollTo(keep, anchor: .top)
+        }
+    }
+
+    /// Everything from `entryID` to the end in the thread, so Find can land on it.
+    private func showFrom(_ entryID: UUID) {
+        guard let chatID else { return }
+        window = window.reaching(entryID, of: entries, in: chatID)
+    }
+
     private func scrollToBottom(_ proxy: ScrollViewProxy, animated: Bool) {
         let go = {
             scroll.scrollTo(edge: .bottom)
@@ -495,8 +533,12 @@ struct ConversationView: View {
 
     // MARK: - Feed
 
-    @ViewBuilder private var feed: some View {
-        ForEach(entries) { entry in
+    @ViewBuilder private func feed(_ proxy: ScrollViewProxy) -> some View {
+        if hiddenCount > 0 {
+            EarlierEntriesRow(hidden: hiddenCount) { showEarlier(proxy) }
+                .padding(.bottom, 22)
+        }
+        ForEach(shownEntries) { entry in
             EntryView(entry: entry, productID: productID)
                 .padding(.bottom, 22)
                 // Where a find jump lands when the whole entry is the result: his own
@@ -797,10 +839,18 @@ private struct SessionStatusRow: View {
                 } else {
                     Image(systemName: phase.symbol)
                 }
+                // A refusal can be a page long — thirty repositories, each named (7 Dec). Under the
+                // thread it is a line or four; the whole of it is in the notice that came with it,
+                // with Copy, and here on hover. Unbounded, it outgrew its row while the lazy stack
+                // still placed the row by its old height, and the text was drawn over the messages.
                 Text(label)
                     .foregroundStyle(phase.isFailure ? Palette.red
                                      : phase.wantsAttention ? Palette.orange
                                      : Palette.textSecondary)
+                    .lineLimit(4)
+                    .truncationMode(.tail)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .help(label)
                 if phase == .auditing {
                     Text(verbatim: "AUDIT")
                         .font(.system(size: 8, weight: .bold))
@@ -924,6 +974,69 @@ extension EnvironmentValues {
 
 /// The rows a lazy thread has built — see `ConversationView.go(to:_:)`.
 @MainActor
+/// The end of one chat the thread holds — see `ConversationView.window`.
+struct TailWindow: Equatable {
+    var chatID: UUID?
+    /// The oldest entry in the thread. nil: the last `pageSize`.
+    var firstID: UUID?
+    var pageSize = ConversationView.pageSize
+
+    /// What the thread holds of `entries`: from `firstID` to the end, or the last page when the
+    /// window is another chat's or its entry is gone.
+    func shown(of entries: [ConversationEntry], in chatID: UUID?) -> ArraySlice<ConversationEntry> {
+        guard self.chatID == chatID, let firstID,
+              let start = entries.firstIndex(where: { $0.id == firstID }) else { return entries.suffix(pageSize) }
+        return entries[start...]
+    }
+
+    /// A page further back; nil when the beginning is already in.
+    func earlier(of entries: [ConversationEntry], in chatID: UUID) -> TailWindow? {
+        let start = shown(of: entries, in: chatID).startIndex
+        guard start > entries.startIndex else { return nil }
+        return TailWindow(chatID: chatID, firstID: entries[max(entries.startIndex, start - pageSize)].id,
+                          pageSize: pageSize)
+    }
+
+    /// Far enough back to hold `entryID` (and a few before it, for context).
+    func reaching(_ entryID: UUID, of entries: [ConversationEntry], in chatID: UUID) -> TailWindow {
+        guard let index = entries.firstIndex(where: { $0.id == entryID }),
+              index < shown(of: entries, in: chatID).startIndex else { return self }
+        return TailWindow(chatID: chatID, firstID: entries[max(entries.startIndex, index - 5)].id,
+                          pageSize: pageSize)
+    }
+}
+
+/// At the top of a long chat's thread: how much is above, and a page more of it. Reaching it by
+/// scrolling loads the page by itself — a reader scrolling up wants to keep reading — and the
+/// button is there for a keyboard and for a reader who stopped right at it.
+private struct EarlierEntriesRow: View {
+    let hidden: Int
+    let load: () -> Void
+    @State private var asked = false
+
+    var body: some View {
+        HStack {
+            Spacer()
+            Button(action: ask) {
+                Label("Show \(hidden) earlier messages", systemImage: "arrow.up")
+            }
+            .buttonStyle(.borderless)
+            .font(Typo.caption)
+            .foregroundStyle(Palette.textSecondary)
+            Spacer()
+        }
+        .padding(.vertical, 6)
+        .onAppear(perform: ask)
+        .onChange(of: hidden) { _, _ in asked = false }
+    }
+
+    private func ask() {
+        guard !asked else { return }
+        asked = true
+        load()
+    }
+}
+
 private final class BuiltRows {
     /// Counted, not a set: when the thread is built afresh the new row can appear before the old
     /// one with the same id has gone, and a set would then drop a row that is on screen.

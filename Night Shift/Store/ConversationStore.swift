@@ -13,6 +13,26 @@ final class ConversationStore {
     @ObservationIgnored private var inChatCache: [UUID: [ConversationEntry]] = [:]
     private(set) var chats: [Chat] = []
 
+    /// Where each entry and each chat stands in its array, by id. A row asking for its chat, the
+    /// sidebar asking for each chat's phase, the feed updating each turn of a chat it opens: every
+    /// one of them scanned the whole array, ten thousand entries in a long-used app, and a chat
+    /// opening asked hundreds of times (7 Dec). A stale position is caught by comparing the id at
+    /// it, and the map is rebuilt then — so nothing has to remember to keep it current.
+    @ObservationIgnored private var entryAt: [UUID: Int] = [:]
+    @ObservationIgnored private var chatAt: [UUID: Int] = [:]
+
+    private func entryIndex(_ id: UUID) -> Int? {
+        if let i = entryAt[id], i < entries.count, entries[i].id == id { return i }
+        entryAt = Dictionary(entries.enumerated().map { ($1.id, $0) }, uniquingKeysWith: { first, _ in first })
+        return entryAt[id]
+    }
+
+    private func chatIndex(_ id: UUID) -> Int? {
+        if let i = chatAt[id], i < chats.count, chats[i].id == id { return i }
+        chatAt = Dictionary(chats.enumerated().map { ($1.id, $0) }, uniquingKeysWith: { first, _ in first })
+        return chatAt[id]
+    }
+
     private let file: JSONFile<[ConversationEntry]>
     private let chatFile: JSONFile<[Chat]>
 
@@ -171,14 +191,14 @@ final class ConversationStore {
 
     /// A run's conversation when its automation is deleted: an ordinary chat in the archive.
     func releaseAutomationChat(_ chatID: UUID) {
-        guard let i = chats.firstIndex(where: { $0.id == chatID }) else { return }
+        guard let i = chatIndex(chatID) else { return }
         chats[i].automationRunID = nil
         chats[i].archived = true
         persistChats()
     }
 
     func setWorkCopy(_ copyID: UUID?, for chatID: UUID) {
-        guard let i = chats.firstIndex(where: { $0.id == chatID }), chats[i].workCopyID != copyID else { return }
+        guard let i = chatIndex(chatID), chats[i].workCopyID != copyID else { return }
         chats[i].workCopyID = copyID
         chats[i].updatedAt = max(chats[i].updatedAt, Date())
         persistChats()
@@ -187,7 +207,7 @@ final class ConversationStore {
     /// Put back which run a conversation is, which copy it works in, and where its session lives —
     /// each only where given, all in one write. Nothing is written when the chat already agrees.
     func relinkCopy(_ chatID: UUID, runID: UUID?, copyID: UUID, session: ChatSessionBinding?) {
-        guard let i = chats.firstIndex(where: { $0.id == chatID }) else { return }
+        guard let i = chatIndex(chatID) else { return }
         var chat = chats[i]
         if let runID, chat.automationRunID == nil { chat.automationRunID = runID }
         chat.workCopyID = copyID
@@ -199,7 +219,7 @@ final class ConversationStore {
     }
 
     func setWantsCopy(_ wants: Bool, for chatID: UUID) {
-        guard let i = chats.firstIndex(where: { $0.id == chatID }), chats[i].wantsCopy != wants else { return }
+        guard let i = chatIndex(chatID), chats[i].wantsCopy != wants else { return }
         chats[i].wantsCopy = wants
         persistChats()
     }
@@ -208,13 +228,13 @@ final class ConversationStore {
     /// starts a session wherever it works now. Used when its copy has gone — a session belongs to
     /// the folder it was started in.
     func clearSession(for chatID: UUID, primaryProjectID: UUID?, projectPath: String) {
-        guard let i = chats.firstIndex(where: { $0.id == chatID }) else { return }
+        guard let i = chatIndex(chatID) else { return }
         chats[i].session = ChatSessionBinding(primaryProjectID: primaryProjectID, projectPath: projectPath)
         chats[i].updatedAt = max(chats[i].updatedAt, Date())
         persistChats()
     }
 
-    func chat(id: UUID) -> Chat? { chats.first { $0.id == id } }
+    func chat(id: UUID) -> Chat? { chatIndex(id).map { chats[$0] } }
 
     private(set) var openChatID: [UUID: UUID] = [:]
 
@@ -290,7 +310,7 @@ final class ConversationStore {
     }
 
     private func titleIfNeeded(_ chatID: UUID, from text: String) {
-        guard let i = chats.firstIndex(where: { $0.id == chatID }), chats[i].firstMessage.isEmpty,
+        guard let i = chatIndex(chatID), chats[i].firstMessage.isEmpty,
               !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
         chats[i].firstMessage = text
         chats[i].title = Chat.title(from: text)
@@ -304,7 +324,7 @@ final class ConversationStore {
     }
 
     func setArchived(_ chatID: UUID, _ archived: Bool) {
-        guard let i = chats.firstIndex(where: { $0.id == chatID }) else { return }
+        guard let i = chatIndex(chatID) else { return }
         chats[i].archived = archived
         if !archived, viewingArchivedID[chats[i].productID] == chatID {
             viewingArchivedID[chats[i].productID] = nil
@@ -313,7 +333,7 @@ final class ConversationStore {
     }
 
     func setRunChoices(_ choices: RunChoices?, for chatID: UUID) {
-        guard let i = chats.firstIndex(where: { $0.id == chatID }), chats[i].run != choices else { return }
+        guard let i = chatIndex(chatID), chats[i].run != choices else { return }
         chats[i].run = choices
         persistChats()
     }
@@ -335,26 +355,26 @@ final class ConversationStore {
     }
 
     func setPipeline(_ pipelineID: String?, for chatID: UUID) {
-        guard let i = chats.firstIndex(where: { $0.id == chatID }), chats[i].pipelineID != pipelineID else { return }
+        guard let i = chatIndex(chatID), chats[i].pipelineID != pipelineID else { return }
         chats[i].pipelineID = pipelineID
         persistChats()
     }
 
     func togglePinned(_ chatID: UUID) {
-        guard let i = chats.firstIndex(where: { $0.id == chatID }) else { return }
+        guard let i = chatIndex(chatID) else { return }
         chats[i].pinned.toggle()
         persistChats()
     }
 
     func bindSession(_ binding: ChatSessionBinding, to chatID: UUID) {
-        guard let i = chats.firstIndex(where: { $0.id == chatID }) else { return }
+        guard let i = chatIndex(chatID) else { return }
         chats[i].session = binding
         chats[i].updatedAt = max(chats[i].updatedAt, Date())
         persistChats()
     }
 
     func updateSession(for chatID: UUID, _ mutate: (inout ChatSessionBinding) -> Void) {
-        guard let i = chats.firstIndex(where: { $0.id == chatID }), chats[i].session != nil else { return }
+        guard let i = chatIndex(chatID), chats[i].session != nil else { return }
         mutate(&chats[i].session!)
         chats[i].updatedAt = max(chats[i].updatedAt, Date())
         persistChats()
@@ -369,7 +389,7 @@ final class ConversationStore {
     }
 
     func completeTurn(_ turnKey: String, at: Date, in chatID: UUID) {
-        guard let i = chats.firstIndex(where: { $0.id == chatID }),
+        guard let i = chatIndex(chatID),
               var session = chats[i].session,
               session.lastCompletedTurnKey != turnKey else { return }
         let reported = session.hasReported(turnKey: turnKey)
@@ -382,7 +402,7 @@ final class ConversationStore {
     }
 
     private func touch(_ chatID: UUID?) {
-        guard let chatID, let i = chats.firstIndex(where: { $0.id == chatID }) else { return }
+        guard let chatID, let i = chatIndex(chatID) else { return }
         chats[i].updatedAt = max(chats[i].updatedAt, Date())
         persistChats()
     }
@@ -407,7 +427,7 @@ final class ConversationStore {
         }
     }
 
-    func entry(id: UUID) -> ConversationEntry? { entries.first { $0.id == id } }
+    func entry(id: UUID) -> ConversationEntry? { entryIndex(id).map { entries[$0] } }
 
     func closingLine(taskID: UUID) -> String? {
         entries.last { $0.taskID == taskID && $0.kind == .foreman && !$0.text.isEmpty }?.text
@@ -469,7 +489,7 @@ final class ConversationStore {
 
     func updateBlocks(entryID: UUID, blocks: [ConversationBlock], text: String? = nil,
                       persist shouldPersist: Bool) {
-        guard let i = entries.firstIndex(where: { $0.id == entryID }) else { return }
+        guard let i = entryIndex(entryID) else { return }
         guard entries[i].blocks != blocks || (text != nil && entries[i].text != text) else { return }
         entries[i].blocks = blocks
 
@@ -531,7 +551,7 @@ final class ConversationStore {
     }
 
     func updateDelivery(entryID: UUID, _ delivery: ConversationEntry.Delivery?) {
-        guard let i = entries.firstIndex(where: { $0.id == entryID }),
+        guard let i = entryIndex(entryID),
               entries[i].delivery != delivery else { return }
         entries[i].delivery = delivery
         persist()
@@ -542,7 +562,7 @@ final class ConversationStore {
     /// Stored on the entry so it is still there after a relaunch and so a second refused message
     /// gets its own offer rather than the first one's.
     func setCodexWall(entryID: UUID, _ wall: String?) {
-        guard let i = entries.firstIndex(where: { $0.id == entryID }),
+        guard let i = entryIndex(entryID),
               entries[i].codexWall != wall else { return }
         entries[i].codexWall = wall
         persist()
@@ -551,7 +571,7 @@ final class ConversationStore {
     /// Use it, once. Returns the wall it held, or nil when there was nothing open on this entry —
     /// which is how a second press, or a callback from before a relaunch, comes to nothing.
     func consumeCodexWall(entryID: UUID) -> String? {
-        guard let i = entries.firstIndex(where: { $0.id == entryID }),
+        guard let i = entryIndex(entryID),
               let wall = entries[i].codexWall else { return nil }
         entries[i].codexWall = nil
         persist()
@@ -564,7 +584,7 @@ final class ConversationStore {
     /// would write it straight back. Marked on the entry rather than remembered in the app, so it
     /// is still gone tomorrow morning.
     func hideNotice(entryID: UUID) {
-        guard let i = entries.firstIndex(where: { $0.id == entryID }),
+        guard let i = entryIndex(entryID),
               entries[i].hiddenNotice != true else { return }
         entries[i].hiddenNotice = true
         persist()
@@ -577,7 +597,7 @@ final class ConversationStore {
     /// unfinished, and the action that reads this disappears while it does. Persisted only on a
     /// change, because the drain runs once a second.
     func setTurnFinished(entryID: UUID, _ finished: Bool, endedAt: Date? = nil) {
-        guard let i = entries.firstIndex(where: { $0.id == entryID }) else { return }
+        guard let i = entryIndex(entryID) else { return }
         let ended = finished ? (endedAt ?? entries[i].turnEndedAt) : nil
         guard entries[i].turnFinished != finished || entries[i].turnEndedAt != ended else { return }
         entries[i].turnFinished = finished
@@ -601,7 +621,7 @@ final class ConversationStore {
     }
 
     func dropIfEmpty(entryID: UUID) {
-        guard let i = entries.firstIndex(where: { $0.id == entryID }),
+        guard let i = entryIndex(entryID),
               entries[i].blocks.renderable.isEmpty,
               entries[i].text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
         entries.remove(at: i)

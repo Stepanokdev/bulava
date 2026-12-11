@@ -106,13 +106,35 @@ printf '%s\n' "1. [regression_from_patch] x — one REACH: ordinary" "2. [accept
 python3 "$LEDGER" init "$T/m" "$T/a1" "[]" one >/dev/null
 printf '%s\n' "STATE: COMPLETE" "VERDICT: FAIL" "T1: FIXED" "T2: OPEN — still" "1. [regression_from_patch] z — the fix broke the list REACH: ordinary" > "$T/a2"
 r2="$(python3 "$LEDGER" apply "$T/m" "$T/a2" "[]")"
-check "an id closed and a new blocker: no progress" '[ "$(printf "%s" "$r2" | jq .stall)" = 1 ] && [ "$(printf "%s" "$r2" | jq .churn)" = 1 ]'
+check "an id closed and a new blocker: churn, not a stall" '[ "$(printf "%s" "$r2" | jq .stall)" = 0 ] && [ "$(printf "%s" "$r2" | jq .churn)" = 1 ]'
 printf '%s\n' "STATE: COMPLETE" "VERDICT: FAIL" "T2: OPEN — still" "N1: FIXED" "1. [regression_from_patch] w — the guard leaks names REACH: ordinary" > "$T/a3"
 r3="$(python3 "$LEDGER" apply "$T/m" "$T/a3" "[]")"
-check "again: stall 2, churn 2"                     '[ "$(printf "%s" "$r3" | jq .stall)" = 2 ] && [ "$(printf "%s" "$r3" | jq .churn)" = 2 ]'
+check "again: churn 2"                              '[ "$(printf "%s" "$r3" | jq .stall)" = 0 ] && [ "$(printf "%s" "$r3" | jq .churn)" = 2 ]'
 printf '%s\n' "STATE: COMPLETE" "VERDICT: FAIL" "T2: FIXED" "N2: OPEN — still" > "$T/a4"
 r4="$(python3 "$LEDGER" apply "$T/m" "$T/a4" "[]")"
 check "fewer open is progress again"                '[ "$(printf "%s" "$r4" | jq .stall)" = 0 ] && [ "$(printf "%s" "$r4" | jq .churn)" = 0 ]'
+# 9 Dec, a piece of a long project: 16 → 1 open, a round that closed nothing, then the last one closed
+# with three new blockers. One count read the last two as "no progress twice" and parked the piece
+# with blockers its worker had not been shown.
+printf '%s\n' "1. [acceptance_failure] p — one REACH: ordinary" "2. [acceptance_failure] q — two REACH: ordinary" > "$T/b1"
+python3 "$LEDGER" init "$T/p" "$T/b1" "[]" one >/dev/null
+printf '%s\n' "STATE: COMPLETE" "VERDICT: FAIL" "T1: FIXED" "T2: OPEN — still" > "$T/b2"
+python3 "$LEDGER" apply "$T/p" "$T/b2" "[]" >/dev/null
+printf '%s\n' "STATE: COMPLETE" "VERDICT: FAIL" "T2: OPEN — still" > "$T/b3"
+q3="$(python3 "$LEDGER" apply "$T/p" "$T/b3" "[]")"
+check "nothing closed: stall 1"                     '[ "$(printf "%s" "$q3" | jq .stall)" = 1 ] && [ "$(printf "%s" "$q3" | jq .churn)" = 0 ]'
+printf '%s\n' "STATE: COMPLETE" "VERDICT: FAIL" "T2: FIXED" \
+  "1. [regression_from_patch] n1 — new REACH: ordinary" "2. [regression_from_patch] n2 — new REACH: ordinary" "3. [regression_from_patch] n3 — new REACH: ordinary" > "$T/b4"
+q4="$(python3 "$LEDGER" apply "$T/p" "$T/b4" "[]")"
+check "then the last one closed, three new: not a second stall" '[ "$(printf "%s" "$q4" | jq .stall)" = 0 ] && [ "$(printf "%s" "$q4" | jq .churn)" = 1 ] && [ "$(printf "%s" "$q4" | jq ".open | length")" = 3 ]'
+printf '%s\n' "STATE: COMPLETE" "VERDICT: FAIL" "N1: OPEN — still" "N2: OPEN — still" "N3: OPEN — still" > "$T/b5"
+q5="$(python3 "$LEDGER" apply "$T/p" "$T/b5" "[]")"
+check "a round that neither closes nor adds keeps the churn count" '[ "$(printf "%s" "$q5" | jq .stall)" = 1 ] && [ "$(printf "%s" "$q5" | jq .churn)" = 1 ]'
+printf '%s\n' "STATE: COMPLETE" "VERDICT: FAIL" "N1: FIXED" "N2: OPEN — still" "N3: OPEN — still" "1. [regression_from_patch] n4 — new REACH: ordinary" > "$T/b6"
+q6="$(python3 "$LEDGER" apply "$T/p" "$T/b6" "[]")"
+check "so the two cannot take turns for ever: churn 2" '[ "$(printf "%s" "$q6" | jq .churn)" = 2 ]'
+python3 "$LEDGER" rearm "$T/p"
+check "rearm keeps the open items and starts the counts again" '[ "$(jq .stall "$T/p")" = 0 ] && [ "$(jq .churn "$T/p")" = 0 ] && [ "$(python3 "$LEDGER" count "$T/p")" = 3 ]'
 printf '%s\n' "1. [spec_conflict] QUOTE: \"no migration\" — add one" "2. [acceptance_failure] q — real REACH: ordinary" > "$T/a5"
 python3 "$LEDGER" init "$T/s" "$T/a5" "[]" one >/dev/null
 check "[spec_conflict] is not a ledger item"        '[ "$(python3 "$LEDGER" count "$T/s")" = 1 ]'
@@ -136,6 +158,53 @@ T3: SAME AS T1
 rungate
 check "the fix check asks for REACH"                'grep -q "REACH: rare" "$CALLS.single.prompt"'
 check "rare only: the work is accepted"             'done_is passed && ! blocked'
+
+echo "===== the run's clock starts again from a round that left the list shorter ====="
+# 10 Dec: 7 → 3 → 1 open items over three rounds, each round two hours of work and checks apart, and
+# the fourth hand-in was parked by the 8-hour clock, counted from the run's start, before any review.
+age_clock() { python3 -c 'import os,sys,time; t=time.time()-7*3600; os.utime(sys.argv[1],(t,t))' "$IDIR/started-at"; }
+clock_age() { echo $(( $(date +%s) - $(stat -f %m "$IDIR/started-at" 2>/dev/null || echo 0) )); }
+mkcase
+answer team "STATE: COMPLETE
+VERDICT: FAIL
+1. [acceptance_failure] src/a.ts — one REACH: ordinary
+2. [acceptance_failure] src/a.ts — two REACH: ordinary"
+rungate; work
+: > "$IDIR/started-at"; age_clock
+answer single "STATE: COMPLETE
+VERDICT: FAIL
+DUPLICATES: NONE
+T1: FIXED
+T2: OPEN — still"
+rungate
+check "a round that closed an item restarts the clock" 'blocked && [ "$(clock_age)" -lt 600 ]'
+work; age_clock
+answer single "STATE: COMPLETE
+VERDICT: FAIL
+T2: FIXED
+1. [regression_from_patch] src/a.ts — the fix broke the list REACH: ordinary"
+rungate
+check "a round that only swapped one blocker for another does not" 'blocked && [ "$(clock_age)" -gt 20000 ]'
+work
+python3 -c 'import os,sys,time; t=time.time()-9*3600; os.utime(sys.argv[1],(t,t))' "$IDIR/started-at"
+rungate
+check "and a review going nowhere for that long is still handed to a person" 'done_is needs-user && grep -q "run age" "$SUPERVISOR_STATE_DIR/supervisor.log"'
+
+echo "===== nothing closed for two rounds: parked, and the reason is said ====="
+mkcase
+answer team "STATE: COMPLETE
+VERDICT: FAIL
+1. [acceptance_failure] src/a.ts — one REACH: ordinary"
+rungate; work
+answer single "STATE: COMPLETE
+VERDICT: FAIL
+DUPLICATES: NONE
+T1: OPEN — still"
+rungate; work
+rungate
+check "parked for a person"                         'done_is needs-user && ! blocked'
+check "the journal's terminal event says why"       'grep "\"kind\":\"terminal\"" "$SUPERVISOR_STATE_DIR/decisions.jsonl" | tail -1 | jq -r .why | grep -q "не закрило жодного зауваження"'
+check "and so does the run's own record, which the chat shows" 'jq -r "select(.stage == \"run\") | .note // empty" "$IDIR/run-events.jsonl" | tail -1 | grep -q "не закрило жодного зауваження"'
 
 echo "===== every fix opens a new blocker: parked after two rounds ====="
 mkcase
@@ -515,16 +584,21 @@ cat > "$FAKE/continue-slow.sh" <<EOF2
 printf '%s\n' "conv-run-after" > "$IDIR/run-id"
 jq -nc '{id:"d-after", task:"Add the record model"}' > "$IDIR/dispatch.json"
 task_attempt_begin "$TID" "$IDIR" "d-after" continue
-sleep 8
+date +%s > "$FAKE/replaced-at"
+sleep 90
+: > "$FAKE/slow-finished"
 EOF2
 chmod +x "$FAKE/continue-slow.sh"
-( cd "$PROJ" && IDIR="$IDIR" "$ROOT/bin/add-check.sh" --final --timeout 60 "slow suite" -- "$FAKE/continue-slow.sh" >/dev/null )
+rm -f "$FAKE/replaced-at" "$FAKE/slow-finished"
+( cd "$PROJ" && IDIR="$IDIR" "$ROOT/bin/add-check.sh" --final --timeout 300 "slow suite" -- "$FAKE/continue-slow.sh" >/dev/null )
 answer single "STATE: COMPLETE
 VERDICT: PASS"
-_t0=$(date +%s)
 SUPERVISOR_FINAL_HEARTBEAT=1 SUPERVISOR_FINAL_POLL=1 VERIFIER=1 rungate
 _t1=$(date +%s)
-check "the old gate stops its checks once the attempt is gone" '[ $((_t1 - _t0)) -lt 8 ] && ! done_is passed'
+# Counted from the moment the check itself replaced the attempt, against a check that sleeps 90 s
+# after it: how long the gate took to start on a loaded machine is not what is asked here.
+check "the check ran and replaced the attempt"       '[ -s "$FAKE/replaced-at" ]'
+check "the old gate stops its checks once the attempt is gone" '[ ! -e "$FAKE/slow-finished" ] && [ $((_t1 - $(cat "$FAKE/replaced-at" 2>/dev/null || echo 0))) -lt 60 ] && ! done_is passed'
 check "no beat is written for the new attempt"       '[ "$(jq -c "select(.dispatch_id == \"d-after\" and .heartbeat == true)" "$IDIR/run-events.jsonl" 2>/dev/null | grep -c .)" = 0 ]'
 check "the old gate's events carry its own attempt"  '[ "$(jq -r "select(.stage == \"gate.verify\") | .dispatch_id" "$IDIR/run-events.jsonl" | sort -u | grep -c d-after)" = 0 ]'
 

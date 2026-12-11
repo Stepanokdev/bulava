@@ -77,6 +77,32 @@ check "one failing check fails the whole run"     '[ "$(jq -r .overall_status "$
 check "the output is kept"                        '[ -n "$(jq -r ".criteria[]|select(.criterion|startswith(\"AC-006\"))|.artifact" "$EV")" ]'
 
 echo
+echo "===== the engine's own final check is not one of the worker's ten, and is never cut ====="
+# verify.sh registers the full XCTest suite as a final check after a round that ran a selection
+# (`engine: true`). Ten checks of the worker's own beside it: the eleventh of HIS is refused, the
+# engine's is still there and still runs in the final pass.
+rm -f "$IDIR/checks.jsonl"
+jq -nc --arg cwd "$PROJ" '{criterion:"повний набір XCTest — один раз, перед прийняттям (рушій)", argv:["/bin/sh","-c","echo engine-suite-ran"], cwd:$cwd, final:true, engine:true}' > "$IDIR/checks.jsonl"
+for i in $(seq 1 10); do IDIR="$IDIR" bash "$ADD" --final "his check $i" -- /usr/bin/true "$i" >/dev/null 2>&1; done
+check "his ten are accepted beside the engine's"   '[ "$(jq -c "select(.engine != true)" "$IDIR/checks.jsonl" | grep -c .)" = 10 ]'
+out="$(IDIR="$IDIR" bash "$ADD" --final "his check 11" -- /usr/bin/true 11 2>&1)"; rc=$?
+check "his eleventh is refused"                    '[ "$rc" != 0 ] && ! jq -e "select(.criterion == \"his check 11\")" "$IDIR/checks.jsonl" >/dev/null'
+check "the engine's check is still registered"     'jq -e "select(.engine == true)" "$IDIR/checks.jsonl" >/dev/null'
+# The engine's line LAST, as when it is registered after his ten: the cap must not cut it off.
+jq -c 'select(.engine == true)' "$IDIR/checks.jsonl" > "$IDIR/e.jsonl"; jq -c 'select(.engine != true)' "$IDIR/checks.jsonl" > "$IDIR/w.jsonl"
+cat "$IDIR/w.jsonl" "$IDIR/e.jsonl" > "$IDIR/checks.jsonl"; rm -f "$IDIR/e.jsonl" "$IDIR/w.jsonl"
+EVFIN="$(VERIFY_FINAL=1 bash "$ROOT/bin/verify.sh" "$PROJ" cap-final "$IDIR" "$(git -C "$PROJ" rev-parse HEAD)" 2>/dev/null)"
+check "the final pass runs the engine's check"     '[ "$(jq -r ".criteria[] | select(.criterion | startswith(\"повний набір XCTest\")) | .status" "$EVFIN")" = pass ]'
+check "…and all ten of his"                        '[ "$(jq -r ".criteria[] | select(.criterion | startswith(\"his check\")) | .status" "$EVFIN" | grep -c pass)" = 10 ]'
+rm -f "$IDIR/checks.jsonl"
+# A final check that itself runs the gate must not inherit the verifier's own final mode: a nested
+# verifier in final mode builds and tests nothing (8 Dec, three live gate checks failed only there).
+IDIR="$IDIR" bash "$ADD" --final "runs as by hand" -- /bin/sh -c '[ -z "${VERIFY_FINAL:-}" ]' >/dev/null 2>&1
+EVFIN="$(VERIFY_FINAL=1 bash "$ROOT/bin/verify.sh" "$PROJ" mode-final "$IDIR" "$(git -C "$PROJ" rev-parse HEAD)" 2>/dev/null)"
+check "a final check does not see the verifier's final mode" '[ "$(jq -r ".criteria[] | select(.criterion == \"runs as by hand\") | .status" "$EVFIN")" = pass ]'
+rm -f "$IDIR/checks.jsonl"
+
+echo
 echo "===== bounded ====="
 rm -f "$IDIR/checks.jsonl"
 for i in $(seq 1 12); do IDIR="$IDIR" bash "$ADD" "check $i" -- /usr/bin/true "$i" >/dev/null 2>&1; done

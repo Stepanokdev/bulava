@@ -16,6 +16,7 @@ set -u
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 export SUPERVISOR_STATE_DIR="$(mktemp -d)"
 . "$ROOT/bin/supervisor-lib.sh"
+. "$ROOT/bin/lib/pieces.sh"
 GATE="$ROOT/hooks/review-gate.sh"
 export SUPERVISOR_CODEX_USAGE_CMD="/usr/bin/true" SUPERVISOR_CLAUDE_USAGE_CMD="/usr/bin/true"
 export CODEX_SESSIONS_DIR="$(mktemp -d)"
@@ -34,7 +35,9 @@ cat > "$FAKE/codex" <<'EOF'
 if [ "${@: -1}" = - ]; then _p="$(cat)"; set -- "${@:1:$(($# - 1))}" "$_p"; fi   # the engine sends prompts on stdin
 if [ "${1:-}" = login ]; then echo "Logged in using ChatGPT"; exit 0; fi
 if echo "$*" | grep -q "HANDOFF | BLOCKED"; then
-  printf '%s\n' "${@: -1}" > "$CALLED"; echo "STATE: COMPLETE"; echo "VERDICT: PASS"; exit 0
+  printf '%s\n' "${@: -1}" > "$CALLED"
+  [ -n "${FAKE_DURING:-}" ] && bash -c "$FAKE_DURING" >/dev/null 2>&1   # something that happens while the review runs
+  echo "STATE: COMPLETE"; echo "VERDICT: PASS"; exit 0
 fi
 echo "VERDICT: PASS"
 EOF
@@ -105,6 +108,33 @@ envelope 00000008 msg-long continue "Колонки сортувати за да
 out="$(rungate s1l)"
 check "handed over in a long project too"    'reason "$out" | grep -q "Колонки сортувати за датою" && was_delivered "$IDIR" msg-long'
 check "the plan is kept (a follow-up)"       '[ "$(jq -r ".pieces[0].state" "$IDIR/pieces.json" 2>/dev/null)" = open ]'
+# …and the plan is named to the worker with the message, which is kept with it for the plan's end
+# (10 Dec: «work through the whole list all night» arrived as a follow-up, the plan stayed three
+# pieces, and the run closed when the third was accepted).
+check "the brief names the plan and what is left" 'reason "$out" | grep -q "відкритий план довгого проєкту (лишилось 2: «Документи», «Рішення»)" && reason "$out" | grep -q "piece plan"'
+check "the message is kept with the plan"    '[ "$(jq -r ".followups[0].id" "$IDIR/pieces.json")" = msg-long ] && jq -r ".followups[0].text" "$IDIR/pieces.json" | grep -q "Колонки сортувати"'
+redeclare(){ jq -nc --arg r "$RID" --arg n "$RANDOM$RANDOM" '{result:"succeeded_changes", summary:("готово " + $n), run_id:$r, ts:"2026-11-05 22:00"}' > "$IDIR/outcome.json"; }
+redeclare; out="$(rungate s2l)"
+check "the first piece passes, on to the second" 'reason "$out" | grep -q "Наступний за планом: «Рішення»"'
+piece start -- "рішення видно" >/dev/null
+echo "work $RANDOM" >> "$PROJ/src/a.ts"; git -C "$PROJ" commit -qam decisions; redeclare
+out="$(rungate s3l)"
+check "the last piece passes and the run stays open" '[ "$(jq -r ".pieces[1].state" "$IDIR/pieces.json")" = accepted ] && [ "$(cat "$IDIR/done" 2>/dev/null)" != passed ]'
+check "the worker is shown his message again" 'reason "$out" | grep -q "директор написав" && reason "$out" | grep -q "Колонки сортувати за датою"'
+check "nothing in the journal says it ended" '! grep "\"kind\":\"terminal\"" "$SUPERVISOR_STATE_DIR/decisions.jsonl" 2>/dev/null | grep -q "\"slug\":\"$(basename "$IDIR")\""'
+# A newer message while the plan's end waits: handed over first, and the end still waits for a word.
+redeclare
+rm -f "$(run_reports_dir "$(slug_for "$PROJ")")/review.json"    # the last piece's own record, rightly a pass
+envelope 00000009 msg-late continue "І ще експорт у CSV"
+out="$(rungate s4l)"
+check "no record of acceptance for the superseded outcome: neither done nor review.json" '[ ! -s "$IDIR/done" ] && ! jq -e ".disposition == \"passed\"" "$(run_reports_dir "$(slug_for "$PROJ")")/review.json" >/dev/null 2>&1'
+check "the outcome declared before it does not close the run" '[ "$(cat "$IDIR/done" 2>/dev/null)" != passed ] && [ ! -e "$IDIR/outcome.json" ]'
+check "a later follow-up is handed over before the plan closes" 'reason "$out" | grep -q "І ще експорт у CSV" && reason "$out" | grep -q "План довгого проєкту вичерпано"'
+check "and is kept with the plan too"        '[ "$(jq ".followups | length" "$IDIR/pieces.json")" = 2 ]'
+out="$(rungate s5l)"; out="$(rungate s6l)"
+check "silent stops after it park the run for him, not pass it" '[ "$(cat "$IDIR/done" 2>/dev/null)" = needs-user ]'
+redeclare; rm -f "$IDIR/done"; out="$(rungate s7l)"
+check "a declaration made after his message closes it" '[ "$(cat "$IDIR/done" 2>/dev/null)" = passed ]'
 
 echo "===== a new task is not mixed in, and stops the follow-ups behind it ====="
 mkcase
@@ -147,6 +177,86 @@ check "the piece is accepted"                '[ "$(jq -r ".pieces[0].state" "$ID
 check "the next piece is not opened"         '! reason "$out" | grep -q "Наступний за планом"'
 check "the turn ends (no block)"             '[ -z "$(reason "$out")" ]'
 check "his new task waits for the pump"      '[ "$(queued)" = 1 ]'
+
+w(){ echo "work $RANDOM" >> "$PROJ/src/a.ts"; git -C "$PROJ" commit -qam "$1"; }
+state_now(){ cat "$IDIR/done" 2>/dev/null; }
+rj(){ RJ="$(run_reports_dir "$(slug_for "$PROJ")")/review.json"; }
+run_said(){ jq -r 'select(.stage == "run") | .state' "$IDIR/run-events.jsonl" 2>/dev/null | grep -c "^$1$"; }   # what the app and its push read
+terminals(){ grep '"kind":"terminal"' "$SUPERVISOR_STATE_DIR/decisions.jsonl" 2>/dev/null | grep -c "\"slug\":\"$(basename "$IDIR")\""; }
+
+echo "===== one run, start to finish: «далі C і D» arrives mid-plan, and the run goes B → C → D by itself ====="
+mkcase long
+envelope 00000021 msg-cd continue "Далі зроби ще Експорт і Друк"
+out="$(rungate e1)"
+check "his message is handed over at the stop"  'reason "$out" | grep -q "Далі зроби ще Експорт і Друк" && reason "$out" | grep -q "piece plan"'
+piece plan "Експорт" "Друк" >/dev/null                     # the worker adds what he asked for
+redeclare; out="$(rungate e2)"
+check "A accepted, on to B"                     'reason "$out" | grep -q "Наступний за планом: «Рішення»"'
+piece start -- "рішення видно" >/dev/null; w b; redeclare; out="$(rungate e3)"
+check "B accepted — and the run goes on to C, nobody asked" 'reason "$out" | grep -q "Наступний за планом: «Експорт»" && [ -z "$(state_now)" ]'
+piece start -- "експорт працює" >/dev/null; w c; redeclare; out="$(rungate e4)"
+check "C accepted, on to D"                     'reason "$out" | grep -q "Наступний за планом: «Друк»" && [ -z "$(state_now)" ]'
+piece start -- "друк працює" >/dev/null; w d; redeclare; out="$(rungate e5)"
+check "D accepted: the worker is asked to hold it against the task, his words quoted" 'reason "$out" | grep -q "це був останній у плані" && reason "$out" | grep -q "Далі зроби ще Експорт і Друк"'
+check "nothing has said passed so far: no done, no run event, no terminal" '[ -z "$(state_now)" ] && [ "$(run_said passed)" = 0 ] && [ "$(terminals)" = 0 ]'
+redeclare; out="$(rungate e6)"
+check "the whole task's outcome closes it"      '[ "$(state_now)" = passed ] && [ -z "$(reason "$out")" ]'
+check "and only now is it said, once"           '[ "$(run_said passed)" = 1 ] && [ "$(terminals)" = 1 ]'
+
+echo "===== the same when the task named C and D from the start and the plan left them out ====="
+mkcase long; rj
+jq '.task = "Тендери: Документи, Рішення, а далі Експорт і Друк"' "$IDIR/dispatch.json" > "$IDIR/d.t" && mv "$IDIR/d.t" "$IDIR/dispatch.json"
+redeclare; rungate o1 >/dev/null
+piece start -- "рішення видно" >/dev/null; w b; redeclare; out="$(rungate o2)"
+check "the plan's last piece does not pass the run" '[ -z "$(state_now)" ] && [ "$(run_said passed)" = 0 ] && [ "$(terminals)" = 0 ] && reason "$out" | grep -q "Звір зроблене з задачею"'
+check "the record of that review is the piece's, not the run's" '[ "$(jq -r .disposition "$RJ")" = piece-accepted ]'
+piece plan "Експорт" "Друк" >/dev/null                      # the worker sees what the plan left out
+out="$(rungate o3)"
+check "with pieces planned again the plan goes on" 'reason "$out" | grep -q "«Експорт»" && [ -z "$(state_now)" ]'
+piece start -- "експорт працює" >/dev/null; w c; redeclare; out="$(rungate o4)"
+check "C accepted, on to D, nothing said about the run" 'reason "$out" | grep -q "Наступний за планом: «Друк»" && [ -z "$(state_now)" ] && [ "$(run_said passed)" = 0 ] && [ "$(jq -r .disposition "$RJ")" = piece-accepted ]'
+piece start -- "друк працює" >/dev/null; w d; redeclare; out="$(rungate o5)"
+check "D accepted, the plan ends again, still not passed" 'reason "$out" | grep -q "це був останній у плані" && [ -z "$(state_now)" ] && [ "$(run_said passed)" = 0 ] && [ "$(terminals)" = 0 ]'
+redeclare; rungate o6 >/dev/null
+check "passed only on the whole task's outcome, after D" '[ "$(state_now)" = passed ] && [ "$(run_said passed)" = 1 ] && [ "$(terminals)" = 1 ]'
+
+echo "===== a new task waiting when the LAST piece is accepted: the plan's end goes aside open ====="
+mkcase long; rj
+redeclare; rungate n1 >/dev/null
+piece start -- "рішення видно" >/dev/null; w b; redeclare
+envelope 00000022 msg-new new "Нова задача: звіт для ради"
+out="$(rungate n2)"
+check "the last piece is accepted and the turn ends for his task" '[ "$(jq -r ".pieces[1].state" "$IDIR/pieces.json")" = accepted ] && [ -z "$(reason "$out")" ] && [ "$(queued)" = 1 ]'
+check "nothing says the run passed: no done, no run event, no terminal, no passed review record" '[ -z "$(state_now)" ] && [ "$(run_said passed)" = 0 ] && [ "$(terminals)" = 0 ] && [ "$(jq -r .disposition "$RJ")" = piece-accepted ]'
+check "the plan's end is not settled"           '[ -n "$(pieces_closing "$IDIR")" ]'
+pieces_set_aside "$IDIR"                                    # what the new task's pipeline does
+check "it goes aside with the plan"             '[ ! -e "$IDIR/pieces.json" ]'
+rm -f "$(pending_dir "$IDIR")"/*.json
+pieces_resume "$IDIR" >/dev/null                            # `piece resume`, after the new task
+check "brought back, it is still open"          '[ -n "$(pieces_closing "$IDIR")" ]'
+out="$(rungate n3)"
+check "a stop then asks for the whole task's outcome; the declaration in place is not it" 'reason "$out" | grep -q "прогін ще не закрито" && [ -z "$(state_now)" ] && [ "$(run_said passed)" = 0 ]'
+redeclare; rungate n4 >/dev/null
+check "and a declaration made after it closes the plan" '[ "$(state_now)" = passed ] && [ "$(run_said passed)" = 1 ]'
+
+echo "===== he writes while the last review runs, and the message is still in the queue ====="
+# The pump does not deliver while a review is running, so the message waits as an envelope. The gate
+# looked at the queue only when the stop began.
+mkcase long; rj
+redeclare; rungate q1 >/dev/null
+piece start -- "рішення видно" >/dev/null; w b; redeclare; rungate q2 >/dev/null
+check "the last piece's review record is the piece's" '[ "$(jq -r .disposition "$RJ")" = piece-accepted ] && [ "$(jq -r .piece "$RJ")" = 2 ]'
+w after; redeclare                                          # work after the last piece: reviewed as usual
+envelope 00000023 msg-mid continue "І ще підсумковий рядок"
+mv "$(pending_dir "$IDIR")/00000023-msg-mid.json" "$FAKE/mid.json"
+out="$(FAKE_DURING="cp '$FAKE/mid.json' '$(pending_dir "$IDIR")/00000023-msg-mid.json'" rungate q3)"
+check "the review ran and his message came in meanwhile" '[ -f "$CALLED" ] && [ "$(queued)" = 1 ]'
+check "no record of acceptance: neither done nor review.json nor a run event" '[ -z "$(state_now)" ] && [ "$(run_said passed)" = 0 ] && [ "$(jq -r .disposition "$RJ")" = piece-accepted ]'
+check "the stop is let through for the message"  '[ -z "$(reason "$out")" ]'
+out="$(rungate q4)"
+check "it is handed over at the next stop"      'reason "$out" | grep -q "І ще підсумковий рядок" && [ "$(queued)" = 0 ] && [ -z "$(state_now)" ] && [ "$(jq -r .disposition "$RJ")" != passed ]'
+w more; redeclare; rungate q5 >/dev/null
+check "and the run closes on what was declared after it" '[ "$(state_now)" = passed ] && [ "$(run_said passed)" = 1 ] && [ "$(jq -r .disposition "$RJ")" = passed ]'
 
 echo "===== the pipeline does not prepare what left the queue while it waited ====="
 mkcase

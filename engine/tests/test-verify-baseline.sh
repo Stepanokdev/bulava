@@ -43,6 +43,12 @@ echo beta
 EOF
 cat > "$PROJ/engine/bin/shared-lib.sh" <<'EOF'
 #!/bin/bash
+LOUDNESS="${LOUDNESS:-1}"
+
+shout() {
+  echo "x$LOUDNESS"
+}
+
 greet() {
   echo "hello"
 }
@@ -78,6 +84,12 @@ cat > "$PROJ/engine/tests/test-counter.sh" <<'EOF'
 # Never says the function's name: it runs the script that calls it.
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 [ "$(bash "$HERE/bin/counter.sh")" = 3 ]
+EOF
+cat > "$PROJ/engine/tests/test-shout.sh" <<'EOF'
+#!/bin/bash
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+. "$HERE/bin/shared-lib.sh"
+[ -n "$(shout)" ]
 EOF
 cat > "$PROJ/engine/tests/test-always-red.sh" <<'EOF'
 #!/bin/bash
@@ -126,12 +138,21 @@ git -C "$PROJ" checkout -q -- engine/bin/shared-lib.sh
 echo "== a library change outside any function ⇒ everything runs, and the red-at-base test is excluded =="
 printf '\n# a comment at the top level\nexport SOMETHING=1\n' >> "$PROJ/engine/bin/shared-lib.sh"
 EV="$("$VERIFY" "$PROJ" sel-3 2>/dev/null)"
-check "all five tests ran"                         '[ "$(ran | wc -w | tr -d " ")" = 5 ]'
+check "all six tests ran"                          '[ "$(ran | wc -w | tr -d " ")" = 6 ]'
 check "the always-red test was red"                '[ "$(cat "$(dirname "$EV")/shell-rc-engine-tests/test-always-red.sh.rc")" = 1 ]'
 check "…and excluded as red at base too"           'suite_crit | grep -q "red at base too, excluded: test-always-red.sh"'
 check "so the step passes: no NEW failure"         'suite_crit | grep -q "^pass|shell suite: no new failures vs base"'
 check "the baseline result is cached for the run, per suite"  '[ -f "$IDIR/verify-baseline/$BASE/engine-tests/test-always-red.sh.rc" ]'
 check "overall evidence is pass"                   '[ "$(ev_of .overall_status)" = pass ]'
+git -C "$PROJ" checkout -q -- engine/bin/shared-lib.sh
+
+echo "== a library setting changed ⇒ the tests of the functions that read it, not everything =="
+perl -0pi -e 's/LOUDNESS="\$\{LOUDNESS:-1\}"/LOUDNESS="\${LOUDNESS:-2}"/' "$PROJ/engine/bin/shared-lib.sh"
+EV="$("$VERIFY" "$PROJ" sel-3b 2>/dev/null)"
+check "test-shout ran"                             'ran | grep -q test-shout'
+check "test-greet did not"                         '! ran | grep -q test-greet'
+check "nor anything else"                          '[ "$(ran | wc -w | tr -d " ")" = 1 ]'
+check "the note names the reader"                  'suite_crit | grep -q "shared-lib.sh{.*shout"'
 git -C "$PROJ" checkout -q -- engine/bin/shared-lib.sh
 
 echo "== a test that turns red WITH the change fails the step =="
@@ -163,7 +184,7 @@ rm -f "$PROJ/engine/tests/test-new.sh"
 echo "== SUPERVISOR_TEST_SELECT=0 runs everything =="
 echo '# touched again' >> "$PROJ/engine/bin/alpha.sh"
 EV="$(SUPERVISOR_TEST_SELECT=0 "$VERIFY" "$PROJ" sel-7 2>/dev/null)"
-check "all five tests ran"                         '[ "$(ran | wc -w | tr -d " ")" = 5 ]'
+check "all six tests ran"                          '[ "$(ran | wc -w | tr -d " ")" = 6 ]'
 git -C "$PROJ" checkout -q -- engine/bin/alpha.sh
 
 echo

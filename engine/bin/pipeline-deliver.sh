@@ -9,6 +9,7 @@ set -u
 SELF="${BASH_SOURCE[0]}"; while [ -L "$SELF" ]; do d="$(cd -P "$(dirname "$SELF")" && pwd)"; SELF="$(readlink "$SELF")"; case "$SELF" in /*) ;; *) SELF="$d/$SELF";; esac; done
 BIN_DIR="$(cd -P "$(dirname "$SELF")" && pwd)"
 . "$BIN_DIR/supervisor-lib.sh"
+. "$BIN_DIR/lib/pieces.sh"
 
 ART=""
 while [ $# -gt 0 ]; do
@@ -26,6 +27,20 @@ export INJECT_LOG="$LOG"
 
 PROMPT="$(cat "$ART/composed.txt" 2>/dev/null)"
 [ -n "$PROMPT" ] || PROMPT="$TASK"
+# A message that reaches a run in the middle of a long project's plan says so (lib/pieces.sh, "The
+# end of the plan"): a plan nobody widened when the task was widened ends the run at its last piece.
+# A new task set the plan aside before this stage, so a plan still here is this message's own.
+if [ -n "$MSG_ID" ]; then
+  _plan_note="$(pieces_plan_note "$IDIR" 2>/dev/null)"
+  if [ -n "$_plan_note" ]; then
+    case "$PROMPT" in *"$_plan_note"*) ;; *)
+      PROMPT="$PROMPT
+
+$_plan_note"
+      [ -s "$ART/composed.txt" ] && printf '\n\n%s\n' "$_plan_note" >> "$ART/composed.txt" 2>/dev/null ;;
+    esac
+  fi
+fi
 
 # The last possible moment, and the one that matters most: everything before this can be redone,
 # and this cannot. A message the director took back while the prompt was being composed must not
@@ -87,6 +102,8 @@ case "$rc" in
     printf '%s outcome=delivered\n' "$(date '+%F %T.000')" >> "$PHASE.log" 2>/dev/null || true
     run_event "$IDIR" "${PIPE_STAGE:-deliver}" delivered "Сесія підтвердила, що отримала бриф" '{"node_role":"agent"}'
     [ -n "$MSG_ID" ] && { mark_delivered "$IDIR" "$MSG_ID"; thread_delivered "$IDIR" "$MSG_ID"; }
+    # Kept with the plan it arrived during, to be quoted when the plan ends.
+    [ -n "$MSG_ID" ] && pieces_followup_add "$IDIR" "$MSG_ID" "$TASK" 2>/dev/null
     # Out of the queue while the pipeline lock is still held: a pump that read this envelope and is
     # waiting for the lock finds it gone and does not prepare it a second time (pipeline.sh, exit 8).
     [ -n "${SUPERVISOR_DELIVER_TO_FILE:-}" ] && [ -n "${PIPE_ENVELOPE:-}" ] && rm -f "$PIPE_ENVELOPE" 2>/dev/null

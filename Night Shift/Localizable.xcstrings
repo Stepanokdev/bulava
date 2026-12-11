@@ -6847,6 +6847,22 @@
         }
       }
     },
+    "A run starts in one repository, and this folder holds several. Bulava connects each one separately; the folder itself stays untouched." : {
+      "localizations" : {
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Работа запускается в одном репозитории, а в этой папке их несколько. Bulava подключит каждый отдельно, сама папка останется как есть."
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Робота запускається в одному репозиторії, а в цій теці їх кілька. Bulava підключить кожен окремо, сама тека лишиться як є."
+          }
+        }
+      }
+    },
     "A run that went well stays quiet: what it did is one line in its chat. Failures and questions always reach you." : {
       "comment" : "Hint under the report checkbox when it is off.",
       "extractionState" : "manual",
@@ -13880,6 +13896,22 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Підключити"
+          }
+        }
+      }
+    },
+    "Connect separately and send" : {
+      "localizations" : {
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Подключить отдельно и отправить"
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Підключити окремо й надіслати"
           }
         }
       }
@@ -27579,6 +27611,102 @@
         }
       }
     },
+    "Piece %@ “%@” accepted — it was the last in the plan" : {
+      "localizations" : {
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Кусок %@ «%@» принят — это последний в плане"
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Шматок %@ «%@» прийнято — це останній у плані"
+          }
+        }
+      }
+    },
+    "Plan done: every piece accepted (%@)" : {
+      "localizations" : {
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "План выполнен: все куски приняты (%@)"
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "План виконано: усі шматки прийнято (%@)"
+          }
+        }
+      }
+    },
+    "Every piece of the plan is accepted, but you added to the task while the plan was in work and the worker has not confirmed it is covered. Write whether to go on." : {
+      "localizations" : {
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Все куски плана приняты, но пока план был в работе, ты дописал к задаче, а исполнитель не подтвердил, что это учтено. Напиши, продолжать ли."
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Усі шматки плану прийнято, але поки план був у роботі, ти дописав до задачі, а виконавець не підтвердив, що це враховано. Напиши, чи продовжувати."
+          }
+        }
+      }
+    },
+    "Every piece of the plan is accepted, but the worker stopped without confirming the task is done in full. Write whether to go on." : {
+      "localizations" : {
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Все куски плана приняты, но исполнитель остановился, не подтвердив, что задача выполнена полностью. Напиши, продолжать ли."
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Усі шматки плану прийнято, але виконавець зупинився, не підтвердивши, що задачу виконано повністю. Напиши, чи продовжувати."
+          }
+        }
+      }
+    },
+    "Every piece of the plan is accepted, but there are changes after the last one that the review has not seen, and the worker stopped without declaring a result. Write whether to go on." : {
+      "localizations" : {
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Все куски плана приняты, но после последнего есть изменения, которых ревью не видело, и исполнитель остановился, не заявив результат. Напиши, продолжать ли."
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Усі шматки плану прийнято, але після останнього є зміни, яких рев'ю не бачило, і виконавець зупинився, не заявивши результат. Напиши, чи продовжувати."
+          }
+        }
+      }
+    },
+    "The review closed none of its remarks for several rounds in a row — stopped, your decision is needed" : {
+      "localizations" : {
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ревью несколько раундов подряд не закрыло ни одного замечания — остановлено, нужно твоё решение"
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Рев'ю кілька раундів поспіль не закрило жодного зауваження — зупинено, потрібне твоє рішення"
+          }
+        }
+      }
+    },
     "Piece %@ “%@” accepted — next: “%@”" : {
       "localizations" : {
         "ru" : {
@@ -27591,6 +27719,22 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Шматок %@ «%@» прийнято — далі «%@»"
+          }
+        }
+      }
+    },
+    "Piece %@ “%@” accepted. You sent a new task — taking it on; this plan’s summary is still to come" : {
+      "localizations" : {
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Кусок %@ «%@» принят. Ты прислал новую задачу — берусь за неё; итог этого плана ещё впереди"
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Шматок %@ «%@» прийнято. Ти надіслав нову задачу — беруся за неї; підсумок цього плану ще попереду"
           }
         }
       }
@@ -31745,6 +31889,89 @@
                 "stringUnit" : {
                   "state" : "translated",
                   "value" : "Показати всі %lld запуску"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "Show %lld earlier messages" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Show %lld earlier message"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Show %lld earlier messages"
+                }
+              }
+            }
+          }
+        },
+        "ru" : {
+          "variations" : {
+            "plural" : {
+              "few" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Показать ещё %lld более ранних сообщения"
+                }
+              },
+              "many" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Показать ещё %lld более ранних сообщений"
+                }
+              },
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Показать ещё %lld более раннее сообщение"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Показать ещё %lld более ранних сообщений"
+                }
+              }
+            }
+          }
+        },
+        "uk" : {
+          "variations" : {
+            "plural" : {
+              "few" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Показати ще %lld раніші повідомлення"
+                }
+              },
+              "many" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Показати ще %lld раніших повідомлень"
+                }
+              },
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Показати ще %lld раніше повідомлення"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Показати ще %lld раніших повідомлень"
                 }
               }
             }

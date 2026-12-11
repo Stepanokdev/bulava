@@ -782,6 +782,16 @@ private struct Builder {
                     model.allowGitIn(folder, thenRetry: entryID, in: chatID); return nil
                 }]))
         }
+        if e.delivery == .failed, let block = model.workspaceBlocked[chatID], block.entryID == entryID {
+            out.append(AskDTO(
+                id: "workspace:\(key)", kind: "workspaceSplit", tone: "attention",
+                title: String(localized: "A run starts in one repository, and this folder holds several. Bulava connects each one separately; the folder itself stays untouched."),
+                detail: nil, code: block.folder,
+                actions: [register("workspace:\(key)", label: String(localized: "Connect separately and send"), style: "primary") { model, _ in
+                    guard model.workspaceBlocked[chatID] == block else { return Self.stale }
+                    model.connectWorkspace(thenRetry: entryID, in: chatID); return nil
+                }]))
+        }
         if e.delivery == .failed, let block = model.mcpBlocked[chatID], block.entryID == entryID {
             let fresh: @MainActor (AppModel) -> Bool = { $0.mcpBlocked[chatID]?.entryID == entryID }
             out.append(AskDTO(

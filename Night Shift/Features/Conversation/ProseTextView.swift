@@ -127,6 +127,9 @@ final class ProseNSTextView: NSTextView {
         view.isAutomaticDataDetectionEnabled = false
         view.displaysLinkToolTips = false
         view.focusRingType = .none
+        // Its frame is what SwiftUI measured; text laid out past it (a width the two layouts
+        // disagree on by a hair) is cut at the edge instead of drawn over the next message.
+        view.clipsToBounds = true
         // The links' look is in the string itself — accent, or the code's own ink for a path in
         // backticks — exactly as MarkdownUI drew them. The text view adds only the hand.
         view.linkTextAttributes = [.cursor: NSCursor.pointingHand]

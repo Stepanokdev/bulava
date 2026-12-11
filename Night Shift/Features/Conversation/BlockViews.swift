@@ -187,7 +187,7 @@ private struct MarkdownBlock: View {
     let chatID: UUID?
 
     var body: some View {
-        MarkdownProse(text: text, fileRoots: model.fileRoots(forProductID: productID, chatID: chatID),
+        MarkdownProse(text: text, fileRoots: model.fileRootsForDrawing(forProductID: productID, chatID: chatID),
                       openWeb: { model.webPreview = $0 },
                       find: entryID.flatMap {
                           findMark.prose(entry: $0, block: blockID, markdown: text)
@@ -315,7 +315,7 @@ struct ConsultBlock: View {
             header
             if showing, !running, !answer.isEmpty {
                 MarkdownProse(text: answer,
-                              fileRoots: model.fileRoots(forProductID: productID, chatID: chatID),
+                              fileRoots: model.fileRootsForDrawing(forProductID: productID, chatID: chatID),
                               openWeb: { model.webPreview = $0 },
                               find: entryID.flatMap {
                                   findMark.prose(entry: $0, block: blockID, markdown: answer)

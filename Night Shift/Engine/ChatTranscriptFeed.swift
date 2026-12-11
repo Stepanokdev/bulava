@@ -87,7 +87,14 @@ final class ChatTranscriptFeed {
         let (next, changed) = await Self.foldOffMain(transcript: transcript, from: from)
         // Replaced while it was reading: what it read belongs to a transcript nobody follows now.
         guard !stopped else { return }
+        // The reading being replaced is every turn of the chat, each step of each one: when the
+        // fold changed it, it is a copy, and the old one was freed here, on the main thread, once a
+        // second — a visible hitch in a long chat's scroll (7 Dec). It is let go off the main
+        // thread instead.
+        let old = reading
+        from = Reading()
         reading = next
+        Task.detached(priority: .background) { withExtendedLifetime(old) {} }
         guard changed else { return }
         let persist = Date().timeIntervalSince(lastPersist) > 20
         publish(persist: persist)

@@ -27,6 +27,10 @@ VPROFILE="$(runspec_get "$IDIR" '.verification_profile')"; : "${VPROFILE:=standa
 # VERIFY_FINAL=1): then only they run, and nothing of the stack's own steps.
 FINAL_MODE=0
 if [ "${VERIFY_FINAL:-0}" = 1 ]; then FINAL_MODE=1; SKIP_STACKS=1; fi
+# Read once, then out of the environment: every check this verifier runs is run as the worker would
+# run it by hand. Left exported, it reached a registered check that runs the review gate itself, and
+# THAT gate's verifier became a final pass that built and tested nothing (8 Dec).
+unset VERIFY_FINAL
 
 CRIT_JSON=""   # accumulates JSON objects, comma-separated
 # $7 is how long the step took, in milliseconds, for a step that ran; $8 a JSON object merged in
@@ -179,6 +183,88 @@ changed_js_pkgs(){
     done | sort -u
 }
 
+# A review round runs the XCTest classes the change can reach, not the whole suite.
+#
+# Bulava's own suite is ~1950 tests and seven minutes; it ran in full before every round, for a
+# one-line change as much as for a new screen. lib/xctest-select.py picks the classes by reference
+# (what the changed lines declare, the member each hunk sits in, the catalogue keys that changed) and
+# answers ALL whenever it cannot be sure. When it selected, the full suite is registered as a final
+# check (`add-check --final` machinery, marked as the engine's): it runs once, after the reviewer
+# passed the work, and a failure there sends the work back with its log. A round that ran the whole
+# suite and passed retires that check again. SUPERVISOR_XCTEST_SELECT=0 runs everything every round.
+XCTEST_FULL_CRIT="повний набір XCTest — один раз, перед прийняттям (рушій)"
+xctest_full_check() {   # $1=register|retire  $2=scheme $3=dest
+  [ -d "$IDIR" ] || return 0
+  local checks="$IDIR/checks.jsonl" argv line
+  if [ -f "$checks" ]; then
+    jq -c --arg c "$XCTEST_FULL_CRIT" 'select(.criterion != $c)' "$checks" > "$checks.tmp.$$" 2>/dev/null \
+      && mv -f "$checks.tmp.$$" "$checks" || rm -f "$checks.tmp.$$"
+  fi
+  [ "$1" = register ] || return 0
+  argv="$(jq -nc --arg s "$2" --arg d "$3" --arg dd "$DD" \
+    '["xcodebuild","test","-scheme",$s,"-destination",$d,"-derivedDataPath",$dd,"CODE_SIGNING_ALLOWED=NO"]')"
+  line="$(jq -nc --arg c "$XCTEST_FULL_CRIT" --argjson argv "$argv" --arg cwd "$PROJ" --arg to "$STEP_TO" \
+    --arg ts "$(date '+%F %T')" --arg rid "$(cat "$IDIR/run-id" 2>/dev/null || true)" \
+    '{ts:$ts, run_id:$rid, criterion:$c, argv:$argv, cwd:$cwd, timeout:($to|tonumber), final:true, engine:true}')" \
+    && printf '%s\n' "$line" >> "$checks"
+}
+# The same for the shell suite: a round that ran a selection owes the whole folder once, before
+# acceptance (lib/shell-suite-full.sh, judged against the base like the round); a round that ran
+# every test of the folder and passed settles it.
+shell_full_crit() { printf 'весь shell-набір %s — один раз, перед прийняттям (рушій)' "$1"; }
+shell_full_check() {   # $1=register|retire  $2=tests dir
+  [ -d "$IDIR" ] || return 0
+  local checks="$IDIR/checks.jsonl" crit argv line
+  crit="$(shell_full_crit "$2")"
+  if [ -f "$checks" ]; then
+    jq -c --arg c "$crit" 'select(.criterion != $c)' "$checks" > "$checks.tmp.$$" 2>/dev/null \
+      && mv -f "$checks.tmp.$$" "$checks" || rm -f "$checks.tmp.$$"
+  fi
+  [ "$1" = register ] || return 0
+  argv="$(jq -nc --arg s "$BIN_DIR/lib/shell-suite-full.sh" --arg p "$PROJ" --arg t "$2" --arg b "$BASE_SHA" \
+    --arg o "$IDIR/shell-full-$(printf '%s' "$2" | tr '/' '-')" '["bash",$s,$p,$t,$b,$o]')"
+  line="$(jq -nc --arg c "$crit" --argjson argv "$argv" --arg cwd "$PROJ" --arg to "$TOTAL_TO" \
+    --arg ts "$(date '+%F %T')" --arg rid "$(cat "$IDIR/run-id" 2>/dev/null || true)" \
+    '{ts:$ts, run_id:$rid, criterion:$c, argv:$argv, cwd:$cwd, timeout:($to|tonumber), final:true, engine:true}')" \
+    && printf '%s\n' "$line" >> "$checks"
+}
+xctest_round() {   # $1=scheme $2=dest $3=test targets, one per line
+  local scheme="$1" dest="$2" targets="$3" sel="ALL" n changed
+  local -a only=() tlist=()
+  while IFS= read -r t; do [ -n "$t" ] && tlist[${#tlist[@]}]="$t"; done <<< "$targets"
+  if [ "${SUPERVISOR_XCTEST_SELECT:-1}" != 0 ] && [ -n "$BASE_SHA" ] && git -C "$PROJ" cat-file -e "$BASE_SHA" 2>/dev/null; then
+    changed="$( { git -C "$PROJ" diff --no-renames --name-only "$BASE_SHA" 2>/dev/null; worker_untracked "$PROJ" "$IDIR"; } | grep . | sort -u)"
+    sel="$(printf '%s\n' "$changed" | python3 "$BIN_DIR/lib/xctest-select.py" "$PROJ" "$BASE_SHA" "${tlist[@]}" 2>/dev/null)" || sel="ALL"
+    [ -n "$sel" ] || sel="ALL"
+  fi
+  case "$sel" in
+    ALL)
+      run_step "unit tests pass" "$STEP_TO" xcodebuild test -scheme "$scheme" \
+        -destination "$dest" -derivedDataPath "$DD" CODE_SIGNING_ALLOWED=NO
+      [ "$(last_criterion_status)" = pass ] && xctest_full_check retire
+      ;;
+    UNTOUCHED)
+      # A version stamp, the website, another language's code: nothing any test target builds.
+      # Nothing is owed at the end either — a full run would test the same app as at the base.
+      add_criterion "unit tests pass" "xcodebuild test -scheme $scheme" 0 "" skipped \
+        "nothing the app is built from changed (a version stamp or files outside the app); no test runs, now or before acceptance"
+      xctest_full_check retire
+      ;;
+    NONE)
+      add_criterion "unit tests pass" "xcodebuild test -scheme $scheme" 0 "" skipped \
+        "no test class refers to anything this change touches; the full suite runs once before acceptance"
+      xctest_full_check register "$scheme" "$dest"
+      ;;
+    *)
+      while IFS= read -r one; do [ -n "$one" ] && only[${#only[@]}]="-only-testing:$one"; done <<< "$sel"
+      n="${#only[@]}"
+      run_step "unit tests pass ($n classes the change reaches)" "$STEP_TO" xcodebuild test -scheme "$scheme" \
+        -destination "$dest" -derivedDataPath "$DD" CODE_SIGNING_ALLOWED=NO "${only[@]}"
+      xctest_full_check register "$scheme" "$dest"
+      ;;
+  esac
+}
+
 STACKS="$(detect_stacks "$PROJ")"
 ran_any=0
 
@@ -234,17 +320,22 @@ if echo " $STACKS " | grep -q ' ios-native '; then
       # Where this run's app ends up, for any suite that needs to audit the built bundle rather
       # than the sources. Without it a shell suite comparing app-against-checkout reads whatever
       # older build is lying around and reports a mismatch this run did not cause.
-      export BULAVA_APP="$EVIDENCE_DIR/DerivedData/Build/Products/Debug/Bulava.app"
+      # Build products are kept between the rounds of a run: the evidence folder is emptied at the
+      # start of every round, and a DerivedData inside it made each round a clean build of the whole
+      # app (two minutes before the first test, Bulava 7 Dec). Incremental is what Xcode is for.
+      DD="$EVIDENCE_DIR/DerivedData"
+      [ -d "$IDIR" ] && DD="$IDIR/DerivedData"
+      export BULAVA_APP="$DD/Build/Products/Debug/Bulava.app"
       if [ "$native_build" = 0 ]; then
         skip_build "app builds ($dest)" "xcodebuild build -scheme $scheme"
       else
         run_step "app builds ($dest)" "$STEP_TO" xcodebuild build -scheme "$scheme" \
-          -destination "$dest" -derivedDataPath "$EVIDENCE_DIR/DerivedData" CODE_SIGNING_ALLOWED=NO
+          -destination "$dest" -derivedDataPath "$DD" CODE_SIGNING_ALLOWED=NO
       fi
-      has_tests="$(cd "$PROJ" && xcodebuild -list -json 2>/dev/null | jq -r '[((.project.targets // .workspace.targets) // [])[] | select(test("(?i)tests?$"))] | length' 2>/dev/null)"
-      if [ "${has_tests:-0}" -gt 0 ] && [ "$dest" = 'platform=macOS' ]; then
-        run_step "unit tests pass" "$STEP_TO" xcodebuild test -scheme "$scheme" \
-          -destination "$dest" -derivedDataPath "$EVIDENCE_DIR/DerivedData" CODE_SIGNING_ALLOWED=NO
+      test_targets="$(cd "$PROJ" && xcodebuild -list -json 2>/dev/null | jq -r '((.project.targets // .workspace.targets) // [])[] | select(test("(?i)tests?$"))' 2>/dev/null)"
+      has_tests="$(printf '%s\n' "$test_targets" | grep -c .)"
+      if [ "$native_test" = 1 ] && [ "${has_tests:-0}" -gt 0 ] && [ "$dest" = 'platform=macOS' ]; then
+        xctest_round "$scheme" "$dest" "$test_targets"
       fi
     else
       add_criterion "app builds" "xcodebuild build" 0 "" inconclusive "no scheme found (xcodebuild -list)"
@@ -359,21 +450,46 @@ base_worktree() {
 # the diff has hunks whose nearest heading is not a function — then nothing can be said about who
 # is affected, and the caller runs everything.
 changed_functions() {   # $1 = repo-relative file
-  local hunks fns
-  hunks="$(git -C "$PROJ" diff -U0 "$BASE_SHA" -- "$1" 2>/dev/null | grep '^@@' || true)"
+  local diff hunks fns tops vars users=""
+  diff="$(git -C "$PROJ" diff -U0 "$BASE_SHA" -- "$1" 2>/dev/null)"
+  hunks="$(printf '%s\n' "$diff" | grep '^@@' || true)"
   [ -n "$hunks" ] || { printf ''; return 0; }
   # A changed line at column zero is outside every function body — a top-level statement, an export,
   # a new definition — and git's hunk heading would still name whatever function came before it.
-  if git -C "$PROJ" diff -U0 "$BASE_SHA" -- "$1" 2>/dev/null | grep -E '^[-+][^-+ #}]' | grep -qvE '^[-+][A-Za-z_][A-Za-z0-9_]*[[:space:]]*\(\)[[:space:]]*\{?[[:space:]]*$'; then
-    printf ''; return 0
+  tops="$(printf '%s\n' "$diff" | grep -E '^[-+][^-+ #}]' | grep -vE '^[-+][A-Za-z_][A-Za-z0-9_]*[[:space:]]*\(\)[[:space:]]*\{?[[:space:]]*$' || true)"
+  if [ -n "$tops" ]; then
+    # Only a setting changed (`NAME="${NAME:-…}"`, 7 Dec: one directory name added to a list): what
+    # it reaches is the functions that read it, and those are named as if they had changed. Any
+    # other top-level line — a statement run when the library loads — still selects everything.
+    printf '%s\n' "$tops" | grep -qvE '^[-+][A-Za-z_][A-Za-z0-9_]*=' && { printf ''; return 0; }
+    vars="$(printf '%s\n' "$tops" | sed -E 's/^[-+]([A-Za-z_][A-Za-z0-9_]*)=.*/\1/' | sort -u)"
+    local v
+    while IFS= read -r v; do
+      [ -n "$v" ] || continue
+      users="$users
+$v
+$(awk -v v="$v" '/^[A-Za-z_][A-Za-z0-9_]*[[:space:]]*\(\)/ { f = $1; sub(/\(.*/, "", f) }
+                 f != "" && (index($0, "$" v) || index($0, "${" v)) { print f }' "$PROJ/$1" | sort -u)"
+    done <<< "$vars"
+    users="$(printf '%s\n' "$users" | grep . | sort -u)"
+    [ -n "$users" ] || { printf ''; return 0; }
   fi
   fns="$(printf '%s\n' "$hunks" | sed -E 's/^@@[^@]*@@ *//' | grep -oE '^[A-Za-z_][A-Za-z0-9_]*[[:space:]]*\(\)' | tr -d ' ()' | sort -u)"
-  # Every hunk must have named a function, or the selection is not safe.
-  [ "$(printf '%s\n' "$hunks" | grep -c .)" -eq "$(printf '%s\n' "$hunks" | sed -E 's/^@@[^@]*@@ *//' | grep -cE '^[A-Za-z_][A-Za-z0-9_]*[[:space:]]*\(\)')" ] || { printf ''; return 0; }
-  printf '%s' "$fns"
+  # Every hunk must have named a function, or the selection is not safe — unless the hunks that
+  # named none are the settings above, which are answered by their readers.
+  if [ -z "$users" ] && [ "$(printf '%s\n' "$hunks" | grep -c .)" -ne "$(printf '%s\n' "$hunks" | sed -E 's/^@@[^@]*@@ *//' | grep -cE '^[A-Za-z_][A-Za-z0-9_]*[[:space:]]*\(\)')" ]; then
+    printf ''; return 0
+  fi
+  printf '%s\n%s\n' "$fns" "$users" | grep . | sort -u
+}
+# The tests that contain a word, as whole paths. The list is one path per line and the checkout may
+# have spaces in its path ("…/Night Shift/engine/tests"): splitting it on words made every grep look
+# for files that do not exist, and every selection quietly fell back to the whole suite.
+tests_naming() {   # $1 = word  $2 = newline-separated test paths
+  printf '%s\n' "$2" | grep . | tr '\n' '\0' | xargs -0 grep -lF -- "$1" 2>/dev/null || true
 }
 select_shell_tests() {   # $1 = tests dir (repo-relative)  $2 = code root the tests cover ; prints test paths, one per line
-  local tdir="$1" root="$2" all t f base fn hits sel="" why=""
+  local tdir="$1" root="$2" all t f base fn hits sel="" why="" caller
   all="$(ls "$PROJ/$tdir"/test-*.sh 2>/dev/null)"
   [ -n "$all" ] || return 0
   if [ "${SUPERVISOR_TEST_SELECT:-1}" != 1 ] || [ "$_shell_changed" = "?" ]; then
@@ -407,21 +523,38 @@ EOF_CT
         while IFS= read -r n; do
           [ -n "$n" ] || continue
           hits="$hits
-$(grep -lF -- "$n" $all 2>/dev/null)"
-          for caller in $(grep -lF -- "$n" "$PROJ/${root}bin"/*.sh "$PROJ/${root}hooks"/*.sh 2>/dev/null); do
+$(tests_naming "$n" "$all")"
+          while IFS= read -r caller; do
+            [ -n "$caller" ] || continue
             [ "$(basename "$caller")" = "$base" ] && continue
             hits="$hits
-$(grep -lF -- "$(basename "$caller")" $all 2>/dev/null)"
-          done
+$(tests_naming "$(basename "$caller")" "$all")"
+          done <<EOF_CALLERS
+$(grep -lF -- "$n" "$PROJ/${root}bin"/*.sh "$PROJ/${root}hooks"/*.sh 2>/dev/null)
+EOF_CALLERS
         done <<EOF_FN
 $fn
 EOF_FN
         why="$why $base{$(printf '%s' "$fn" | tr '\n' ',')}" ;;
       *.sh|*.py|*.json|*.md)
-        hits="$(grep -lF -- "$base" $all 2>/dev/null || true)"
-        # A script no test names is a script whose regressions the suite cannot catch selectively.
+        hits="$(tests_naming "$base" "$all")"
+        # A script no test names directly is reached through the scripts that run it (lib/foo.sh,
+        # run by verify.sh): the tests of those. Only a script nobody names at all is one whose
+        # regressions the suite cannot catch selectively.
         case "$f" in
-          *bin/*.sh|*hooks/*.sh) [ -n "$hits" ] || { printf '%s' "all tests (no test names $base)" > "$SHELL_SELECT_NOTE_FILE"; printf '%s\n' "$all"; return 0; } ;;
+          *bin/*.sh|*hooks/*.sh)
+            if [ -z "$hits" ]; then
+              while IFS= read -r caller; do
+                [ -n "$caller" ] || continue
+                [ "$(basename "$caller")" = "$base" ] && continue
+                hits="$hits
+$(tests_naming "$(basename "$caller")" "$all")"
+              done <<EOF_RUNBY
+$(grep -rlF -- "$base" "$PROJ/${root}bin" "$PROJ/${root}hooks" 2>/dev/null | grep -E '\.sh$')
+EOF_RUNBY
+              hits="$(printf '%s\n' "$hits" | grep . || true)"
+            fi
+            [ -n "$hits" ] || { printf '%s' "all tests (no test names $base or a script that runs it)" > "$SHELL_SELECT_NOTE_FILE"; printf '%s\n' "$all"; return 0; } ;;
         esac
         why="$why $base" ;;
       *) hits="" ;;
@@ -448,6 +581,9 @@ for _tdir in tests engine/tests; do
   _sel="$(select_shell_tests "$_tdir" "$_root" | sed "s#^$PROJ/##")"
   SHELL_SELECT_NOTE="$(cat "$SHELL_SELECT_NOTE_FILE" 2>/dev/null)"
   if [ -z "$_sel" ]; then
+    # Code under the suite's root changed and no test names it: nothing runs in the round, and the
+    # whole folder is owed once before acceptance, so a test that reaches it indirectly still runs.
+    case "${SHELL_SELECT_NOTE:-}" in "no test references the change"*) shell_full_check register "$_tdir" ;; esac
     add_criterion "shell suite ($_tdir)" "bash tests" 0 "" skipped "${SHELL_SELECT_NOTE:-no buildable change since base}"
     continue
   fi
@@ -493,6 +629,11 @@ for _tdir in tests engine/tests; do
     add_criterion "shell suite ($_tdir)" "bash tests" 142 "$_log" inconclusive "timed out after ${SH_TO}s; $_note" "$(( $(now_ms) - _sh_t0 ))"
     continue
   fi
+  # A selection owes the whole folder at the end; every test of it, green, settles that.
+  case "${SHELL_SELECT_NOTE:-}" in
+    *"selected by reference"*) shell_full_check register "$_tdir" ;;
+    "all tests"*) [ -z "$_failed" ] && shell_full_check retire "$_tdir" ;;
+  esac
   if [ -z "$_failed" ]; then
     add_criterion "shell suite passes ($_tdir)" "bash tests" 0 "$_log" pass "$_note" "$(( $(now_ms) - _sh_t0 ))"
     continue
@@ -646,7 +787,11 @@ if [ -f "$CHECKS_FILE" ]; then
   _n=0
   for _line in ${_lines[@]+"${_lines[@]}"}; do
     [ -n "$_line" ] || continue
-    _n=$((_n + 1)); [ "$_n" -le 10 ] || break        # same cap add-check enforces
+    # The cap add-check enforces, on the worker's own checks: the engine's (the full XCTest suite it
+    # owes after a selected round) is not one of the ten and must never be the one cut off.
+    if ! printf '%s' "$_line" | jq -e '.engine == true' >/dev/null 2>&1; then
+      _n=$((_n + 1)); [ "$_n" -le 10 ] || continue
+    fi
     _crit="$(printf '%s' "$_line" | jq -r '.criterion // empty' 2>/dev/null)"
     [ -n "$_crit" ] || continue
     # A --final check runs in the final pass only, and only it runs there.

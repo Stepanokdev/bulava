@@ -186,9 +186,16 @@ Then work on that piece only, to a finished standard, show the reviewer its fram
 a stop without one, while a piece is open, sends you back to work, so wait for a long run with a
 blocking command rather than by ending your turn. After a failed review, fix and declare again. The
 review judges that piece and its own diff. When it
-passes, the gate accepts the piece and sends you to the next one with a fresh review budget; the
-job is done when the plan is empty. A new piece cannot be opened while one is not yet accepted. A
-defect found later in an accepted piece is a new piece of its own («Вхід: виправити …»).
+passes, the gate accepts the piece and sends you to the next one with a fresh review budget. A new
+piece cannot be opened while one is not yet accepted. A defect found later in an accepted piece is a
+new piece of its own («Вхід: виправити …»).
+
+The plan is your list, and the task can outgrow it: when he writes while you work — "after that do
+X too", "go through the whole list" — add the pieces then (`$IDIR/piece plan "…"`). When the last
+piece is accepted the gate asks you to hold the result against the task as it reads now. Work still
+owed: plan the next pieces and go on. All done: change nothing and declare the whole task's outcome
+with a summary for him; the run closes on that declaration, not when you stop — a stop with
+nothing declared leaves it waiting for him.
 
 ## Showing a result on his phone — `$IDIR/phone-link`
 

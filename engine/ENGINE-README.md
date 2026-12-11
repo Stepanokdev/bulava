@@ -448,8 +448,9 @@ Every default lives in **one file** — `supervisor/config.sh` (the single sourc
   gets after its first review (default 4, i.e. 5 reviews). A pipeline's or a task's number of rounds
   replaces it (N rounds = N−1 fixes), no ceiling means no limit, and the stall limit still parks a
   scoped run whose findings come back.
-- `SUPERVISOR_STALL_LIMIT` — how many rounds in a row without progress (the list of findings stops
-  shrinking) before we park it as "genuinely stuck, a person is needed" (default 2). While there
+- `SUPERVISOR_STALL_LIMIT` — how many rounds in a row without progress (nothing asked for is
+  closed, or every fix brings a new blocker and the list is no shorter) before we park it as
+  "genuinely stuck, a person is needed" (default 2). While there
   is progress the gate drives the work on up to the HARD ceiling rather than stopping at a fixed
   number.
 - `SUPERVISOR_PEER_IDLE_TIMEOUT` — how many seconds a position may be **silent** before it is

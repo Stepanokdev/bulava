@@ -81,7 +81,9 @@ plan)
       | reduce $t[] as $title (.;
           if any(.pieces[]; .title == $title) then .
           else .pieces += [{n: ((.pieces | map(.n) | max // 0) + 1), title: $title, state: "planned", criteria: []}]
-          end)' | pieces_write "$IDIR" || { echo "❌ не зміг записати план" >&2; exit 1; }
+          end)
+      # More pieces after the last one was accepted: the plan goes on, its end is not being settled.
+      | if any(.pieces[]; .state != "accepted") then del(.closing) else . end' | pieces_write "$IDIR" || { echo "❌ не зміг записати план" >&2; exit 1; }
   pieces_ladder "$IDIR"
   exit 0 ;;
 
@@ -114,7 +116,8 @@ start)
   pieces_json "$IDIR" | jq --arg t "$title" --argjson c "$crit" --arg b "$base" --arg ts "$(date '+%F %T')" '
       (if any(.pieces[]; .title == $t) then .
        else .pieces += [{n: ((.pieces | map(.n) | max // 0) + 1), title: $t, state: "planned", criteria: []}] end)
-      | .pieces |= map(if .title == $t then .state = "open" | .criteria = $c | .base_sha = $b | .started_at = $ts else . end)' \
+      | .pieces |= map(if .title == $t then .state = "open" | .criteria = $c | .base_sha = $b | .started_at = $ts else . end)
+      | del(.closing)' \
     | pieces_write "$IDIR" || { echo "❌ не зміг відкрити шматок" >&2; exit 1; }
   p="$(piece_open "$IDIR")"
   echo "відкрив шматок $(jq -r .n <<<"$p") «${title}» від ${base:0:9}. Рев'ю оцінить його за цими критеріями й лише його diff:"

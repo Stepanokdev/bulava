@@ -159,8 +159,26 @@ nonisolated enum RunNoteWording {
         Template("Виконавець зупинився — ворота перевіряють") { _, b in
             String(localized: "The worker stopped — the checks are running", bundle: b)
         },
+        Template("Шматок (\\S+) «(.+)» прийнято\\. Ти надіслав нову задачу — беруся за неї; підсумок цього плану ще попереду") { g, b in
+            String(localized: "Piece \(g[0] ?? "") “\(g[1] ?? "")” accepted. You sent a new task — taking it on; this plan’s summary is still to come", bundle: b)
+        },
         Template("Шматок (\\S+) «(.+?)» прийнято\\. Ти надіслав нову задачу — беруся за неї замість «(.+)»") { g, b in
             String(localized: "Piece \(g[0] ?? "") “\(g[1] ?? "")” accepted. You sent a new task — taking it on instead of “\(g[2] ?? "")”", bundle: b)
+        },
+        Template("Шматок (\\S+) «(.+?)» прийнято — це останній у плані") { g, b in
+            String(localized: "Piece \(g[0] ?? "") “\(g[1] ?? "")” accepted — it was the last in the plan", bundle: b)
+        },
+        Template("План виконано: усі шматки прийнято \\((.+?)\\)") { g, b in
+            String(localized: "Plan done: every piece accepted (\(g[0] ?? ""))", bundle: b)
+        },
+        Template("Усі шматки плану прийнято, але поки план був у роботі, ти дописав до задачі, а виконавець не підтвердив, що це враховано\\. Напиши, чи продовжувати\\.") { _, b in
+            String(localized: "Every piece of the plan is accepted, but you added to the task while the plan was in work and the worker has not confirmed it is covered. Write whether to go on.", bundle: b)
+        },
+        Template("Усі шматки плану прийнято, але виконавець зупинився, не підтвердивши, що задачу виконано повністю\\. Напиши, чи продовжувати\\.") { _, b in
+            String(localized: "Every piece of the plan is accepted, but the worker stopped without confirming the task is done in full. Write whether to go on.", bundle: b)
+        },
+        Template("Усі шматки плану прийнято, але після останнього є зміни, яких рев'ю не бачило, і виконавець зупинився, не заявивши результат\\. Напиши, чи продовжувати\\.") { _, b in
+            String(localized: "Every piece of the plan is accepted, but there are changes after the last one that the review has not seen, and the worker stopped without declaring a result. Write whether to go on.", bundle: b)
         },
         Template("Шматок (\\S+) «(.+?)» прийнято — далі «(.+)»") { g, b in
             String(localized: "Piece \(g[0] ?? "") “\(g[1] ?? "")” accepted — next: “\(g[2] ?? "")”", bundle: b)
@@ -214,6 +232,9 @@ nonisolated enum RunNoteWording {
         },
         Template("Фінальні перевірки не пройшли — роботу повернуто") { _, b in
             String(localized: "The final checks did not pass — the work was sent back", bundle: b)
+        },
+        Template("Рев'ю кілька раундів поспіль не закрило жодного зауваження — зупинено, потрібне твоє рішення") { _, b in
+            String(localized: "The review closed none of its remarks for several rounds in a row — stopped, your decision is needed", bundle: b)
         },
         Template("Кожне виправлення відкриває новий блокер — рев'ю зупинено, потрібне твоє рішення") { _, b in
             String(localized: "Every fix opens a new blocker — the review stopped, your decision is needed", bundle: b)

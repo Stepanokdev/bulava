@@ -114,7 +114,7 @@ private struct MessageEntry: View {
                 } else {
 
                     MarkdownProse(text: entry.text,
-                                  fileRoots: model.fileRoots(forProductID: entry.productID, chatID: entry.chatID),
+                                  fileRoots: model.fileRootsForDrawing(forProductID: entry.productID, chatID: entry.chatID),
                                   openWeb: { model.webPreview = $0 },
                                   find: findMark.prose(entry: entry.id, markdown: entry.text))
                 }
@@ -181,6 +181,15 @@ private struct MessageEntry: View {
             if isUser, entry.delivery == .failed,
                let chatID = entry.chatID, let tool = model.toolBlocked[chatID] {
                 toolRow(tool: tool)
+                    .disabled(readOnly)
+                    .padding(.leading, 37)
+                    .padding(.top, 4)
+            }
+
+            if isUser, entry.delivery == .failed, let chatID = entry.chatID,
+               let block = model.workspaceBlocked[chatID], block.entryID == entry.id,
+               let workspace = model.workspaceResources[block.resourceID] {
+                workspaceRow(workspace: workspace, chatID: chatID)
                     .disabled(readOnly)
                     .padding(.leading, 37)
                     .padding(.top, 4)
@@ -296,6 +305,37 @@ private struct MessageEntry: View {
                 model.allowGitIn(folder, thenRetry: entry.id, in: chatID)
             } label: {
                 Label { Text("Create git and send") } icon: { Image(systemName: "checkmark") }
+                    .labelStyle(.titleAndIcon)
+            }
+            .buttonStyle(.bulava(.primary))
+        }
+        .padding(11)
+        .frame(maxWidth: 680, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: Metrics.radiusPanel, style: .continuous)
+            .fill(Palette.orangeSoft))
+    }
+
+    @ViewBuilder private func workspaceRow(workspace: FolderConnection, chatID: UUID) -> some View {
+        HStack(alignment: .center, spacing: 10) {
+            Image(systemName: "square.stack.3d.up")
+                .font(.system(size: 12))
+                .foregroundStyle(Palette.orange)
+            VStack(alignment: .leading, spacing: 2) {
+                Text("A run starts in one repository, and this folder holds several. Bulava connects each one separately; the folder itself stays untouched.")
+                    .font(Typo.caption)
+                    .foregroundStyle(Palette.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                Text(verbatim: workspace.folders.map(\.name).prefix(6).joined(separator: " · "))
+                    .font(Typo.mono(9.5))
+                    .foregroundStyle(Palette.textFaint)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+            }
+            Spacer(minLength: 8)
+            Button {
+                model.connectWorkspace(thenRetry: entry.id, in: chatID)
+            } label: {
+                Label { Text("Connect separately and send") } icon: { Image(systemName: "checkmark") }
                     .labelStyle(.titleAndIcon)
             }
             .buttonStyle(.bulava(.primary))
@@ -559,7 +599,7 @@ private struct CodexMessageEntry: View {
                                productID: entry.productID, chatID: entry.chatID)
                 } else {
                     MarkdownProse(text: entry.text,
-                                  fileRoots: model.fileRoots(forProductID: entry.productID, chatID: entry.chatID),
+                                  fileRoots: model.fileRootsForDrawing(forProductID: entry.productID, chatID: entry.chatID),
                                   openWeb: { model.webPreview = $0 },
                                   find: findMark.prose(entry: entry.id, markdown: entry.text))
                 }

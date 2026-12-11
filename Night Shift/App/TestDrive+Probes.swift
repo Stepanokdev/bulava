@@ -18,6 +18,8 @@ import AppKit
 ///     {"do":"probe","probe":"transcribe","path":"/tmp/three-minutes.m4a","language":"uk"}
 ///     {"do":"probe","probe":"blankwatch","seconds":12}
 ///     {"do":"probe","probe":"order","to":"back"}
+///     {"do":"probe","probe":"perf","action":"chat","title":"…","seconds":4}  — how long the window
+///       stood still while that chat opened (or "action":"wheel","lines":-40 while it scrolled)
 ///     {"do":"probe","probe":"press","label":"Пайплайн","exact":true}      — a click on what says that
 ///     {"do":"probe","probe":"enter","label":"Message Night Shift…","text":"…"} — typing into that field
 extension TestDrive {
@@ -58,6 +60,7 @@ extension TestDrive {
         case "run":        Task { @MainActor [weak self] in self?.note("run: " + (await self?.runState(model) ?? "")) }
         case "wheel":      wheel(obj)
         case "blankwatch": watchForBlankThread(obj)
+        case "perf":       measure(obj, model)
         case "order":      orderWindow(obj)
         case "findnext":
             let phrase = (obj["text"] as? String) ?? ""
@@ -531,14 +534,94 @@ extension TestDrive {
         }
     }
 
-    private func openChat(_ obj: [String: Any], _ model: AppModel) {
-        guard let title = obj["title"] as? String,
-              let chat = model.conversations.chats.first(where: { $0.title.localizedCaseInsensitiveContains(title) }) else {
-            note("chat: none titled like that"); return
+    /// What a person feels as lag, counted: the main thread's stalls while one action runs and
+    /// for `seconds` after it. A frame is 16 ms; a stall over 50 ms is a visible hitch.
+    ///
+    /// The answer carries the request's `rid`, and says whether the action did what it was for — the
+    /// chat asked for is the one on screen, the thread moved — so a measurement of nothing never
+    /// reads as a fast one: "perf <rid> <action> ok|failed: …".
+    private func measure(_ obj: [String: Any], _ model: AppModel) {
+        let action = (obj["action"] as? String) ?? ""
+        let rid = (obj["rid"] as? String) ?? "-"
+        let seconds = (obj["seconds"] as? Double) ?? 4
+        let startScroll = thread
+        let startOffset = startScroll.map { $0.contentView.documentVisibleRect.minY }
+        let beat = Heartbeat()
+        beat.start()
+        let started = Date()
+        var wanted: Chat?
+        switch action {
+        case "chat":  wanted = openChat(obj, model)
+        case "wheel": wheel(obj)
+        default:      break
         }
+        let call = Date().timeIntervalSince(started)
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(seconds))
+            guard let self else { return }
+            let r = beat.report()
+            let did: Bool
+            var what = ""
+            switch action {
+            case "chat":
+                // The model says the chat is open, AND the thread on screen shows its words.
+                let shown = wanted.flatMap { model.conversations.displayedChatID(for: $0.productID) }
+                let drawn = wanted.map { self.threadShows(model.visibleEntries(inChat: $0.id)) } ?? false
+                did = wanted != nil && shown == wanted?.id && drawn
+                what = "chat \(wanted?.id.uuidString ?? "none") open: \(shown == wanted?.id && wanted != nil), "
+                     + "its text in the thread: \(drawn); "
+            case "wheel":
+                // The same thread at both ends of the measurement, and it moved.
+                let endScroll = self.thread
+                let same = startScroll != nil && endScroll === startScroll
+                let endOffset = endScroll.map { $0.contentView.documentVisibleRect.minY }
+                let moved = (same ? zip([startOffset], [endOffset]).compactMap { a, b in
+                    a.flatMap { x in b.map { abs($0 - x) } } }.first : nil) ?? -1
+                did = same && moved >= 1
+                what = same ? "moved \(Int(moved)) pt; " : "the thread was replaced or gone; "
+            default:
+                did = false
+                what = "unknown action; "
+            }
+            self.note("perf \(rid) \(action) \(did ? "ok" : "failed"): " + what
+                      + "call \(Int(call * 1000)) ms; worst stall \(Int(r.worst * 1000)) ms; "
+                      + "hitches over 50 ms \(r.hitches), stalled \(Int(r.stalled * 1000)) ms in all")
+        }
+    }
+
+    /// Whether an answer drawn in the thread's viewport is one of these entries: a line of a visible
+    /// answer, looked up in them the way Find looks (rendered, markup aside).
+    private func threadShows(_ entries: [ConversationEntry]) -> Bool {
+        guard let scroll = thread, !entries.isEmpty else { return false }
+        let viewport = scroll.convert(scroll.bounds, to: nil)
+        for text in views(ProseNSTextView.self, in: scroll) where text.window != nil {
+            guard viewport.intersects(text.convert(text.bounds, to: nil)) else { continue }
+            for line in text.string.split(separator: "\n") {
+                let words = line.split(separator: " ").prefix(4)
+                guard words.count == 4 else { continue }
+                let phrase = words.joined(separator: " ")
+                if !ConversationFind.places(in: entries, query: phrase, explained: [:]).isEmpty { return true }
+            }
+        }
+        return false
+    }
+
+    /// By `id` when given (exact), else the first chat whose title contains `title`.
+    @discardableResult
+    private func openChat(_ obj: [String: Any], _ model: AppModel) -> Chat? {
+        let chat: Chat?
+        if let raw = obj["id"] as? String, let id = UUID(uuidString: raw) {
+            chat = model.conversations.chat(id: id)
+        } else if let title = obj["title"] as? String {
+            chat = model.conversations.chats.first(where: { $0.title.localizedCaseInsensitiveContains(title) })
+        } else {
+            chat = nil
+        }
+        guard let chat else { note("chat: none like that"); return nil }
         model.open(product: chat.productID)
         model.conversations.open(chat.id, for: chat.productID)
         note("chat: opened “\(chat.title)” — \(model.visibleEntries(inChat: chat.id).count) messages")
+        return chat
     }
 
     private func productNamed(_ name: String?, _ model: AppModel) -> Product? {
@@ -560,6 +643,8 @@ private final class Heartbeat {
     private var timer: Timer?
     private var last = Date()
     private var worst: TimeInterval = 0
+    private var hitches = 0
+    private var stalled: TimeInterval = 0
 
     func start() {
         last = Date()
@@ -567,7 +652,9 @@ private final class Heartbeat {
             MainActor.assumeIsolated {
                 guard let self else { return }
                 let now = Date()
-                self.worst = max(self.worst, now.timeIntervalSince(self.last))
+                let gap = now.timeIntervalSince(self.last)
+                self.worst = max(self.worst, gap)
+                if gap > 0.05 { self.hitches += 1; self.stalled += gap }
                 self.last = now
             }
         }
@@ -577,5 +664,10 @@ private final class Heartbeat {
     func stop() -> TimeInterval {
         timer?.invalidate(); timer = nil
         return worst
+    }
+
+    func report() -> (worst: TimeInterval, hitches: Int, stalled: TimeInterval) {
+        timer?.invalidate(); timer = nil
+        return (worst, hitches, stalled)
     }
 }

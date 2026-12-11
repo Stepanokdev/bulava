@@ -9,7 +9,13 @@
 #   • a FAIL leaves the piece open
 #   • with a piece open, a stop without a declaration since the last review spends no review —
 #     until the worker has stopped that way too many times
-#   • the last PASS finishes the job; an accepted piece cannot be reopened under its name
+#   • the last PASS does not close the run by itself: the worker is asked to hold the result against
+#     the task (the director's messages delivered during the plan quoted) and closes it by declaring
+#     the whole task's outcome, or plans more pieces; silent stops park it for the director and
+#     never pass it; a declaration older than his last message closes nothing; the plan's end is
+#     written with the last acceptance and survives a stop and a resume; work after the last piece is
+#     reviewed from that piece
+#   • an accepted piece cannot be reopened under its name
 #   • the product's specification (named by the job or conventionally called so) is given to the
 #     review, which holds the piece to it as well; the worker is shown it when a piece opens
 #   • no plan: the gate behaves as before
@@ -17,6 +23,7 @@ set -u
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 export SUPERVISOR_STATE_DIR="$(mktemp -d)"
 . "$ROOT/bin/supervisor-lib.sh"
+. "$ROOT/bin/lib/pieces.sh"
 GATE="$ROOT/hooks/review-gate.sh"
 export SUPERVISOR_CODEX_USAGE_CMD="/usr/bin/true"
 export CODEX_SESSIONS_DIR="$(mktemp -d)"
@@ -33,6 +40,7 @@ if [ "${@: -1}" = - ]; then _p="$(cat)"; set -- "${@:1:$(($# - 1))}" "$_p"; fi  
 if [ "${1:-}" = login ]; then echo "Logged in using ChatGPT"; exit 0; fi
 if echo "$*" | grep -q "HANDOFF | BLOCKED"; then
   : > "$CALLED"; printf '%s\n' "${@: -1}" > "$PROMPT"
+  [ -n "${FAKE_DURING:-}" ] && bash -c "$FAKE_DURING" >/dev/null 2>&1   # something that happens while the review runs
   echo "STATE: COMPLETE"; echo "VERDICT: ${FAKE_VERDICT:-PASS}"
   if [ -n "${FAKE_HARNESS:-}" ]; then echo "1. [harness_failure] python compiles: .venv/olefile2.py — Python 2 syntax"
   elif [ "${FAKE_VERDICT:-PASS}" = FAIL ]; then echo "1. [acceptance_failure] ${FAKE_REPEAT:+[repeat] }src/a.ts — рука не тримає бластер"; fi
@@ -138,9 +146,269 @@ check "Фабрика accepted"                  '[ "$(state_of Фабрика)"
 echo "===== the last PASS finishes the job ====="
 piece start -- "рулетка крутиться" >/dev/null
 work casino c.ts; declare_done
-rungate s-p5 >/dev/null
+out="$(rungate s-p5)"
 check "Казино accepted"                   '[ "$(state_of Казино)" = accepted ]'
-check "the job is done"                   '[ "$(cat "$IDIR/done" 2>/dev/null)" = passed ]'
+check "the run is not closed by the last PASS alone" '[ "$(cat "$IDIR/done" 2>/dev/null)" != passed ]'
+check "the worker is told it was the last piece" 'printf "%s" "$out" | jq -r .reason | grep -q "це був останній у плані"'
+check "and how to go on or to close"      'printf "%s" "$out" | jq -r .reason | grep -q "piece plan" && printf "%s" "$out" | jq -r .reason | grep -q "report-outcome"'
+check "no follow-up: none is quoted"      '! printf "%s" "$out" | jq -r .reason | grep -q "директор написав"'
+check "the piece's outcome is set aside"  '[ ! -f "$IDIR/outcome.json" ] && [ -f "$IDIR/outcome.piece-3.json" ]'
+out="$(rungate s-p5b)"
+check "a stop with nothing said: asked again, no review" '[ ! -f "$CALLED" ] && printf "%s" "$out" | jq -r .reason | grep -q "прогін ще не закрито"'
+check "still not closed"                  '[ "$(cat "$IDIR/done" 2>/dev/null)" != passed ]'
+declare_done
+out="$(rungate s-p5c)"
+check "the whole task's outcome closes the run" '[ "$(cat "$IDIR/done" 2>/dev/null)" = passed ]'
+check "without another review"            '[ ! -f "$CALLED" ] && [ -z "$out" ]'
+check "the journal says why it ended"     'grep "\"kind\":\"terminal\"" "$SUPERVISOR_STATE_DIR/decisions.jsonl" | tail -1 | jq -r .why | grep -q "План виконано"'
+
+echo "===== the plan ends, nobody says anything: never written as passed ====="
+# The plan is the worker's own list. A brief that asked for the island, the casino and the port,
+# planned as one piece «Острів», is not done when that piece is accepted, and a stop says nothing.
+mkcase; piece plan "Острів" >/dev/null; piece start -- "озеро" >/dev/null
+work island a.ts; declare_done
+rungate s-q1 >/dev/null
+out="$(rungate s-q2)"
+check "asked a second time"               'printf "%s" "$out" | jq -r .reason | grep -q "прогін ще не закрито"'
+out="$(rungate s-q3)"
+check "then parked for the director, not passed" '[ "$(cat "$IDIR/done" 2>/dev/null)" = needs-user ]'
+check "with the reason in the journal"    'grep "\"kind\":\"terminal\"" "$SUPERVISOR_STATE_DIR/decisions.jsonl" | tail -1 | jq -r .why | grep -q "не підтвердивши, що задачу виконано повністю"'
+check "no review was spent on it"         '[ ! -f "$CALLED" ]'
+check "the plan's end is still open"      '[ -n "$(pieces_closing "$IDIR")" ]'
+# He answers; the asking starts again, and the word given after his message closes the run.
+rm -f "$IDIR/done"
+pieces_followup_add "$IDIR" m-go "так, це все, закривай"
+out="$(rungate s-q4)"
+check "after his message the worker is asked again" 'printf "%s" "$out" | jq -r .reason | grep -q "прогін ще не закрито" && [ "$(cat "$IDIR/done" 2>/dev/null)" != needs-user ]'
+declare_done; rungate s-q5 >/dev/null
+check "and its declaration closes the run" '[ "$(cat "$IDIR/done" 2>/dev/null)" = passed ]'
+
+echo "===== the director writes while the plan's end waits: an earlier declaration does not close it ====="
+mkcase; piece plan "Острів" >/dev/null; piece start -- "озеро" >/dev/null
+work island a.ts; declare_done; rungate s-v1 >/dev/null
+declare_done
+pieces_followup_add "$IDIR" m-late "і ще додай порт"
+check "a delivered message sets the declaration aside" '[ ! -e "$IDIR/outcome.json" ] && [ -s "$IDIR/outcome.before-followup.json" ]'
+out="$(rungate s-v2)"
+check "the run stays open and his message is quoted" '[ "$(cat "$IDIR/done" 2>/dev/null)" != passed ] && printf "%s" "$out" | jq -r .reason | grep -q "і ще додай порт"'
+# The same when the declaration is still in place (a delivery that could not move it): the plan
+# holds the fingerprint of what stood when his message arrived — no file times, the same on Linux.
+declare_done
+pieces_followup_add "$IDIR" m-later "і маяк"
+mv -f "$IDIR/outcome.before-followup.json" "$IDIR/outcome.json"
+check "the declaration that stood when he wrote is known as such" '! pieces_outcome_current "$IDIR"'
+out="$(rungate s-v3)"
+check "a declaration older than his last message closes nothing" '[ "$(cat "$IDIR/done" 2>/dev/null)" != passed ] && [ ! -e "$IDIR/outcome.json" ] && printf "%s" "$out" | jq -r .reason | grep -q "і маяк"'
+declare_done
+check "a new declaration is current"      'pieces_outcome_current "$IDIR"'
+rungate s-v4 >/dev/null
+check "and closes the run"                '[ "$(cat "$IDIR/done" 2>/dev/null)" = passed ]'
+
+echo "===== a final check registered after the last piece still decides ====="
+mkcase; piece plan "Острів" >/dev/null; piece start -- "озеро" >/dev/null
+work island a.ts; declare_done; rungate s-f1 >/dev/null
+( cd "$PROJ" && IDIR="$IDIR" "$ROOT/bin/add-check.sh" --final "повний набір" -- false >/dev/null )
+declare_done; out="$(rungate s-f2)"
+check "a failing final check blocks the plan's pass" '[ "$(cat "$IDIR/done" 2>/dev/null)" != passed ]'
+( cd "$PROJ" && IDIR="$IDIR" "$ROOT/bin/add-check.sh" --remove "повний набір" >/dev/null; IDIR="$IDIR" "$ROOT/bin/add-check.sh" --final "повний набір" -- true >/dev/null )
+rm -f "$IDIR/done"; declare_done; rungate s-f3 >/dev/null
+check "and a passing one lets it close"   '[ "$(cat "$IDIR/done" 2>/dev/null)" = passed ]'
+
+echo "===== a message that came by another way in (a direct send, the retry queue) counts the same ====="
+mkcase; piece plan "Острів" >/dev/null; piece start -- "озеро" >/dev/null
+work island a.ts; declare_done; rungate s-d1 >/dev/null; rungate s-d2 >/dev/null
+check "asked twice already"               '[ "$(jq -r ".closing.asked" "$IDIR/pieces.json")" = 2 ]'
+declare_done
+reset_review_budget "$IDIR"      # what every delivery of his message ends with
+check "the plan notes that he wrote"      '[ "$(jq -r ".director_at_s // 0" "$IDIR/pieces.json")" -gt 0 ]'
+check "the declaration made before it is set aside" '[ ! -e "$IDIR/outcome.json" ] && [ -s "$IDIR/outcome.before-followup.json" ]'
+out="$(rungate s-d3)"
+check "the worker is asked again, the run neither passed nor parked" 'printf "%s" "$out" | jq -r .reason | grep -q "прогін ще не закрито" && [ ! -s "$IDIR/done" ]'
+reset_review_budget "$IDIR" "шматок 1 прийнято"
+check "the engine's own resets are not his messages" '[ "$(jq -r ".closing.asked" "$IDIR/pieces.json")" = 2 ]'
+
+echo "===== he writes while the review of work after the last piece is running ====="
+mkcase; piece plan "Острів" >/dev/null; piece start -- "озеро" >/dev/null
+work island a.ts; declare_done; rungate s-r1 >/dev/null
+work extra e.ts; declare_done
+rm -f "$(run_reports_dir "$(slug_for "$PROJ")")/review.json"    # the last piece's own record, rightly a pass
+out="$(FAKE_DURING=". '$ROOT/bin/supervisor-lib.sh'; reset_review_budget '$IDIR'" rungate s-r2)"
+check "the review ran"                    '[ -f "$CALLED" ]'
+check "no record of acceptance is written: neither done nor review.json" '[ ! -s "$IDIR/done" ] && ! jq -e ".disposition == \"passed\"" "$(run_reports_dir "$(slug_for "$PROJ")")/review.json" >/dev/null 2>&1'
+check "its PASS does not close the run: he wrote meanwhile" '[ "$(cat "$IDIR/done" 2>/dev/null)" != passed ] && printf "%s" "$out" | jq -r .reason | grep -q "директор написав, поки йшла перевірка"'
+check "the plan's end is still open"      '[ -n "$(pieces_closing "$IDIR")" ]'
+declare_done; rungate s-r3 >/dev/null
+check "and then both records say passed" '[ "$(jq -r .disposition "$(run_reports_dir "$(slug_for "$PROJ")")/review.json")" = passed ]'
+check "a declaration after his message, reviewed again, closes it" '[ -f "$CALLED" ] && [ "$(cat "$IDIR/done" 2>/dev/null)" = passed ] && [ -z "$(pieces_closing "$IDIR")" ]'
+
+echo "===== the gate is cut off right after the last piece is accepted ====="
+# Acceptance and the plan's end are one write: there is no moment with every piece accepted and
+# nothing owed, which the next stop would have taken for an ordinary run.
+mkcase; piece plan "Острів" >/dev/null; piece start -- "озеро" >/dev/null
+work island a.ts; declare_done
+r="$(piece_accept_open "$IDIR" "$PROJ")"
+check "the write that accepts the last piece opens the plan's end" '[ "$r" = plan-done ] && [ "$(jq -r ".pieces[0].state" "$IDIR/pieces.json")" = accepted ] && [ "$(jq -r ".closing.asked" "$IDIR/pieces.json")" = 1 ]'
+check "and fingerprints the declaration the piece was reviewed on" '[ -n "$(jq -r ".closing.piece_outcome // empty" "$IDIR/pieces.json")" ] && pieces_outcome_is_pieces "$IDIR"'
+# The gate itself accepts the last piece and is cut off before it sets the piece's declaration
+# aside: the state it leaves is the plan as written, with that declaration still in place.
+mkcase; piece plan "Острів" >/dev/null; piece start -- "озеро" >/dev/null
+work island a.ts; declare_done
+rungate s-g0 >/dev/null
+accepted_at="$(jq -r '.pieces[0].accepted_at' "$IDIR/pieces.json")"
+mv -f "$IDIR/outcome.piece-1.json" "$IDIR/outcome.json"
+out="$(rungate s-g1)"
+check "the next stop asks, and nothing is passed" 'printf "%s" "$out" | jq -r .reason | grep -q "прогін ще не закрито" && [ "$(cat "$IDIR/done" 2>/dev/null)" != passed ] && [ ! -f "$CALLED" ]'
+check "the piece's declaration did not close the run: it is set aside" '[ ! -e "$IDIR/outcome.json" ] && [ -s "$IDIR/outcome.piece-last.json" ]'
+declare_done; rungate s-g2 >/dev/null
+check "a fresh declaration of the whole task does" '[ "$(cat "$IDIR/done" 2>/dev/null)" = passed ]'
+check "the piece is accepted once"        '[ "$(jq -r ".pieces[0].accepted_at" "$IDIR/pieces.json")" = "$accepted_at" ]'
+mkcase; piece plan "Острів" "Фабрика" >/dev/null; piece start -- "озеро" >/dev/null
+work island a.ts
+r="$(piece_accept_open "$IDIR" "$PROJ")"
+check "a piece in the middle opens no plan's end" '[ "${r%%	*}" = next ] && [ "$(jq -r ".closing // \"none\"" "$IDIR/pieces.json")" = none ]'
+
+echo "===== the director widened the task while the plan was open ====="
+# The night of 10 Dec: «work through the whole list, then look for what we forgot», delivered as a
+# follow-up to the task while its plan of pieces stayed as it was. The last piece passed and the run closed.
+mkcase; piece plan "Острів" "Фабрика" >/dev/null; piece start -- "озеро" >/dev/null
+. "$ROOT/bin/lib/pieces.sh"
+note="$(pieces_plan_note "$IDIR")"
+check "a follow-up's brief names the plan and what is left" 'printf "%s" "$note" | grep -q "лишилось 2: «Острів», «Фабрика»" && printf "%s" "$note" | grep -q "piece plan"'
+pieces_followup_add "$IDIR" m-1 "після цього зроби ще Казино і Порт"
+pieces_followup_add "$IDIR" m-1 "після цього зроби ще Казино і Порт"
+check "the follow-up is kept with the plan, once" '[ "$(jq ".followups | length" "$IDIR/pieces.json")" = 1 ]'
+work island a.ts; declare_done; rungate s-w1 >/dev/null
+piece start -- "будівлі" >/dev/null; work factory b.ts; declare_done
+out="$(rungate s-w2)"
+check "the last planned piece is accepted" '[ "$(state_of Фабрика)" = accepted ]'
+check "the run is not closed"             '[ "$(cat "$IDIR/done" 2>/dev/null)" != passed ]'
+check "his message is quoted to the worker" 'printf "%s" "$out" | jq -r .reason | grep -q "директор написав" && printf "%s" "$out" | jq -r .reason | grep -q "зроби ще Казино і Порт"'
+piece plan "Казино" "Порт" >/dev/null
+check "more pieces planned: the plan goes on" '[ -z "$(pieces_closing "$IDIR")" ] && [ "$(pieces_planned_count "$IDIR")" = 2 ]'
+out="$(rungate s-w3)"
+check "a stop then is sent to open the next piece" 'printf "%s" "$out" | jq -r .reason | grep -q "Наступний: «Казино»"'
+piece start -- "рулетка" >/dev/null; work casino c.ts; declare_done
+out="$(rungate s-w4)"
+check "Казино accepted, on to Порт"       '[ "$(state_of Казино)" = accepted ] && printf "%s" "$out" | jq -r .reason | grep -q "Наступний за планом: «Порт»"'
+piece start -- "причал" >/dev/null; work port d.ts; declare_done
+out="$(rungate s-w5)"
+check "the plan ends again, his message is not quoted twice as new" '[ "$(state_of Порт)" = accepted ] && [ "$(cat "$IDIR/done" 2>/dev/null)" != passed ]'
+declare_done; rungate s-w6 >/dev/null
+check "closed on the whole task's outcome" '[ "$(cat "$IDIR/done" 2>/dev/null)" = passed ]'
+
+echo "===== widened, and the worker only stops: parked for the director with the reason ====="
+mkcase; piece plan "Острів" >/dev/null; piece start -- "озеро" >/dev/null
+pieces_followup_add "$IDIR" m-2 "і ще перевір усе, що ми забули"
+work island a.ts; declare_done
+rungate s-n1 >/dev/null; rungate s-n2 >/dev/null
+out="$(rungate s-n3)"
+check "not passed on a silent stop"       '[ "$(cat "$IDIR/done" 2>/dev/null)" = needs-user ]'
+check "the reason is in the journal"      'grep "\"kind\":\"terminal\"" "$SUPERVISOR_STATE_DIR/decisions.jsonl" | tail -1 | jq -r .why | grep -q "дописав до задачі"'
+
+echo "===== the session is interrupted after the last piece was recorded as accepted ====="
+mkcase; piece plan "Острів" >/dev/null; piece start -- "озеро" >/dev/null
+work island a.ts; declare_done; rungate s-i1 >/dev/null
+accepted_at="$(jq -r '.pieces[0].accepted_at' "$IDIR/pieces.json")"
+pieces_keep "$IDIR"; rm -f "$IDIR/pieces.json"; pieces_restore "$IDIR"
+out="$(rungate s-i2)"
+check "the plan's end came back with the plan" 'printf "%s" "$out" | jq -r .reason | grep -q "прогін ще не закрито"'
+check "the piece is not accepted twice"   '[ "$(jq -r ".pieces[0].accepted_at" "$IDIR/pieces.json")" = "$accepted_at" ] && [ "$(jq ".pieces | length" "$IDIR/pieces.json")" = 1 ]'
+check "and nothing is passed on the stop" '[ "$(cat "$IDIR/done" 2>/dev/null)" != passed ]'
+
+echo "===== work after the last accepted piece is not passed with the plan ====="
+mkcase; piece plan "Острів" >/dev/null; piece start -- "озеро" >/dev/null
+work island a.ts; declare_done; rungate s-x1 >/dev/null
+island_sha="$(git -C "$PROJ" rev-parse HEAD)"
+work extra e.ts; declare_done
+out="$(FAKE_VERDICT=FAIL rungate s-x2)"
+check "it is reviewed, not closed with the plan" '[ -f "$CALLED" ] && [ "$(cat "$IDIR/done" 2>/dev/null)" != passed ]'
+check "from the last accepted piece: only the new work" 'grep -q "src/e.ts" "$PROMPT" && ! grep -q "src/a.ts" "$PROMPT"'
+check "the run is measured from that piece now" '[ "$(cat "$IDIR/base-sha")" = "$island_sha" ]'
+work extra-fix e.ts; declare_done
+rungate s-x3 >/dev/null
+check "the fix round reads the same new work" 'grep -q "src/e.ts |" "$PROMPT" && ! grep -q "src/a.ts |" "$PROMPT"'
+check "and its PASS closes the run"       '[ "$(cat "$IDIR/done" 2>/dev/null)" = passed ]'
+
+echo "===== the director writes while a piece is in review: its list of open items stays ====="
+# 9 Dec: a piece parked with three items open; «продовжуй» dropped the list with the budget, and the
+# next stop was the whole team reading the same tree from nothing — ten new findings, twice that day.
+mkcase; piece plan "Острів" "Фабрика" >/dev/null; piece start -- "озеро" >/dev/null
+work island a.ts
+LEDGER_PY="$ROOT/bin/lib/review-ledger.py"; LF="$SUPERVISOR_STATE_DIR/review-ledger-$RID"
+printf '%s\n' "1. [acceptance_failure] src/a.ts — пірс не видно REACH: ordinary" "2. [acceptance_failure] src/a.ts — стежка обривається REACH: ordinary" > "$FAKE/team"
+python3 "$LEDGER_PY" init "$LF" "$FAKE/team" "[]" one >/dev/null
+jq '.stall = 2 | .churn = 1' "$LF" > "$LF.t" && mv "$LF.t" "$LF"
+echo 3 > "$SUPERVISOR_STATE_DIR/rounds-$RID"
+reset_review_budget "$IDIR"
+check "the list is still there, with its ids" '[ "$(python3 "$LEDGER_PY" open "$LF" | cut -d: -f1 | tr "\n" " ")" = "T1 T2 " ]'
+check "its no-progress counts start again"    '[ "$(jq .stall "$LF")" = 0 ] && [ "$(jq .churn "$LF")" = 0 ]'
+check "the round count stays with the list"   '[ "$(cat "$SUPERVISOR_STATE_DIR/rounds-$RID")" = 3 ]'
+declare_done
+out="$(FAKE_VERDICT=FAIL rungate s-keep)"
+check "the next review is a fix check of that list" 'grep -q "^FIX CHECK" "$PROMPT" && grep -q "^T1: .*пірс не видно" "$PROMPT"'
+check "told that the director wrote since"    'grep -q "THE DIRECTOR WROTE TO THE WORKER SINCE" "$PROMPT"'
+check "that review was round 4, not round 1"  '[ "$(cat "$SUPERVISOR_STATE_DIR/rounds-$RID")" = 4 ]'
+declare_done; work island-2 a.ts; declare_done
+FAKE_VERDICT=FAIL rungate s-keep2 >/dev/null
+check "said once: the round after is a plain fix check" 'grep -q "^FIX CHECK" "$PROMPT" && ! grep -q "THE DIRECTOR WROTE TO THE WORKER SINCE" "$PROMPT"'
+reset_review_budget "$IDIR"
+check "the round his message came at is kept beside the count" '[ "$(cat "$SUPERVISOR_STATE_DIR/rounds-heard-$RID")" = "$(cat "$SUPERVISOR_STATE_DIR/rounds-$RID")" ]'
+reset_review_budget "$IDIR" "нова задача"
+check "a new task still starts clean"         '[ ! -f "$LF" ] && [ ! -f "$SUPERVISOR_STATE_DIR/rounds-heard-$RID" ]'
+
+echo "===== on a server, at a ceiling: the round number goes on, and his message is read ====="
+# Through Stop, server profile. The engine's ceiling, then the task's own (dispatch --max-rounds).
+ceiling_case(){   # $1=rounds so far $2=the task's own ceiling, or ""
+  mkcase; piece plan "Острів" "Фабрика" >/dev/null; piece start -- "озеро" >/dev/null
+  work island a.ts
+  LF="$SUPERVISOR_STATE_DIR/review-ledger-$RID"
+  python3 "$LEDGER_PY" init "$LF" "$FAKE/team" "[]" one >/dev/null
+  echo "$1" > "$SUPERVISOR_STATE_DIR/rounds-$RID"
+  [ -z "${2:-}" ] || jq -nc --argjson c "$2" '{id:"D-c", task:"ціла гра", pipeline_gates:{roundsCeiling:$c}}' > "$IDIR/dispatch.json"
+}
+srv(){ SUPERVISOR_PROFILE=server FAKE_VERDICT=FAIL rungate "$1"; }
+rounds_now(){ cat "$SUPERVISOR_STATE_DIR/rounds-$RID" 2>/dev/null; }
+ceiling_case 16 ""
+reset_review_budget "$IDIR"; declare_done; out="$(srv s-c1)"
+check "below the ceiling: his message moves no number — round 17 is next" '[ "$(rounds_now)" = 17 ] && [ -f "$CALLED" ]'
+check "and the ceiling is the same 20"        'printf "%s" "$out" | jq -r .reason | grep -q "стеля — 20"'
+ceiling_case 20 ""
+declare_done; out="$(srv s-c2)"
+check "at the ceiling with nobody writing: no review" '[ ! -f "$CALLED" ] && [ -n "$(cat "$IDIR/done" 2>/dev/null)" ]'
+reset_review_budget "$IDIR"; rm -f "$IDIR/done" "$IDIR/done-digest"; declare_done; out="$(srv s-c3)"
+check "he writes: the review reads the list again, as round 21" '[ -f "$CALLED" ] && grep -q "^FIX CHECK" "$PROMPT" && [ "$(rounds_now)" = 21 ]'
+work fix a.ts; declare_done; out="$(srv s-c4)"
+check "round 22 is the last his message bought: parked, the list still open" '[ -f "$CALLED" ] && [ "$(cat "$IDIR/done" 2>/dev/null)" = needs-user ] && [ "$(python3 "$LEDGER_PY" count "$LF")" -gt 0 ]'
+work fix2 a.ts; declare_done; rm -f "$IDIR/done" "$IDIR/done-digest"; out="$(srv s-c5)"
+check "and no further round without him"      '[ ! -f "$CALLED" ] && [ "$(rounds_now)" = 22 ]'
+ceiling_case 3 3
+declare_done; out="$(srv s-c6)"
+check "the task's own ceiling of 3 is the one in force" '[ ! -f "$CALLED" ] && [ -n "$(cat "$IDIR/done" 2>/dev/null)" ]'
+reset_review_budget "$IDIR"; rm -f "$IDIR/done" "$IDIR/done-digest"; declare_done; out="$(srv s-c7)"
+check "he writes: round 4 is reviewed, the count is not started over" '[ -f "$CALLED" ] && [ "$(rounds_now)" = 4 ]'
+work fix a.ts; declare_done; out="$(srv s-c8)"
+check "round 5 parks it — two rounds, not the task's whole budget again" '[ "$(rounds_now)" = 5 ] && [ "$(cat "$IDIR/done" 2>/dev/null)" = needs-user ]'
+mkcase; piece plan "Острів" "Фабрика" >/dev/null; piece start -- "озеро" >/dev/null
+LF="$SUPERVISOR_STATE_DIR/review-ledger-$RID"
+python3 "$LEDGER_PY" init "$LF" "$FAKE/team" "[]" one >/dev/null
+jq '.pieces |= map(.state = "accepted")' "$IDIR/pieces.json" > "$IDIR/p.t" && mv "$IDIR/p.t" "$IDIR/pieces.json"
+reset_review_budget "$IDIR"
+check "and so does a message with no piece open" '[ ! -f "$LF" ]'
+# A task a bridge named keeps its plan and its ledger with the task; the same rule reads them there.
+mkcase
+TID="PRJ-$RANDOM"; mkdir -p "$(task_dir "$TID")"; printf '{"id":"%s"}' "$TID" > "$(task_file "$TID")"
+printf '%s\n' "$TID" > "$IDIR/task-id"
+piece plan "Острів" "Фабрика" >/dev/null; piece start -- "озеро" >/dev/null
+TLF="$SUPERVISOR_STATE_DIR/review-ledger-$(task_key "$TID")"
+python3 "$LEDGER_PY" init "$TLF" "$FAKE/team" "[]" one >/dev/null
+jq '.stall = 2 | .churn = 2' "$TLF" > "$TLF.t" && mv "$TLF.t" "$TLF"
+reset_review_budget "$IDIR"
+check "a bridge task's open piece: its list stays, counts start again" '[ "$(python3 "$LEDGER_PY" count "$TLF")" = 2 ] && [ "$(jq .stall "$TLF")" = 0 ] && [ "$(jq .churn "$TLF")" = 0 ]'
+check "and the next fix check will be told he wrote" '[ -e "$SUPERVISOR_STATE_DIR/ledger-kept-$(task_key "$TID")" ]'
+work island a.ts; declare_done
+FAKE_VERDICT=FAIL rungate s-bridge >/dev/null
+check "the bridge task's fix check carries the notice" 'grep -q "^FIX CHECK" "$PROMPT" && grep -q "THE DIRECTOR WROTE TO THE WORKER SINCE" "$PROMPT"'
+rm -f "$IDIR/task-id"
 
 echo "===== a PASS over uncommitted work accepts nothing ====="
 mkcase; piece plan "Острів" "Фабрика" >/dev/null; piece start -- "озеро" >/dev/null

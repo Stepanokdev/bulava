@@ -64,6 +64,19 @@ want "and it now reads as a fresh run" \
      "$( [ $(( $(date +%s) - new_clock )) -lt 60 ] && echo fresh || echo stale )" fresh
 want "the counters went with it" "$(left)" 0
 
+echo "===== his message un-parks a run that was waiting for him ====="
+seed
+printf 'needs-user\n' > "$IDIR/done"; printf 'abc\n' > "$IDIR/done-digest"
+reset_review_budget "$IDIR"
+want "the parked verdict no longer stands" "$( [ -e "$IDIR/done" ] || [ -e "$IDIR/done-digest" ] && echo stands || echo gone )" gone
+printf 'passed\n' > "$IDIR/done"; printf 'abc\n' > "$IDIR/done-digest"
+reset_review_budget "$IDIR"
+want "an accepted run keeps its verdict" "$(cat "$IDIR/done" 2>/dev/null)" passed
+printf 'needs-user\n' > "$IDIR/done"
+reset_review_budget "$IDIR" "шматок 1 прийнято"
+want "the engine's own resets un-park nothing" "$(cat "$IDIR/done" 2>/dev/null)" needs-user
+rm -f "$IDIR/done" "$IDIR/done-digest"
+
 echo "===== but nothing restarts a clock nobody asked to restart ====="
 seed
 touch -t 202401010000 "$IDIR/started-at"

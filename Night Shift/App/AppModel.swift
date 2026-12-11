@@ -94,6 +94,8 @@ final class AppModel {
     var pipelineRegistry: PipelineRegistry?
     /// Size and date of the journal last read for a chat: an unchanged file is not parsed again.
     @ObservationIgnored var chatRunStamps: [UUID: String] = [:]
+    /// `fileRootsForDrawing(forProductID:chatID:)`, kept for a few seconds — see there.
+    @ObservationIgnored var fileRootsCache: [String: (at: Date, roots: [URL])] = [:]
     /// The description each run was compiled from, by its snapshot folder. A run never changes it.
     @ObservationIgnored var runDocuments: [String: PipelineDocument] = [:]
     /// The conversation about each pipeline in its editor, kept while the app runs.
@@ -495,6 +497,9 @@ final class AppModel {
         let askEnabled = settings.askUserEnabled
         let askWait = settings.askUserWaitMinutes * 60
         Task { await client.writeAskUserConfig(enabled: askEnabled, waitSeconds: askWait) }
+        // A message refused for a workspace before this launch: the offer to split it comes back
+        // under it (it is kept nowhere but in memory, and the refusal itself is not re-run).
+        Task { [weak self] in await self?.restoreWorkspaceOffers() }
 
         Task { _ = await client.reapAbandonedTemporarySessions() }
         restartStaleWidgetExtension()
@@ -814,6 +819,19 @@ final class AppModel {
     /// Connecting a folder is not consent to change it. The engine no longer runs `git init`
     /// silently; instead of silence it leaves a wall, and that wall has a door rather than advice
     var gitConsentBlocked: [UUID: String] = [:]
+
+    /// Chats whose start the engine refused because the product's folder is a workspace — several
+    /// repositories side by side (`start-refused=folder`): the resource to split, for the row under
+    /// the message that connects them one by one and sends again. Until 8 Dec the chat only said
+    /// so in words, and the button sat in the product panel where nobody looked (robotics, 7 Dec).
+    var workspaceBlocked: [UUID: WorkspaceBlock] = [:]
+
+    /// The message a workspace refusal stopped, and the one folder it stopped on.
+    struct WorkspaceBlock: Equatable {
+        let entryID: UUID
+        let resourceID: UUID
+        let folder: String
+    }
 
     /// The same question, asked by a task card rather than a chat message: the folder has no git,
     /// and the engine stopped to ask before creating one. The chat shows a row with a button; a

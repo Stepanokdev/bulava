@@ -126,7 +126,10 @@ echo "===== one repository, but the folder was not seen whole, is still refused 
 DEEP="$TMP/deep"; mkdir -p "$DEEP/r" "$DEEP/a/b/c"
 ( cd "$DEEP/r" && git init -q && echo x > f && git add -A && git -c user.email=t@t -c user.name=t commit -qm init )
 echo x > "$DEEP/a/b/c/f"
-out="$(SUPERVISOR_WORKSPACE_SCAN_DEPTH=2 start "$DEEP")"; rc=$?
+# Depth alone is no longer a gap (it is looked into on the same clock); a folder it cannot read is.
+chmod 000 "$DEEP/a/b"
+out="$(start "$DEEP")"; rc=$?
+chmod 755 "$DEEP/a/b"
 [ "$rc" != 0 ] && [ "$rc" != 76 ] && ok "refused (exit $rc)" || bad "exit $rc: $(printf '%s' "$out" | head -2)"
 [ -e "$DEEP/.git" ] && bad "git was made over a folder it did not see whole" || ok "nothing created"
 

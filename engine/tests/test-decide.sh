@@ -35,7 +35,9 @@ fake_bulava() {   # $1 = what every answer says
         [ -e "$f" ] || continue
         case "$f" in */service.json) continue ;; esac
         id="$(basename "$f" .json)"; [ -e "$REQ/$id.done" ] && continue
-        cp "$f" "$TMP/last-request.json"
+        # The request may be answered and taken back between the listing and here (a loaded
+        # machine): answering it again would leave an answer nobody asked for.
+        cp "$f" "$TMP/last-request.json" 2>/dev/null || continue
         printf '%s' "$1" > "$REQ/$id.done"
       done
       sleep 0.05

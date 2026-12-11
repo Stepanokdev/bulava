@@ -193,6 +193,198 @@ nonisolated final class WorkspaceRepairTests: XCTestCase {
         XCTAssertEqual(model.conversations.chat(id: chat.id)?.session?.primaryProjectID, primary?.id,
                        "the binding was left pointing somewhere else than the run")
     }
+    // MARK: - From the chat that was refused
+
+    @MainActor
+    private func refusedMessage(_ model: AppModel, _ product: Product, primary: UUID? = nil) -> (Chat, ConversationEntry) {
+        let chat = model.conversations.newChat(for: product.id)
+        if let primary, let p = model.projects.project(id: primary) {
+            model.conversations.bindSession(ChatSessionBinding(primaryProjectID: p.id, projectPath: p.path), to: chat.id)
+        }
+        let picture = Attachment(kind: .image, filename: "IMG_2508.png", relativePath: "shot.png")
+        let sent = model.conversations.appendUser("fix the swipe", productID: product.id, chatID: chat.id,
+                                                  attachments: [picture])
+        model.conversations.updateDelivery(entryID: sent.id, .failed)
+        return (chat, sent)
+    }
+
+    /// 7 Dec: a robotics chat was refused for its workspace twice and said so only in words; the
+    /// button to split it sat in the product panel. The refusal now carries it under the message
+    /// it refused, and the press sends that very message — its picture with it — into a repository.
+    @MainActor
+    func testARefusedChatOffersTheSplitUnderItsMessageAndThePressSendsThatMessage() async throws {
+        let (model, product) = productHoldingTheWorkspace(access: .workspace)
+        let (chat, sent) = refusedMessage(model, product)
+        let workspace = Slug.canonicalPath(root.path)
+
+        XCTAssertTrue(model.stopOnStartTheyMustClear(chatID: chat.id, entryID: sent.id,
+                                                     output: "❌ У цій теці 2 репозиторії.\nstart-refused=folder",
+                                                     folder: workspace))
+        for _ in 0..<400 where model.workspaceBlocked[chat.id] == nil { try await Task.sleep(nanoseconds: 50_000_000) }
+        let block = try XCTUnwrap(model.workspaceBlocked[chat.id], "no offer under the refused message")
+        XCTAssertEqual(block.entryID, sent.id)
+        XCTAssertEqual(block.resourceID, product.resources.first?.id)
+        XCTAssertTrue(model.chatHasAQuestionForYou(chat.id), "the offer is a question for the person")
+
+        model.connectWorkspace(thenRetry: UUID(), in: chat.id)
+        XCTAssertNotNil(model.workspaceBlocked[chat.id], "a press for another message must do nothing")
+        XCTAssertEqual(model.products.product(id: product.id)?.resources.count, 1)
+
+        var started: [UUID] = []
+        model.claudeDeliveryStarted = { id, _ in started.append(id) }
+        model.connectWorkspace(thenRetry: sent.id, in: chat.id)
+        XCTAssertNil(model.workspaceBlocked[chat.id], "the offer stays up after it was used")
+        let after = try XCTUnwrap(model.products.product(id: product.id))
+        XCTAssertEqual(after.resources.count, 2, "the workspace was not split")
+        XCTAssertEqual(started, [chat.id], "the press did not send the refused message once")
+
+        // The attempt itself: it stops at Claude Code's trust of a folder it has never seen — and
+        // that folder is the one it was sent to. It must be a repository of the split, not the workspace.
+        for _ in 0..<600 where model.conversations.entry(id: sent.id)?.delivery != .failed {
+            try await Task.sleep(nanoseconds: 50_000_000)
+        }
+        let repos = after.allProjectIDs.compactMap { model.projects.project(id: $0).map { Slug.canonicalPath($0.path) } }
+        let tried = try XCTUnwrap(model.trustBlocked[chat.id] ?? model.conversations.chat(id: chat.id)?.session?.projectPath,
+                                  "the resend never reached a folder")
+        XCTAssertTrue(repos.contains(Slug.canonicalPath(tried)), "sent to \(tried), not into a repository of the split")
+        XCTAssertNotEqual(Slug.canonicalPath(tried), workspace, "sent again into the folder the engine refuses")
+        let entry = try XCTUnwrap(model.conversations.entry(id: sent.id))
+        XCTAssertEqual(entry.attachments.map(\.filename), ["IMG_2508.png"], "sent again without its picture")
+        XCTAssertEqual(model.conversations.entries(inChat: chat.id).filter { $0.kind == .user }.count, 1,
+                       "the same message was sent again, not a copy of it")
+
+        model.connectWorkspace(thenRetry: sent.id, in: chat.id)
+        XCTAssertEqual(model.products.product(id: product.id)?.resources.count, 2, "a second press did something")
+    }
+
+    /// The same refusal marker covers other folder problems. A refusal in the product's ordinary
+    /// repository is not offered a split of the product's other, workspace folder.
+    @MainActor
+    func testTheOfferIsForTheFolderTheEngineRefusedNotAnotherOfTheProduct() async throws {
+        let (model, product) = productHoldingTheWorkspace(access: .workspace)
+        makeRepo("elsewhere/own")
+        let own = model.projects.add(path: root.appendingPathComponent("elsewhere/own").path)
+        model.products.addResource(ProductResource(name: "own", kind: .repository, access: .workspace,
+                                                   projectID: own.id), to: product.id)
+        let current = try XCTUnwrap(model.products.product(id: product.id))
+        let (chat, sent) = refusedMessage(model, current, primary: own.id)
+
+        _ = await model.offerWorkspaceSplit(chatID: chat.id, entryID: sent.id, folder: own.path)
+        XCTAssertNil(model.workspaceBlocked[chat.id], "offered to split a folder the engine did not refuse")
+    }
+
+    /// The offer lives in memory, the refusal on disk. After a restart — a new model reading the
+    /// same stores — the refused message is still there, and so is the offer under it; a message
+    /// that failed for another reason gets none. Nothing is sent by the launch.
+    @MainActor
+    func testAfterARestartTheOfferComesBackOnlyUnderTheRefusedMessage() async throws {
+        let (model, product) = productHoldingTheWorkspace(access: .workspace)
+        let (chat, sent) = refusedMessage(model, product)
+        let (otherChat, otherSent) = refusedMessage(model, product)
+        WorkspaceRefusals.record(entryID: sent.id, folder: Slug.canonicalPath(root.path))
+
+        let relaunched = AppModel()
+        XCTAssertNotNil(relaunched.conversations.entry(id: sent.id), "the store was not read back")
+        await relaunched.restoreWorkspaceOffers()
+
+        XCTAssertEqual(relaunched.workspaceBlocked[chat.id]?.entryID, sent.id)
+        XCTAssertNil(relaunched.workspaceBlocked[otherChat.id], "a message failed for another reason got the offer")
+        XCTAssertEqual(relaunched.conversations.entry(id: sent.id)?.delivery, .failed, "the launch sent something")
+        XCTAssertEqual(relaunched.conversations.entry(id: sent.id)?.attachments.map(\.filename), ["IMG_2508.png"])
+        _ = otherSent
+    }
+
+    /// A refusal from before this version: no record of the app's own, only the engine's log line.
+    /// After the update the offer comes back under that message — and only under it — and the press
+    /// sends that message, picture and all.
+    @MainActor
+    func testARefusalTheOldVersionLeftIsFoundInTheEnginesLogAndSentOnThePress() async throws {
+        let (model, product) = productHoldingTheWorkspace(access: .workspace)
+        let (chat, sent) = refusedMessage(model, product)
+        let (otherChat, _) = refusedMessage(model, product)
+        let late = model.conversations.appendUser("later, failed otherwise", productID: product.id, chatID: otherChat.id,
+                                                  at: Date().addingTimeInterval(3600))
+        model.conversations.updateDelivery(entryID: late.id, .failed)
+        let clock = DateFormatter()
+        clock.locale = Locale(identifier: "en_US_POSIX"); clock.timeZone = .current
+        clock.dateFormat = "yyyy-MM-dd HH:mm:ss"
+        let log = state.appendingPathComponent("supervisor.log")
+        try ("\(clock.string(from: Date().addingTimeInterval(5))) [start] REFUSED \(root.path)\n"
+             + "    У цій теці 2 репозиторії.\n").write(to: log, atomically: true, encoding: .utf8)
+
+        model.adoptEngineRefusals(log: log)
+        let relaunched = AppModel()
+        await relaunched.restoreWorkspaceOffers()   // reads the records adopted above, from disk
+
+        XCTAssertEqual(relaunched.workspaceBlocked[chat.id]?.entryID, sent.id, "the old refusal got no offer")
+        XCTAssertNil(relaunched.workspaceBlocked[otherChat.id], "a message failed an hour later got the offer")
+
+        var started: [UUID] = []
+        relaunched.claudeDeliveryStarted = { id, _ in started.append(id) }
+        relaunched.connectWorkspace(thenRetry: sent.id, in: chat.id)
+        XCTAssertEqual(started, [chat.id], "the press did not send the refused message")
+        XCTAssertEqual(relaunched.conversations.entry(id: sent.id)?.attachments.map(\.filename), ["IMG_2508.png"])
+        XCTAssertEqual(relaunched.products.product(id: product.id)?.resources.count, 2)
+    }
+
+    /// One log line, two chats refused in the same folder within its window: the line cannot say
+    /// which message it refused, so neither gets the offer from it.
+    @MainActor
+    func testALogLineTwoMessagesCouldOwnOffersNothing() async throws {
+        let (model, product) = productHoldingTheWorkspace(access: .workspace)
+        let (first, a) = refusedMessage(model, product)
+        let (second, b) = refusedMessage(model, product)
+        let clock = DateFormatter()
+        clock.locale = Locale(identifier: "en_US_POSIX"); clock.timeZone = .current
+        clock.dateFormat = "yyyy-MM-dd HH:mm:ss"
+        let log = state.appendingPathComponent("supervisor-ambiguous.log")
+        try "\(clock.string(from: Date().addingTimeInterval(5))) [start] REFUSED \(root.path)\n"
+            .write(to: log, atomically: true, encoding: .utf8)
+
+        model.adoptEngineRefusals(log: log)
+
+        let recorded = Set(WorkspaceRefusals.all().map(\.0))
+        XCTAssertFalse(recorded.contains(a.id), "a line two messages could own was given to the first")
+        XCTAssertFalse(recorded.contains(b.id), "a line two messages could own was given to the second")
+        _ = (first, second)
+    }
+
+    /// After a restart: one message already holds the refusal its log line names. That line is
+    /// still its own, and does not become the only match of another refused message.
+    @MainActor
+    func testALineAlreadyTiedToAMessageIsNotGivenToAnotherAfterARestart() async throws {
+        let (model, product) = productHoldingTheWorkspace(access: .workspace)
+        let (_, tied) = refusedMessage(model, product)
+        let (_, other) = refusedMessage(model, product)
+        WorkspaceRefusals.record(entryID: tied.id, folder: Slug.canonicalPath(root.path))
+        let clock = DateFormatter()
+        clock.locale = Locale(identifier: "en_US_POSIX"); clock.timeZone = .current
+        clock.dateFormat = "yyyy-MM-dd HH:mm:ss"
+        let log = state.appendingPathComponent("supervisor-tied.log")
+        try "\(clock.string(from: Date().addingTimeInterval(5))) [start] REFUSED \(root.path)\n"
+            .write(to: log, atomically: true, encoding: .utf8)
+
+        let relaunched = AppModel()
+        relaunched.adoptEngineRefusals(log: log)
+
+        let recorded = Set(WorkspaceRefusals.all().map(\.0))
+        XCTAssertTrue(recorded.contains(tied.id))
+        XCTAssertFalse(recorded.contains(other.id), "the tied message's line was given to another message")
+    }
+
+    /// A folder that is an ordinary repository gets no such offer, whatever the refusal said.
+    @MainActor
+    func testAnOrdinaryRepositoryGetsNoSplitOffer() async throws {
+        makeRepo("only")
+        let model = AppModel()
+        let project = model.projects.add(path: root.appendingPathComponent("only").path)
+        let product = model.products.add(name: "One", resources: [
+            ProductResource(name: "only", kind: .repository, access: .workspace, projectID: project.id)])
+        let (chat, sent) = refusedMessage(model, product)
+
+        _ = await model.offerWorkspaceSplit(chatID: chat.id, entryID: sent.id, folder: project.path)
+        XCTAssertNil(model.workspaceBlocked[chat.id])
+    }
 }
 
 // MARK: - The call sites, in the source
@@ -237,4 +429,5 @@ nonisolated final class WorkspaceCallSiteTests: XCTestCase {
         XCTAssertTrue(canCommit.contains("scanning == 0"),
                       "the form can be confirmed mid-scan, storing half of a workspace")
     }
+
 }

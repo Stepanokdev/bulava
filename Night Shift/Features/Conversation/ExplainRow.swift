@@ -220,7 +220,7 @@ struct ExplainRow: View {
     @ViewBuilder private func prose(_ text: String) -> some View {
         if expanded {
             MarkdownProse(text: text,
-                          fileRoots: model.fileRoots(forProductID: productID, chatID: chatID),
+                          fileRoots: model.fileRootsForDrawing(forProductID: productID, chatID: chatID),
                           openWeb: { model.webPreview = $0 },
                           find: findEntryID.flatMap {
                               findMark.prose(entry: $0, block: ConversationFind.explainBlock,

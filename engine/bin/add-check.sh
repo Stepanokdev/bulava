@@ -68,7 +68,7 @@ fi
 
 CHECKS="$IDIR/checks.jsonl"
 MAX_CHECKS=10
-count() { grep -c . "$CHECKS" 2>/dev/null || echo 0; }
+count() { jq -c "select(.engine != true)" "$CHECKS" 2>/dev/null | grep -c . || true; }
 
 # Keep only the lines the jq filter selects. The file is the run's control state: written whole,
 # through a temporary file, or not at all.

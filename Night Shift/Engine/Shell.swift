@@ -250,7 +250,11 @@ private nonisolated final class ProcessRunner: @unchecked Sendable {
     }
 }
 
-enum Shell {
+/// Off the main thread, always. The app's default isolation made this a main-actor type, so every
+/// command the app ran — git for the week, the engine's status, a check — set up its pipes and
+/// spawned its process on the main thread, and a window being scrolled stood still for it
+/// (7 Dec, a call-stack sample of the scroll).
+nonisolated enum Shell {
 
     private static let isolatedProcessTreeWrapper = #"""
     leader=""
@@ -275,6 +279,7 @@ enum Shell {
     """#
 
     @discardableResult
+    @concurrent
     static func run(_ script: String,
                     args: [String] = [],
                     cwd: URL? = nil,
