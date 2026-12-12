@@ -295,7 +295,7 @@ pieces_set_aside() {   # $1=instance dir  [$2=the dispatch it is set aside for; 
 # stands under another dispatch; its end is still held against its own task.
 pieces_task_stamp() {   # $1=instance dir → the plan JSON on stdin, with .task set when it had none
   local idir="$1" d="$1/dispatch.json"
-  jq --arg id "$(jq -r '.id // empty' "$d" 2>/dev/null)" --arg t "$(jq -r '.task // ""' "$d" 2>/dev/null | clip_utf8 6000)" \
+  jq --arg id "$(jq -r '.id // empty' "$d" 2>/dev/null)" --arg t "$(jq -r '.task // ""' "$d" 2>/dev/null)" \
      'if (.task // null) == null and ($id != "" or $t != "") then .task = {dispatch_id:$id, text:$t} else . end'
 }
 pieces_task_text() {   # $1=instance dir → the plan's own task, or the dispatch's when it never recorded one
@@ -373,7 +373,7 @@ pieces_resume() {   # $1=instance dir → prints the file brought back; 1 when t
 # closed on that declaration, not on the next stop.
 #
 #   {"pieces": [...],
-#    "followups": [{"id", "text", "at"}],          the director's messages delivered during the plan
+#    "followups": [{"id", "text", "whole", "at"}],         the director's messages delivered during the plan
 #    "director_at_s": epoch,                       when he last wrote to this run, by any way in
 #    "director_outcome": "<fingerprint>",          the declaration that stood when he did
 #    "task": {"dispatch_id": "...", "text": "..."}, the task the plan was made for
@@ -404,14 +404,16 @@ pieces_in_progress() {   # $1=idir
 # stop delivery), and the asking starts again. `at_s` is when it arrived, for the gate to hold a
 # declaration against (pieces_outcome_current).
 pieces_followup_add() {   # $1=idir $2=message id $3=text
-  local idir="$1" t
+  local idir="$1" t whole="${3:-}"
   pieces_in_progress "$idir" || return 0
-  t="$(printf '%s' "${3:-}" | tr '\n' ' ' | clip_utf8 700)"
+  # `text` is the short form quoted to the worker; `whole` is the message as he wrote it, which is
+  # what the plan's end is held against (the coverage question).
+  t="$(printf '%s' "$whole" | tr '\n' ' ' | clip_utf8 700)"
   [ -n "$t" ] || return 0
   if [ -n "${2:-}" ] && pieces_json "$idir" | jq -e --arg id "$2" 'any(.followups[]?; .id == $id)' >/dev/null 2>&1; then return 0; fi
-  pieces_json "$idir" | jq --arg id "${2:-}" --arg t "$t" --arg at "$(date '+%F %T')" --argjson s "$(date +%s)" \
+  pieces_json "$idir" | jq --arg id "${2:-}" --arg t "$t" --arg w "$whole" --arg at "$(date '+%F %T')" --argjson s "$(date +%s)" \
       --arg oc "$(piece_declaration_print "$idir")" '
-      .followups = ((.followups // []) + [{id:$id, text:$t, at:$at, at_s:$s}])
+      .followups = ((.followups // []) + [{id:$id, text:$t, whole:$w, at:$at, at_s:$s}])
       | .director_outcome = $oc
       | if (.closing // null) != null and (.closing.done // false) == false
         then .closing.widened = true | .closing.asked = 1 else . end' | pieces_write "$idir" || return 1
@@ -444,6 +446,9 @@ pieces_outcome_is_pieces() {   # $1=idir
 pieces_closing_tail() { pieces_json "$1" | jq '.closing.tail = true' | pieces_write "$1"; }
 pieces_followups_lines() {   # $1=idir → "— text" per message, oldest first
   pieces_json "$1" | jq -r '.followups[]? | "— «" + .text + "»"' 2>/dev/null
+}
+pieces_followups_whole() {   # $1=idir → the same, each message whole (a plan written before `whole` has `text`)
+  pieces_json "$1" | jq -r '.followups[]? | "— «" + (.whole // .text) + "»"' 2>/dev/null
 }
 
 # What a follow-up's brief says about the plan, so a message that widens the task is planned when it

@@ -44,6 +44,14 @@ if echo "$*" | grep -q "PLAN COVERAGE CHECK"; then
     if [ -z "$_missing" ]; then echo "COVERAGE: COMPLETE"; else printf 'COVERAGE: MISSING%s\n' "$_missing"; fi
     exit 0
   fi
+  if [ -n "${FAKE_COVERAGE_READS:-}" ]; then   # a reviewer that reads: what the task or a message asks for must be in the work
+    _said="$(printf '%s\n' "${@: -1}" | sed -n '/^THE TASK:/,/^THE ACCEPTED PIECES/p')"
+    _work="$(printf '%s\n' "${@: -1}" | sed -n '/^WORK DONE AFTER THE LAST ACCEPTED PIECE/,/^THE WORKER/p')"
+    if printf '%s\n' "$_said" | grep -q -- "$FAKE_COVERAGE_READS" && ! printf '%s\n' "$_work" | grep -q -- "- ${FAKE_COVERAGE_READS}\$"; then
+      printf 'COVERAGE: MISSING\n- «%s»: ні в шматках, ні після них\n' "$FAKE_COVERAGE_READS"
+    else echo "COVERAGE: COMPLETE"; fi
+    exit 0
+  fi
   printf '%s\n' "${FAKE_COVERAGE:-COVERAGE: COMPLETE}"; exit 0
 fi
 if echo "$*" | grep -q "HANDOFF | BLOCKED"; then
@@ -521,6 +529,66 @@ check "declared again with nothing fixed: it goes to the director with the reaso
 reset_review_budget "$IDIR"; rm -f "$FAKE/break" "$IDIR/done" "$IDIR/done-digest"; redeclare; vgate v5 >/dev/null
 check "fixed and declared: the run closes" '[ "$(state_now)" = passed ] && [ "$(jq -r .disposition "$RJ")" = passed ] && [ "$(jq -r .verify_status "$RJ")" = pass ]'
 check "and its evidence is for the accepted commit, from the run's base" '[ "$(jq -r .base_sha "$IDIR/evidence/v5/evidence.json")" = "$RUN_BASE" ] && [ "$(jq -r .head_sha "$IDIR/evidence/v5/evidence.json")" = "$(git -C "$PROJ" rev-parse HEAD)" ] && [ "$(jq -r .overall_status "$IDIR/evidence/v5/evidence.json")" = pass ]'
+
+echo "===== the coverage question is asked with the whole of his messages ====="
+# What he asks for at the end of a long message, or in the eighth message, is the task as much as
+# its first line. The question used to be given the first 4000 bytes of his messages, oldest first,
+# each cut to 700 where it was kept: C and D asked for last were never shown to the reviewer, who
+# then found the task covered.
+FILL="$(printf 'уточнення щодо колонок, дат і підписів у таблиці. %.0s' 1 2 3 4 5 6 7 8)"
+said(){ sed -n "/^THE DIRECTOR'S LATER MESSAGES:/,/^THE ACCEPTED PIECES/p" "$FAKE/coverage-prompt"; }
+coverage_case(){   # $1=tag $2=close|tail, then the messages he sends while the first piece is open
+  local tag="$1" how="$2" n=0 m; shift 2
+  mkcase long; rj
+  for m in "$@"; do n=$((n+1)); envelope "0000006$n" "msg-$tag$n" continue "$m"; rungate "$tag-m$n" >/dev/null; done
+  redeclare; rungate "$tag-1" >/dev/null
+  piece start -- "рішення видно" >/dev/null; w b; redeclare; rungate "$tag-2" >/dev/null
+  rm -f "$FAKE/coverage-prompt"
+  [ "$how" = tail ] && w "щось стороннє"   # work after the last piece: its end goes through an ordinary review
+  redeclare; out="$(FAKE_COVERAGE_READS="Експорт і Друк" rungate "$tag-3")"
+}
+LONG="$FILL $FILL $FILL $FILL $FILL $FILL $FILL $FILL
+і наприкінці: Експорт і Друк"
+coverage_case many close "1: $FILL" "2: $FILL" "3: $FILL" "4: $FILL" "5: $FILL" "6: $FILL" "7: $FILL" "Додай ще Експорт і Друк"
+check "eight messages, the last one short: all kept with the plan" '[ "$(jq ".followups | length" "$IDIR/pieces.json")" = 8 ] && [ "$(said | wc -c | tr -d " ")" -gt 4000 ]'
+check "the plan's end on a declaration: the reviewer read the eighth message, and the run stays open" '[ ! -f "$CALLED" ] && [ -z "$(state_now)" ] && [ "$(run_said passed)" = 0 ] && reason "$out" | grep -q "«Експорт і Друк»" && said | grep -q "Додай ще Експорт і Друк"'
+w "Експорт і Друк"; redeclare; FAKE_COVERAGE_READS="Експорт і Друк" rungate many-4 >/dev/null
+check "done after that, the run closes" '[ "$(state_now)" = passed ]'
+coverage_case manyt tail "1: $FILL" "2: $FILL" "3: $FILL" "4: $FILL" "5: $FILL" "6: $FILL" "7: $FILL" "Додай ще Експорт і Друк"
+check "the review of work after the last piece: the eighth message is read there too, and the run stays open" '[ -f "$CALLED" ] && [ -z "$(state_now)" ] && [ "$(run_said passed)" = 0 ] && reason "$out" | grep -q "«Експорт і Друк»" && said | grep -q "Додай ще Експорт і Друк"'
+coverage_case end close "$LONG"
+check "one message of several thousand bytes is kept whole beside its short form" '[ "$(jq -r ".followups[0].whole" "$IDIR/pieces.json" | wc -c | tr -d " ")" -gt 4000 ] && [ "$(jq -r ".followups[0].text" "$IDIR/pieces.json" | wc -c | tr -d " ")" -le 701 ]'
+check "the plan's end on a declaration: the reviewer read its last line, and the run stays open" '[ ! -f "$CALLED" ] && [ -z "$(state_now)" ] && [ "$(run_said passed)" = 0 ] && reason "$out" | grep -q "«Експорт і Друк»" && said | grep -q "наприкінці: Експорт і Друк"'
+coverage_case endt tail "$LONG"
+check "the review of work after the last piece: its last line is read there too" '[ -f "$CALLED" ] && [ -z "$(state_now)" ] && [ "$(run_said passed)" = 0 ] && reason "$out" | grep -q "«Експорт і Друк»" && said | grep -q "наприкінці: Експорт і Друк"'
+BIGTASK="Тендери: Документи і Рішення. $FILL $FILL $FILL $FILL $FILL $FILL $FILL $FILL $FILL $FILL $FILL $FILL А ще Експорт і Друк"
+TASK_TEXT="$BIGTASK" mkcase long; rj
+redeclare; rungate big-1 >/dev/null
+piece start -- "рішення видно" >/dev/null; w b; redeclare; rungate big-2 >/dev/null
+redeclare; out="$(FAKE_COVERAGE_READS="Експорт і Друк" rungate big-3)"
+check "a task of more than six thousand bytes is read to its end too" '[ "$(printf "%s" "$BIGTASK" | wc -c | tr -d " ")" -gt 6000 ] && [ -z "$(state_now)" ] && reason "$out" | grep -q "«Експорт і Друк»" && grep -q "А ще Експорт і Друк" "$FAKE/coverage-prompt"'
+
+echo "===== a whole run whose checks give no result is not written as passed ====="
+# A check that timed out proves nothing about this commit, and Bulava refuses to accept a run with
+# such evidence: the plan's end used to be written as passed over it, a finished run nobody could
+# accept. It goes the way a failed check goes — to the worker, then to the director with the reason.
+mkcase long; rj
+addcheck --timeout 10 "таблиця відповідає вчасно" -- bash -c "[ ! -e '$FAKE/slow' ] || sleep 14" >/dev/null
+redeclare; vgate n1 >/dev/null
+piece start -- "рішення видно" >/dev/null; w b; redeclare; vgate n2 >/dev/null
+check "both pieces accepted while the check answers" '[ "$(jq "[.pieces[] | select(.state == \"accepted\")] | length" "$IDIR/pieces.json")" = 2 ]'
+: > "$FAKE/slow"; redeclare; out="$(vgate n3)"
+check "the check times out for the whole run: nothing is closed" '[ "$(jq -r .overall_status "$IDIR/evidence/n3/evidence.json")" = inconclusive ] && [ -z "$(state_now)" ] && [ "$(run_said passed)" = 0 ] && [ "$(terminals)" = 0 ] && [ "$(jq -r .disposition "$RJ")" = piece-accepted ]'
+check "the worker is told which check gave no result" 'reason "$out" | grep -q "перевірки всього прогону" && reason "$out" | grep -q "таблиця відповідає вчасно — перевірка не дала результату" && reason "$out" | grep -q "timed out"'
+redeclare; out="$(vgate n4)"
+check "declared again with the check still silent: it goes to the director, not passed" '[ "$(state_now)" = needs-user ] && [ "$(run_said passed)" = 0 ] && [ "$(jq -r .disposition "$RJ")" = needs-user ] && jq -r ".. | strings" "$RJ" | grep -q "таблиця відповідає вчасно — перевірка не дала результату"'
+reset_review_budget "$IDIR"; rm -f "$FAKE/slow" "$IDIR/done" "$IDIR/done-digest"; redeclare; vgate n5 >/dev/null
+check "once the check answers on that commit, the run closes with its evidence" '[ "$(state_now)" = passed ] && [ "$(jq -r .disposition "$RJ")" = passed ] && [ "$(jq -r .overall_status "$IDIR/evidence/n5/evidence.json")" = pass ]'
+mkcase long; rj
+redeclare; vgate n6 >/dev/null
+piece start -- "рішення видно" >/dev/null; w b; redeclare; vgate n7 >/dev/null
+redeclare; vgate n8 >/dev/null
+check "a project with nothing to build or test still closes: the pieces' reviews are its evidence" '[ "$(state_now)" = passed ] && [ "$(jq -r .disposition "$RJ")" = passed ]'
 
 echo "===== he writes while the last review runs, and the message is still in the queue ====="
 # The pump does not deliver while a review is running, so the message waits as an envelope. The gate

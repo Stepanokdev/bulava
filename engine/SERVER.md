@@ -472,7 +472,12 @@ kept finding the next rare case, the earlier items mostly closed, and a run neve
   for). Before that the reviewer is asked once whether the accepted pieces cover the task as it
   reads now (`SUPERVISOR_PLAN_COVERAGE`, on): something missing goes back to the worker, and after
   `SUPERVISOR_PLAN_CLOSING_ASKS` to a person with the list; no readable answer after two tries
-  closes nothing — the run waits for a person (`needs-user`, with the reason). The question is
+  closes nothing — the run waits for a person (`needs-user`, with the reason). The task and the
+  director's messages go into that question whole (`followups[].whole` in `pieces.json`; `text` is
+  the short form quoted to the worker). A plan's end is not written as `passed` when the
+  verification of the whole run gave no result (a check timed out, no evidence): it goes back to
+  the worker with the check named, then to a person — unless there is nothing to build or test
+  at all, as for an ordinary run. The question is
   asked on both ways to a plan's end: the declaration alone, and the review of work done after the
   last piece. A plan that closes on the declaration is then verified once as a whole run, from the
   run's base, so `evidence.json` is about the commit being accepted and not the last piece's diff;

@@ -222,6 +222,20 @@ $said}
 Прогін закриється на цій заяві, не на зупинці." '{decision: "block", reason: $reason}'
 }
 
+# An inconclusive verifier is two different things. "The build timed out" is a gap in the evidence
+# and the PASS above it is on credit — that is debt. "There is nothing here a build or a test could
+# say anything about" — a site of static pages, a report, a proposal — is not a gap; it is the shape
+# of the deliverable, and the reviewer's PASS is the whole of the evidence there is. Ten "debts" in
+# a week said the latter and meant nothing anybody could act on.
+nothing_to_verify() {
+  [ -n "${verify_json:-}" ] || return 1
+  printf '%s' "$verify_json" | jq -e '
+    ([.criteria[]? | select(.status == "pass" or .status == "fail")] | length) == 0
+    and ([.criteria[]? | select(.status == "inconclusive")
+          | select((.note // "") | test("no automated verification available|profile=none|nothing under|no buildable change") | not)] | length) == 0' \
+    >/dev/null 2>&1
+}
+
 # The last look before a long project's run is written as accepted, on every way there — the plan's
 # end closed on a declaration, or the review of work done after the last piece. The declaration must
 # still answer the task as it reads at this moment: a message of the director's that came in while
@@ -256,6 +270,9 @@ plan_end_check() {
 # the worker (SUPERVISOR_PLAN_CLOSING_ASKS times, then to the director with the list). No readable
 # answer after two tries is not an answer: the run waits for the director with that reason, as
 # when a review itself cannot be had — nothing is accepted on the worker's word. Once per gate run.
+# The task and his messages go whole, however long: a requirement at the end of a long message, or
+# in the eighth message, is as much the task as the first line. A text too long for the reviewer
+# to take gets no answer, and that is the case above.
 plan_coverage() {   # → 0 covered, 1 something is missing (PLAN_MISSING holds it), 2 no answer
   local prompt ans try
   PLAN_MISSING=""
@@ -263,10 +280,10 @@ plan_coverage() {   # → 0 covered, 1 something is missing (PLAN_MISSING holds 
 Count only what the task or a later message asks for in so many words. Polish, ideas, and what the worker's summary leaves to the director by name are not missing.
 
 THE TASK:
-$(pieces_task_text "$IDIR_SCOPE" | clip_utf8 6000)
+$(pieces_task_text "$IDIR_SCOPE")
 
 THE DIRECTOR'S LATER MESSAGES:
-$(pieces_followups_lines "$IDIR_SCOPE" | clip_utf8 4000)
+$(pieces_followups_whole "$IDIR_SCOPE")
 
 THE ACCEPTED PIECES (title, then the criteria each was reviewed against):
 $(pieces_json "$IDIR_SCOPE" | jq -r '.pieces[] | "\(.n). \(.title)" + ([.criteria[]? | "\n   - " + .] | join(""))' 2>/dev/null | clip_utf8 6000)
@@ -1593,18 +1610,30 @@ if [ -n "${IDIR_SCOPE:-}" ] && [ "${PLAIN_RUN:-0}" = 0 ] && [ -n "$(pieces_closi
     local ev logs
     gate_event gate.verify running
     ev="$("$BIN_DIR/verify.sh" "$cwd" "$session_id" "$IDIR_SCOPE" "$BASE_SHA" 2>>"$CODEX_LOG")"
+    local unproven
     if [ -n "$ev" ] && [ -f "$ev" ]; then
+      verify_json="$(cat "$ev")"
       verify_status="$(jq -r '.overall_status // "inconclusive"' "$ev" 2>/dev/null)"
     else
-      verify_status=inconclusive
+      verify_json=""; verify_status=inconclusive
     fi
     log "long project: the whole run verified from its base ${BASE_SHA:0:9}: $verify_status"
+    # Passed, or there is nothing here a build or a test could speak of (nothing_to_verify — then
+    # the reviews of the pieces are all the evidence there is, as for an ordinary run). A check that
+    # timed out, a tool that is missing, no evidence at all: the run is not proven on this commit
+    # and Bulava would refuse to accept it, so it is not written as passed — it goes the way a
+    # failure goes, with what could not be run named.
     case "$verify_status" in
       pass) gate_event gate.verify done "Збірка й перевірки пройшли"; return 0 ;;
       fail) gate_event gate.verify failed ;;
-      *)    gate_event gate.verify done "Нічого зібрати чи протестувати ($verify_status)"; return 0 ;;
+      *)    if nothing_to_verify; then
+              gate_event gate.verify done "Нічого зібрати чи протестувати ($verify_status)"; return 0
+            fi
+            gate_event gate.verify failed ;;
     esac
-    logs="$(jq -r '.criteria[]? | select(.status=="fail") | .artifact' "$ev" 2>/dev/null \
+    unproven="$(jq -r '.criteria[]? | select(.status != "pass" and .status != "skipped") | "- " + .criterion + (if .status == "fail" then "" else " — перевірка не дала результату" + (if (.note // "") != "" then " (" + .note + ")" else "" end) end)' "$ev" 2>/dev/null)"
+    [ -n "$unproven" ] || unproven="- верифікатор не залишив жодного доказу для цього коміту"
+    logs="$(jq -r '.criteria[]? | select(.status != "pass" and .status != "skipped") | .artifact // empty' "$ev" 2>/dev/null \
       | while read -r f; do [ -f "$f" ] && { echo "----- $f -----"; tail -n 40 "$f"; }; done | clip_utf8 6000)"
     if [ "$_cl_asked" -lt "$_cl_max" ]; then
       pieces_closing_asked "$IDIR_SCOPE" >/dev/null
@@ -1613,7 +1642,7 @@ if [ -n "${IDIR_SCOPE:-}" ] && [ "${PLAIN_RUN:-0}" = 0 ] && [ -n "$(pieces_closi
   ${IDIR_SCOPE}/report-outcome succeeded_changes \"підсумок\"
 
 Що не пройшло:
-$(jq -r '.criteria[]? | select(.status=="fail") | "- " + .criterion' "$ev" 2>/dev/null)
+$unproven
 
 ${logs:-(логи: $ev)}" '{decision: "block", reason: $reason}'
       exit 0
@@ -1621,7 +1650,7 @@ ${logs:-(логи: $ev)}" '{decision: "block", reason: $reason}'
     _cl_why="Усі шматки плану прийнято, але збірка або перевірки всього прогону не проходять, і виконавець цього не виправив. Напиши, чи продовжувати."
     log "long project: the whole run does not verify after $_cl_asked asks — parked as needs-user, not passed"
     emit_review_json COMPLETE FAIL needs-user "$_cl_why
-$(jq -r '.criteria[]? | select(.status=="fail") | "- " + .criterion' "$ev" 2>/dev/null)"
+$unproven"
     mark_done needs-user "$_cl_why"
     exit 0
   }
@@ -3899,19 +3928,6 @@ if [ "$verdict" != "PASS" ]; then
   exit 0
 fi
 
-# An inconclusive verifier is two different things. "The build timed out" is a gap in the evidence
-# and the PASS above it is on credit — that is debt. "There is nothing here a build or a test could
-# say anything about" — a site of static pages, a report, a proposal — is not a gap; it is the shape
-# of the deliverable, and the reviewer's PASS is the whole of the evidence there is. Ten "debts" in
-# a week said the latter and meant nothing anybody could act on.
-nothing_to_verify() {
-  [ -n "${verify_json:-}" ] || return 1
-  printf '%s' "$verify_json" | jq -e '
-    ([.criteria[]? | select(.status == "pass" or .status == "fail")] | length) == 0
-    and ([.criteria[]? | select(.status == "inconclusive")
-          | select((.note // "") | test("no automated verification available|profile=none|nothing under|no buildable change") | not)] | length) == 0' \
-    >/dev/null 2>&1
-}
 if [ "${verify_status:-}" = inconclusive ] && nothing_to_verify; then
   log "verifier inconclusive because there is nothing to build or test for this deliverable — the reviewer's PASS stands"
   verify_status="unverifiable"

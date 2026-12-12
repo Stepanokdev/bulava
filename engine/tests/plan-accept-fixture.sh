@@ -1,7 +1,7 @@
 #!/bin/bash
 # A long project taken through the real Stop gate, left on disk for the application to read.
 #
-#   plan-accept-fixture.sh <dir> open|closed|tail|aside|between|moved|followed
+#   plan-accept-fixture.sh <dir> open|closed|tail|unproven|aside|between|moved|followed
 #
 # Not a test of the engine: it builds what Bulava reads when it decides whether a run may be
 # accepted — the run's folder with its review record and the verifier's evidence — and the app's own
@@ -12,6 +12,8 @@
 #   closed   …and declared: the plan's end is settled
 #   tail     A and B accepted, more work committed after B, then the outcome: that work is reviewed
 #            and the run closes on its pass
+#   unproven A and B accepted and the outcome declared, but a check of the task's times out when the
+#            whole run is verified: nothing is proven about that commit, and the run stays open
 #   aside    A accepted, B still planned; a second task is delivered through pipeline.sh, done and
 #            settled, and the plan is still set aside: the run's verdict is the second task's
 #   between  A and B accepted; a second task is delivered through pipeline.sh, done and settled;
@@ -26,8 +28,8 @@
 # Prints one JSON object: where the project and the engine's state are, and the ids the app is given.
 set -u
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-OUT="${1:?usage: plan-accept-fixture.sh <dir> open|closed|tail|aside|between|moved|followed}"; STAGE="${2:-closed}"
-case "$STAGE" in open|closed|tail|aside|between|moved|followed) ;; *) echo "open, closed, tail, aside, between, moved or followed" >&2; exit 2 ;; esac
+OUT="${1:?usage: plan-accept-fixture.sh <dir> open|closed|tail|unproven|aside|between|moved|followed}"; STAGE="${2:-closed}"
+case "$STAGE" in open|closed|tail|unproven|aside|between|moved|followed) ;; *) echo "open, closed, tail, unproven, aside, between, moved or followed" >&2; exit 2 ;; esac
 
 # Never the run that is running this (see run-all.sh): started again without the engine's variables.
 if [ -z "${PLAN_FIXTURE_CLEAN:-}" ]; then
@@ -88,6 +90,7 @@ stop(){
 
 # A check of the task's own, so the evidence holds something that ran.
 ( cd "$PROJ" && IDIR="$IDIR" bash "$ROOT/bin/add-check.sh" "таблиця на місці" -- test -s src/a.ts ) >/dev/null 2>&1
+[ "$STAGE" != unproven ] || ( cd "$PROJ" && IDIR="$IDIR" bash "$ROOT/bin/add-check.sh" --timeout 10 "таблиця відповідає вчасно" -- bash -c "[ ! -e '$OUT/slow' ] || sleep 14" ) >/dev/null 2>&1
 
 if [ "$STAGE" = moved ] || [ "$STAGE" = followed ]; then piece plan "Документи" "Рішення" "Друк"; else piece plan "Документи" "Рішення"; fi
 piece start -- "документи видно"; work documents; declare_outcome "документи готові"; stop
@@ -113,6 +116,7 @@ second_task(){   # as the pump sends it: through the pipeline, the prompt to a f
 }
 case "$STAGE" in
   closed) declare_outcome "усю задачу виконано: документи й рішення"; stop ;;
+  unproven) : > "$OUT/slow"; declare_outcome "усю задачу виконано: документи й рішення"; stop ;;
   tail)   work summary-row; declare_outcome "усю задачу виконано: документи, рішення й підсумковий рядок"; stop ;;
   aside) second_task ;;
   between)

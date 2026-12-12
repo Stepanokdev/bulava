@@ -118,6 +118,19 @@ nonisolated final class PlanAcceptanceTests: XCTestCase {
         XCTAssertEqual(blocker, "Рев'ю ще не підтвердило цю роботу — приймати не можна.")
     }
 
+    /// A check that times out when the whole run is verified proves nothing about the commit, and the
+    /// app refuses such evidence. The engine used to write that run as passed all the same: finished
+    /// by its own account, and impossible to accept. Now the two agree — the run is still open.
+    @MainActor func testAPlanWhoseWholeRunCouldNotBeVerifiedIsNotClosed() async throws {
+        let run = try build("unproven")
+        XCTAssertEqual(run.accepted_pieces, 2)
+        XCTAssertEqual(run.done, "", "the engine did not close the run over a check that gave no result")
+
+        let (package, blocker) = await decision(run)
+        XCTAssertNotEqual(package.disposition, "passed", "and the record the app reads does not say passed")
+        XCTAssertEqual(blocker, "Рев'ю ще не підтвердило цю роботу — приймати не можна.")
+    }
+
     /// Work committed after the last piece is reviewed from that piece, and still the evidence
     /// beside the pass is the run's: from the run's base, which the engine leaves where it was.
     @MainActor func testAPlanClosedByWorkAfterItsLastPieceCanBeAccepted() async throws {
