@@ -239,6 +239,9 @@ nonisolated enum RunNoteWording {
         Template("Усі шматки плану прийнято, але рецензент не відповів на звірку плану із задачею — без неї прогін не закриваю\\. Напиши, чи продовжувати\\.") { _, b in
             String(localized: "Every piece of the plan is accepted, but the reviewer did not answer whether the plan covers the task — the run is not closed without that. Write whether to go on.", bundle: b)
         },
+        Template("Усі шматки плану прийнято, але задача або твоє уточнення збереглися лише обрізаними, тож звірити план із задачею нема з чим — прогін не закриваю\\. Напиши, чи продовжувати\\.") { _, b in
+            String(localized: "Every piece of the plan is accepted, but the task or a later message of yours was kept only cut short, so there is nothing to check the plan against — the run is not closed. Write whether to go on.", bundle: b)
+        },
         Template("Усі шматки плану прийнято, і виконавець заявив, що задачу виконано, але рецензент бачить у задачі те, чого план не покрив\\. Напиши, чи продовжувати\\.") { _, b in
             String(localized: "Every piece of the plan is accepted and the worker says the task is done, but the reviewer finds parts of the task the plan did not cover. Write whether to go on.", bundle: b)
         },

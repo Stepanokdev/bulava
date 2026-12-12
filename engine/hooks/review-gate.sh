@@ -273,17 +273,23 @@ plan_end_check() {
 # The task and his messages go whole, however long: a requirement at the end of a long message, or
 # in the eighth message, is as much the task as the first line. A text too long for the reviewer
 # to take gets no answer, and that is the case above.
-plan_coverage() {   # → 0 covered, 1 something is missing (PLAN_MISSING holds it), 2 no answer
-  local prompt ans try
+plan_coverage() {   # → 0 covered, 1 something is missing (PLAN_MISSING holds it), 2 no answer, 3 the task's text is not whole
+  local prompt ans try task said
   PLAN_MISSING=""
+  # A plan kept by an engine that cut what it stored: the end of the task or of a message of his
+  # may be gone, and with no record to take it from the question cannot be asked honestly.
+  task="$(pieces_task_whole "$IDIR_SCOPE")" && said="$(pieces_followups_whole "$IDIR_SCOPE")" || {
+    log "long project: the task or a message of the director's is kept only cut short and no dispatch record has it whole — the coverage question is not asked"
+    return 3
+  }
   prompt="PLAN COVERAGE CHECK. A long project was built piece by piece; every piece below was reviewed and accepted. Do NOT review code or quality. Answer one question: does the TASK, as it reads now with the director's later messages, ask for a deliverable that neither an accepted piece nor the work done after the last piece covers?
 Count only what the task or a later message asks for in so many words. Polish, ideas, and what the worker's summary leaves to the director by name are not missing.
 
 THE TASK:
-$(pieces_task_text "$IDIR_SCOPE")
+$task
 
 THE DIRECTOR'S LATER MESSAGES:
-$(pieces_followups_whole "$IDIR_SCOPE")
+$said
 
 THE ACCEPTED PIECES (title, then the criteria each was reviewed against):
 $(pieces_json "$IDIR_SCOPE" | jq -r '.pieces[] | "\(.n). \(.title)" + ([.criteria[]? | "\n   - " + .] | join(""))' 2>/dev/null | clip_utf8 6000)
@@ -321,6 +327,12 @@ plan_covered() {
   local rc why asked max
   plan_coverage; rc=$?
   if [ "$rc" = 0 ]; then PLAN_COVERED=1; return 0; fi
+  if [ "$rc" = 3 ]; then
+    why="Усі шматки плану прийнято, але задача або твоє уточнення збереглися лише обрізаними, тож звірити план із задачею нема з чим — прогін не закриваю. Напиши, чи продовжувати."
+    emit_review_json COMPLETE N/A needs-user "$why"
+    mark_done needs-user "$why"
+    exit 0
+  fi
   if [ "$rc" = 2 ]; then
     why="Усі шматки плану прийнято, але рецензент не відповів на звірку плану із задачею — без неї прогін не закриваю. Напиши, чи продовжувати."
     emit_review_json COMPLETE N/A needs-user "$why"
