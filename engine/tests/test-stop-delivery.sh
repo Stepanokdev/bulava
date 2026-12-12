@@ -590,19 +590,36 @@ OLD_PLAN=lost coverage_case gonet tail "$LONG"
 check "the review of work after the last piece: the same, nothing is passed" '[ -f "$CALLED" ] && [ ! -e "$FAKE/coverage-prompt" ] && [ "$(state_now)" = needs-user ] && [ "$(run_said passed)" = 0 ] && [ "$(jq -r .disposition "$RJ")" = needs-user ]'
 OLD_PLAN=lost coverage_case short close "Колонки сортувати за датою"
 check "a short message in the old form is whole as it is: asked, and the run closes" '[ -e "$FAKE/coverage-prompt" ] && said | grep -q "Колонки сортувати за датою" && [ "$(state_now)" = passed ]'
-cut_task(){ jq --arg t "$(printf '%s' "$BIGTASK" | clip_utf8 6000)" --arg d "$1" '.task.text = $t | .task.dispatch_id = $d' "$IDIR/pieces.json" > "$IDIR/pieces.json.t" && mv -f "$IDIR/pieces.json.t" "$IDIR/pieces.json"; }
-TASK_TEXT="$BIGTASK" mkcase long; rj
-redeclare; rungate bigo-1 >/dev/null
-piece start -- "рішення видно" >/dev/null; w b; redeclare; rungate bigo-2 >/dev/null
-cut_task D-1
-redeclare; out="$(FAKE_COVERAGE_READS="Експорт і Друк" rungate bigo-3)"
+# The task as an engine before 1.20.20 kept it with the plan: cut to 6000 bytes, nothing saying so.
+cut_task(){   # $1=the dispatch the plan names $2=the task as he wrote it
+  jq --arg t "$(printf '%s' "$2" | clip_utf8 6000)" --arg d "$1" '.task = {dispatch_id:$d, text:$t}' "$IDIR/pieces.json" > "$IDIR/pieces.json.t" && mv -f "$IDIR/pieces.json.t" "$IDIR/pieces.json"
+}
+task_case(){   # $1=tag $2=close|tail $3=the dispatch the plan names $4=the task
+  TASK_TEXT="$4" mkcase long; rj
+  redeclare; rungate "$1-1" >/dev/null
+  piece start -- "рішення видно" >/dev/null; w b; redeclare; rungate "$1-2" >/dev/null
+  cut_task "$3" "$4"; rm -f "$FAKE/coverage-prompt"
+  [ "$2" = tail ] && w "щось стороннє"
+  redeclare; out="$(FAKE_COVERAGE_READS="Експорт і Друк" rungate "$1-3")"
+}
+check "a plan made now says its task is kept whole" 'TASK_TEXT="$BIGTASK" mkcase long && [ "$(jq -r .task.whole "$IDIR/pieces.json")" = true ] && [ "$(jq -r .task.text "$IDIR/pieces.json")" = "$BIGTASK" ]'
+task_case bigo close D-1 "$BIGTASK"
 check "a task cut to six thousand bytes in the plan is read whole from its dispatch" '! jq -r .task.text "$IDIR/pieces.json" | grep -q "А ще Експорт і Друк" && [ -z "$(state_now)" ] && reason "$out" | grep -q "«Експорт і Друк»" && grep -q "А ще Експорт і Друк" "$FAKE/coverage-prompt"'
-TASK_TEXT="$BIGTASK" mkcase long; rj
-redeclare; rungate bign-1 >/dev/null
-piece start -- "рішення видно" >/dev/null; w b; redeclare; rungate bign-2 >/dev/null
-cut_task D-gone; rm -f "$FAKE/coverage-prompt"
-redeclare; rungate bign-3 >/dev/null
+task_case bign close D-gone "$BIGTASK"
 check "and with no record of that dispatch the run waits for the director" '[ ! -e "$FAKE/coverage-prompt" ] && [ "$(state_now)" = needs-user ] && [ "$(run_said passed)" = 0 ]'
+# The cut can fall among blank lines, which are dropped as the text is kept: what is left is
+# shorter than the limit and looks whole. Its length proves nothing; the dispatch's record does.
+BLANKS=""; for _n in 1 2 3 4 5 6; do BLANKS="$BLANKS"$'\n\n\n\n\n'; done   # thirty blank lines, built without a command substitution, which would drop them
+BLANKTASK="Тендери: Документи і Рішення. $(printf 'x%.0s' $(seq 1 5920))${BLANKS}А ще Експорт і Друк"
+task_case blank close D-1 "$BLANKTASK"
+check "a task cut among blank lines is shorter than the limit in the plan, its end gone" '[ "$(printf "%s" "$BLANKTASK" | wc -c | tr -d " ")" -gt 6000 ] && [ "$(jq -r .task.text "$IDIR/pieces.json" | tr -d "\n" | wc -c | tr -d " ")" -lt 6000 ] && ! jq -r .task.text "$IDIR/pieces.json" | grep -q "А ще Експорт і Друк"'
+check "the plan's end on a declaration: it is read whole from its dispatch all the same, and the run stays open" '[ ! -f "$CALLED" ] && [ -z "$(state_now)" ] && [ "$(run_said passed)" = 0 ] && reason "$out" | grep -q "«Експорт і Друк»" && grep -q "А ще Експорт і Друк" "$FAKE/coverage-prompt"'
+task_case blankt tail D-1 "$BLANKTASK"
+check "the review of work after the last piece: the same" '[ -f "$CALLED" ] && [ -z "$(state_now)" ] && [ "$(run_said passed)" = 0 ] && reason "$out" | grep -q "«Експорт і Друк»" && grep -q "А ще Експорт і Друк" "$FAKE/coverage-prompt"'
+task_case blankn close D-gone "$BLANKTASK"
+check "with no record of its dispatch its length is not taken for proof: the run waits for the director with the reason" '[ ! -e "$FAKE/coverage-prompt" ] && [ "$(state_now)" = needs-user ] && [ "$(run_said passed)" = 0 ] && [ "$(jq -r .disposition "$RJ")" = needs-user ] && grep "\"kind\":\"terminal\"" "$SUPERVISOR_STATE_DIR/decisions.jsonl" | tail -1 | jq -r .why | grep -q "збереглися лише обрізаними"'
+task_case blanknt tail D-gone "$BLANKTASK"
+check "the review of work after the last piece: the same, nothing is passed" '[ -f "$CALLED" ] && [ ! -e "$FAKE/coverage-prompt" ] && [ "$(state_now)" = needs-user ] && [ "$(run_said passed)" = 0 ] && [ "$(jq -r .disposition "$RJ")" = needs-user ]'
 
 echo "===== a whole run whose checks give no result is not written as passed ====="
 # A check that timed out proves nothing about this commit, and Bulava refuses to accept a run with

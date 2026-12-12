@@ -478,9 +478,10 @@ kept finding the next rare case, the earlier items mostly closed, and a run neve
   verification of the whole run gave no result (a check timed out, no evidence): it goes back to
   the worker with the check named, then to a person — unless there is nothing to build or test
   at all, as for an ordinary run. A plan kept by an earlier engine has only the short forms
-  (a message cut to 700 bytes, the task to 6000): one at its limit is read whole from the record
-  of its dispatch (`dispatches/<id>.json`), and with no such record the question is not asked
-  and the run waits for a person with that reason. The question is
+  (a message cut to 700 bytes, the task to 6000): they are read whole from the record of their
+  dispatch (`dispatches/<id>.json`). With no such record a message under its limit is taken as
+  it is; a task is not (its length proves nothing — `task.whole` says a plan keeps it whole), and
+  then the question is not asked and the run waits for a person with that reason. The question is
   asked on both ways to a plan's end: the declaration alone, and the review of work done after the
   last piece. A plan that closes on the declaration is then verified once as a whole run, from the
   run's base, so `evidence.json` is about the commit being accepted and not the last piece's diff;

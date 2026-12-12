@@ -296,7 +296,7 @@ pieces_set_aside() {   # $1=instance dir  [$2=the dispatch it is set aside for; 
 pieces_task_stamp() {   # $1=instance dir → the plan JSON on stdin, with .task set when it had none
   local idir="$1" d="$1/dispatch.json"
   jq --arg id "$(jq -r '.id // empty' "$d" 2>/dev/null)" --arg t "$(jq -r '.task // ""' "$d" 2>/dev/null)" \
-     'if (.task // null) == null and ($id != "" or $t != "") then .task = {dispatch_id:$id, text:$t} else . end'
+     'if (.task // null) == null and ($id != "" or $t != "") then .task = {dispatch_id:$id, text:$t, whole:true} else . end'
 }
 pieces_task_text() {   # $1=instance dir → the plan's own task, or the dispatch's when it never recorded one
   local t; t="$(pieces_json "$1" | jq -r '.task.text // empty' 2>/dev/null)"
@@ -376,7 +376,7 @@ pieces_resume() {   # $1=instance dir → prints the file brought back; 1 when t
 #    "followups": [{"id", "text", "whole", "at"}],         the director's messages delivered during the plan
 #    "director_at_s": epoch,                       when he last wrote to this run, by any way in
 #    "director_outcome": "<fingerprint>",          the declaration that stood when he did
-#    "task": {"dispatch_id": "...", "text": "..."}, the task the plan was made for
+#    "task": {"dispatch_id", "text", "whole"},      the task the plan was made for (`whole`: text not cut)
 #    "closing": {"asked": n, "state": "<tree print>", "widened": bool, "at", "piece_outcome", "tail"}}
 
 # The run's repositories as they are now, in one line: the piece just accepted, to tell "nothing
@@ -450,11 +450,13 @@ pieces_followups_lines() {   # $1=idir → "— text" per message, oldest first
 # The task and his messages as he wrote them, for the question the plan's end is held against.
 #
 # A plan written by an engine before `whole` was kept has only the short forms: a message cut to
-# 700 bytes, a task cut to 6000. A short form under its limit is the whole text. One at the limit
-# may have lost its end, and then the text is taken from the record of the dispatch the message
-# came in (dispatches/<id>.json keeps `task` whole, with `message_id`). When there is no such
-# record either, nothing here can say what he asked for at the end: status 1, and the caller
-# leaves the run open rather than ask the reviewer about a task with its end missing.
+# 700 bytes, a task cut to 6000. For such a plan the text is taken first from the record of the
+# dispatch it came in (dispatches/<id>.json keeps `task` whole, with `message_id`). With no such
+# record: a message's short form under its limit is the whole message (its newlines were made
+# spaces, so nothing else was dropped); a task's short form proves nothing by its length — the cut
+# may have fallen among blank lines, which were then dropped — so the task is not vouched for.
+# Status 1 then, and the caller leaves the run open rather than ask the reviewer about a task with
+# its end missing.
 _pieces_dispatch_text() {   # $1=idir $2=jq filter choosing the record → its task text, or nothing
   local f
   for f in "$1/dispatch.json" "$1"/dispatches/*.json; do
@@ -465,12 +467,13 @@ _pieces_dispatch_text() {   # $1=idir $2=jq filter choosing the record → its t
   return 0
 }
 pieces_task_whole() {   # $1=idir → the plan's task whole; 1 when its end cannot be vouched for
-  local idir="$1" t id rec
-  t="$(pieces_task_text "$idir")"
-  [ "$(printf '%s' "$t" | wc -c | tr -d ' ')" -ge 5990 ] || { printf '%s' "$t"; return 0; }
+  local idir="$1" id rec
+  # Kept whole by this engine, or never kept with the plan (then it is the dispatch's own, whole).
+  if pieces_json "$idir" | jq -e '(.task.whole // false) == true or ((.task.text // "") == "")' >/dev/null 2>&1; then
+    pieces_task_text "$idir"; return 0
+  fi
   id="$(pieces_json "$idir" | jq -r '.task.dispatch_id // empty' 2>/dev/null)"
-  [ -n "$id" ] || id="$(jq -r '.id // empty' "$idir/dispatch.json" 2>/dev/null)"
-  rec="$(_pieces_dispatch_text "$idir" "$(printf '.id == "%s"' "$id")")"
+  rec=""; [ -z "$id" ] || rec="$(_pieces_dispatch_text "$idir" "$(printf '.id == "%s"' "$id")")"
   [ -n "$rec" ] || return 1
   printf '%s' "$rec"
 }
@@ -483,11 +486,11 @@ pieces_followups_whole() {   # $1=idir → "— «text»" per message, oldest fi
     if jq -e 'has("whole")' <<<"$one" >/dev/null 2>&1; then
       rec="$(jq -r '.whole' <<<"$one")"
     else
-      rec="$(jq -r '.text // ""' <<<"$one")"
-      if [ "$(printf '%s' "$rec" | wc -c | tr -d ' ')" -ge 690 ]; then
-        id="$(jq -r '.id // ""' <<<"$one")"
-        rec=""; [ -z "$id" ] || rec="$(_pieces_dispatch_text "$idir" "$(printf '(.message_id // "") | ascii_downcase == ("%s" | ascii_downcase)' "$id")")"
-        [ -n "$rec" ] || return 1
+      id="$(jq -r '.id // ""' <<<"$one")"
+      rec=""; [ -z "$id" ] || rec="$(_pieces_dispatch_text "$idir" "$(printf '(.message_id // "") | ascii_downcase == ("%s" | ascii_downcase)' "$id")")"
+      if [ -z "$rec" ]; then
+        rec="$(jq -r '.text // ""' <<<"$one")"
+        [ "$(printf '%s' "$rec" | wc -c | tr -d ' ')" -lt 690 ] || return 1
       fi
     fi
     printf '— «%s»\n' "$rec"
