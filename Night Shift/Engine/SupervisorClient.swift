@@ -246,6 +246,8 @@ actor SupervisorClient {
                 lastActivity: modifiedDate(dir.appendingPathComponent("last-activity")),
                 watchdogAlive: watchdogAlive(watchdogPID, slug: slug),
                 doneResult: readTrimmed(doneURL),
+                doneDispatches: (readTrimmed(dir.appendingPathComponent("done-dispatches")) ?? "")
+                    .split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty },
                 finishedAt: finishedAt,
                 pausedResumeAt: paused.map { Date(timeIntervalSince1970: $0) },
                 awaitingUntil: awaiting.map { Date(timeIntervalSince1970: $0) },

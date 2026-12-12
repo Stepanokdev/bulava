@@ -332,7 +332,8 @@ extension AppModel {
             baseHint: task.boundBaseSHA ?? inst?.baseSHA,
             baseBranchHint: task.boundBaseBranch ?? inst?.baseBranch,
             sessionID: task.boundSessionID ?? inst?.sessionID,
-            runID: task.boundRunID ?? inst?.runID)
+            runID: task.boundRunID ?? inst?.runID,
+            dispatchID: task.boundDispatchID)
     }
 
     func evidence(for task: BacklogTask, package: ReviewPackage?) -> Evidence? {
@@ -496,7 +497,8 @@ extension AppModel {
             let hasRemote = (task.projectID.flatMap { projects.project(id: $0)?.gitRemote }?.isEmpty == false)
             let usePR = !mode.mergesOnApprove && hasRemote
             if !usePR {
-                let result = await client.merge(projectPath: path, branch: package.branch, target: package.mergeTarget)
+                let result = await client.merge(projectPath: path, branch: package.branch, target: package.mergeTarget,
+                                                commit: package.reviewedCommit)
                 busy = false
                 let localNote = (!mode.mergesOnApprove && !hasRemote) ? String(localized: " (local git — no PR)") : ""
                 if result.isSuccess {
@@ -521,14 +523,15 @@ extension AppModel {
                     onResult?(String(localized: "Could not open a PR — the branch or its target is not known. Have a look in Review."), false)
                     return
                 }
-                let pr = await client.openPR(projectPath: path, branch: branch, target: target, title: task.title)
+                let pr = await client.openPR(projectPath: path, branch: branch, target: target, title: task.title,
+                                             commit: package.reviewedCommit)
                 busy = false
                 if pr.ok {
                     backlog.setState(task.id, .approved)
                     note(.prOpened, .good, "Прийнято · PR відкрито: \(task.title)",
                          projectPath: path, taskID: task.id, link: .task(task.id))
                     toast = ToastMessage(text: String(format: String(localized: "Approved · PR opened %@ → %@"), branch, target), kind: .success)
-                    if let urlStr = pr.url, let url = URL(string: urlStr) { NSWorkspace.shared.open(url) }
+                    if let urlStr = pr.url, let url = URL(string: urlStr) { openLink(url) }
                     onResult?(String(format: String(localized: "PR opened: %@ → %@%@. Opened it in the browser."),
                                      branch, target, pr.url.map { "\n\($0)" } ?? ""), true)
                 } else {

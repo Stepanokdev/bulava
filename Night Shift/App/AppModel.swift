@@ -273,6 +273,10 @@ final class AppModel {
 
     let client: SupervisorClient
 
+    /// Opens a link for the person (a pull request just opened). A property so a test of the
+    /// acceptance path can take the link instead of sending it to the browser.
+    @ObservationIgnored var openLink: @MainActor (URL) -> Void = { NSWorkspace.shared.open($0) }
+
     let products = ProductsStore()
     let conversations = ConversationStore()
 

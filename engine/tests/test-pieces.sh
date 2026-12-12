@@ -321,13 +321,14 @@ check "and nothing is passed on the stop" '[ "$(cat "$IDIR/done" 2>/dev/null)" !
 
 echo "===== work after the last accepted piece is not passed with the plan ====="
 mkcase; piece plan "Острів" >/dev/null; piece start -- "озеро" >/dev/null
+run_base="$(cat "$IDIR/base-sha")"
 work island a.ts; declare_done; rungate s-x1 >/dev/null
 island_sha="$(git -C "$PROJ" rev-parse HEAD)"
 work extra e.ts; declare_done
 out="$(FAKE_VERDICT=FAIL rungate s-x2)"
 check "it is reviewed, not closed with the plan" '[ -f "$CALLED" ] && [ "$(cat "$IDIR/done" 2>/dev/null)" != passed ]'
 check "from the last accepted piece: only the new work" 'grep -q "src/e.ts" "$PROMPT" && ! grep -q "src/a.ts" "$PROMPT"'
-check "the run is measured from that piece now" '[ "$(cat "$IDIR/base-sha")" = "$island_sha" ]'
+check "the run's recorded base stays the run's" '[ "$(cat "$IDIR/base-sha")" = "$run_base" ] && [ "$run_base" != "$island_sha" ]'
 work extra-fix e.ts; declare_done
 rungate s-x3 >/dev/null
 check "the fix round reads the same new work" 'grep -q "src/e.ts |" "$PROMPT" && ! grep -q "src/a.ts |" "$PROMPT"'
@@ -385,6 +386,10 @@ work fix a.ts; declare_done; out="$(srv s-c4)"
 check "round 22 is the last his message bought: parked, the list still open" '[ -f "$CALLED" ] && [ "$(cat "$IDIR/done" 2>/dev/null)" = needs-user ] && [ "$(python3 "$LEDGER_PY" count "$LF")" -gt 0 ]'
 work fix2 a.ts; declare_done; rm -f "$IDIR/done" "$IDIR/done-digest"; out="$(srv s-c5)"
 check "and no further round without him"      '[ ! -f "$CALLED" ] && [ "$(rounds_now)" = 22 ]'
+# That stop came in with the ceiling already reached and the list still open: it waits for him, and
+# says why in the journal, on the run view and in the review record — one status in all of them.
+check "a stop that meets the ceiling already reached says why, in the journal and in the chat" 'grep "\"kind\":\"terminal\"" "$SUPERVISOR_STATE_DIR/decisions.jsonl" | tail -1 | jq -r .why | grep -q "Стеля раундів рев.ю (22) досягнута, а зауваження ще відкриті" && jq -r "select(.stage == \"run\") | .note // empty" "$IDIR/run-events.jsonl" | tail -1 | grep -q "Стеля раундів рев.ю (22) досягнута, а зауваження ще відкриті"'
+check "and both records say it waits for him" '[ "$(cat "$IDIR/done" 2>/dev/null)" = needs-user ] && [ "$(jq -r .disposition "$(run_reports_dir "$(slug_for "$PROJ")")/review.json")" = needs-user ] && [ "$(jq ".open_items | length" "$(run_reports_dir "$(slug_for "$PROJ")")/review.json")" -gt 0 ]'
 ceiling_case 3 3
 declare_done; out="$(srv s-c6)"
 check "the task's own ceiling of 3 is the one in force" '[ ! -f "$CALLED" ] && [ -n "$(cat "$IDIR/done" 2>/dev/null)" ]'

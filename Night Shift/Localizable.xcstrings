@@ -27627,6 +27627,38 @@
         }
       }
     },
+    "Every piece of the plan is accepted, but the reviewer did not answer whether the plan covers the task — the run is not closed without that. Write whether to go on." : {
+      "localizations" : {
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Все куски плана приняты, но рецензент не ответил на сверку плана с задачей — без неё прогон не закрываю. Напиши, продолжать ли."
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Усі шматки плану прийнято, але рецензент не відповів на звірку плану із задачею — без неї прогін не закриваю. Напиши, чи продовжувати."
+          }
+        }
+      }
+    },
+    "Every piece of the plan is accepted, but the build or the checks of the whole run do not pass and the worker has not fixed that. Write whether to go on." : {
+      "localizations" : {
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Все куски плана приняты, но сборка или проверки всего прогона не проходят, и исполнитель этого не исправил. Напиши, продолжать ли."
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Усі шматки плану прийнято, але збірка або перевірки всього прогону не проходять, і виконавець цього не виправив. Напиши, чи продовжувати."
+          }
+        }
+      }
+    },
     "Every piece of the plan is accepted and the worker says the task is done, but the reviewer finds parts of the task the plan did not cover. Write whether to go on." : {
       "localizations" : {
         "ru" : {
@@ -44542,22 +44574,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "звіт перевіряв Claude — директор дозволив замінити Codex"
-          }
-        }
-      }
-    },
-    "Codex did not compare the plan with the task — the run was closed on the worker’s word" : {
-      "localizations" : {
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Codex не сверил план с задачей — прогон закрыт по заявлению исполнителя"
-          }
-        },
-        "uk" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "звірку плану із задачею Codex не виконав — прогін закрито за заявою виконавця"
           }
         }
       }

@@ -31,6 +31,9 @@ sid="$(cat "$IDIR/session-id" 2>/dev/null || true)"
 # verdict on the next, and nothing downstream can tell "this task has a result" from "some task
 # once did".
 did="$(jq -r '.id // empty' "$IDIR/dispatch.json" 2>/dev/null || true)"
+# A plan brought back under a later task's dispatch declares as its own task (lib/pieces.sh).
+_plan_did="$(. "$(dirname "${BASH_SOURCE[0]}")/lib/pieces.sh" 2>/dev/null && pieces_foreign "$IDIR" 2>/dev/null || true)"
+[ -n "$_plan_did" ] && did="$_plan_did"
 tid="$(thread_get "$IDIR" '.thread_id')"
 task_id="$(cat "$IDIR/task-id" 2>/dev/null || true)"
 
@@ -45,6 +48,8 @@ if jq -nc --arg r "$RESULT" --arg s "$SUMMARY" --arg ts "$(date '+%F %T')" \
        + (if $task_id == "" then {} else {task_id:$task_id} end)
        + (if $r == "needs_input" then {question:($q // {id:null, text:$s, options:[]})} else {} end)' > "$tmp" 2>/dev/null \
    && mv -f "$tmp" "$IDIR/outcome.json"; then
+  # …and so does its event: said for the plan's own task, not for the dispatch in hand.
+  [ -n "$_plan_did" ] && export RUN_EVENT_DISPATCH_ID="$_plan_did"
   run_event "$IDIR" outcome declared "$(printf '%s' "$SUMMARY" | clip_utf8 600 2>/dev/null || printf '%s' "$SUMMARY" | head -c 600)" \
     "$(jq -nc --arg r "$RESULT" '{result:$r}')"
 else

@@ -41,6 +41,11 @@ nonisolated struct ReviewPackage: Sendable {
     var reportManifest: ReportManifest? = nil
     var reportDirectory: URL? = nil
 
+    /// Set when the task is judged by its own record and the branch has gone on past the commit
+    /// that record is about (a later task, or a plan brought back, in the same run): the diff, the
+    /// evidence and the merge are of this commit, not of the branch's tip.
+    var reviewedCommit: String? = nil
+
     var hasScopeViolation: Bool { disposition == "scope_violation" || scopeViolationCount > 0 }
 
     nonisolated static func empty(projectPath: String) -> ReviewPackage {

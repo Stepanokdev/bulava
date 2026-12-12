@@ -4,10 +4,25 @@ extension SupervisorClient {
 
     func loadReview(projectPath: String, branchHint: String? = nil, baseHint: String? = nil,
                     baseBranchHint: String? = nil, sessionID: String? = nil,
-                    runID: String? = nil) async -> ReviewPackage {
+                    runID: String? = nil, dispatchID: String? = nil) async -> ReviewPackage {
         var pkg = ReviewPackage.empty(projectPath: projectPath)
         let projURL = URL(fileURLWithPath: projectPath)
         guard FileManager.default.fileExists(atPath: projectPath) else { return pkg }
+
+        // A run has one review record and one evidence folder, and the next task in the same run
+        // writes over both. The engine keeps each settled task's own copies beside its record
+        // (`dispatches/<id>.review.json`, `.evidence.json`): a task bound to a dispatch is judged
+        // by those, so it stays what it was when a later task, or a plan brought back after it, is
+        // still open — and by the commit they are about, when the branch has gone on past it.
+        let artifacts = paths.artifactBase(runID: runID, projectPath: projectPath)
+        let own: URL? = dispatchID.flatMap { id in
+            guard let dir = artifacts?.appendingPathComponent("dispatches"),
+                  FileManager.default.fileExists(atPath: dir.appendingPathComponent("\(id).review.json").path)
+            else { return nil }
+            return dir.appendingPathComponent(id)
+        }
+        let ownEvidence = own.flatMap { try? Data(contentsOf: $0.appendingPathExtension("evidence.json")) }
+            .flatMap { Evidence.decode(from: $0) }
 
         let script = """
         branch="$1"
@@ -36,16 +51,23 @@ extension SupervisorClient {
         for c in main master develop; do
           if git show-ref --verify --quiet "refs/heads/$c" && [ "$c" != "$branch" ]; then mergedest="$c"; break; fi
         done
+        tip="$branch"; pinned=""
+        if [ -n "$4" ] && git merge-base --is-ancestor "$4" "$branch" 2>/dev/null \\
+           && [ "$(git rev-parse "$4" 2>/dev/null)" != "$(git rev-parse "$branch" 2>/dev/null)" ]; then
+          tip="$4"; pinned="$(git rev-parse "$4")"
+        fi
+        printf '@@PINNED@@\\n%s\\n' "$pinned"
         printf '@@BRANCH@@\\n%s\\n' "$branch"
         printf '@@BASEBR@@\\n%s\\n' "$basebr"
         printf '@@DEFAULT@@\\n%s\\n' "$mergedest"
         printf '@@BASE@@\\n%s\\n' "$base"
-        printf '@@HEAD@@\\n%s\\n' "$(git rev-parse "$branch" 2>/dev/null)"
-        printf '@@NUMSTAT@@\\n'; git diff "$base".."$branch" --numstat 2>/dev/null
-        printf '@@COMMITS@@\\n'; git log "$base".."$branch" --oneline 2>/dev/null | head -50
-        printf '@@DIFF@@\\n'; git diff "$base".."$branch" 2>/dev/null | head -c 80000
+        printf '@@HEAD@@\\n%s\\n' "$(git rev-parse "$tip" 2>/dev/null)"
+        printf '@@NUMSTAT@@\\n'; git diff "$base".."$tip" --numstat 2>/dev/null
+        printf '@@COMMITS@@\\n'; git log "$base".."$tip" --oneline 2>/dev/null | head -50
+        printf '@@DIFF@@\\n'; git diff "$base".."$tip" 2>/dev/null | head -c 80000
         """
-        let r = await Shell.run(script, args: [branchHint ?? "", baseHint ?? "", baseBranchHint ?? ""],
+        let r = await Shell.run(script, args: [branchHint ?? "", baseHint ?? "", baseBranchHint ?? "",
+                                               ownEvidence?.headSHA ?? ""],
                                 cwd: projURL, timeout: 40)
         if let missing = missingBranch(r.stdout) {
             pkg.branch = missing
@@ -55,11 +77,23 @@ extension SupervisorClient {
         }
         parseGit(r.stdout, into: &pkg)
 
-        if let base = paths.artifactBase(runID: runID, projectPath: projectPath) {
+        if let base = artifacts {
 
-            pkg.evidence = boundEvidence(base: base, sessionID: sessionID,
-                                         projectPath: projectPath, baseSHA: pkg.baseRef)
-            readRunNotes(base: base, projURL: projURL, into: &pkg)
+            // No record of its own, and the run's shared verdict settles another task (the engine
+            // names the dispatches it is for): this task has no verdict and no evidence yet.
+            let settled = ((try? String(contentsOf: base.appendingPathComponent("done-dispatches"), encoding: .utf8)) ?? "")
+                .split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+            if let dispatchID, own == nil, !settled.isEmpty, !settled.contains(dispatchID) {
+                pkg.loadedAt = Date()
+                return pkg
+            }
+            if let ownEvidence {
+                pkg.evidence = validated(ownEvidence, projectPath: projectPath, baseSHA: pkg.baseRef)
+            } else {
+                pkg.evidence = boundEvidence(base: base, sessionID: sessionID,
+                                             projectPath: projectPath, baseSHA: pkg.baseRef)
+            }
+            readRunNotes(base: base, projURL: projURL, reviewRecord: own?.appendingPathExtension("review.json"), into: &pkg)
 
             pkg.scopeViolationCount = scopeViolationCount(base: base)
 
@@ -118,12 +152,13 @@ extension SupervisorClient {
     }
 
     private func parseGit(_ output: String, into pkg: inout ReviewPackage) {
-        enum Section { case none, branch, basebr, mergeDefault, base, head, numstat, commits, diff }
+        enum Section { case none, pinned, branch, basebr, mergeDefault, base, head, numstat, commits, diff }
         var section: Section = .none
         var diffLines: [String] = []
         var numstatCount = 0
         for line in output.components(separatedBy: "\n") {
             switch line {
+            case "@@PINNED@@": section = .pinned; continue
             case "@@BRANCH@@": section = .branch; continue
             case "@@BASEBR@@": section = .basebr; continue
             case "@@DEFAULT@@": section = .mergeDefault; continue
@@ -135,6 +170,7 @@ extension SupervisorClient {
             default: break
             }
             switch section {
+            case .pinned: if !line.isEmpty { pkg.reviewedCommit = line }
             case .branch: if !line.isEmpty { pkg.branch = line }
             case .basebr: if !line.isEmpty { pkg.baseBranch = line }
             case .mergeDefault: if !line.isEmpty { pkg.mergeTarget = line }
@@ -159,9 +195,9 @@ extension SupervisorClient {
         pkg.truncatedDiff = pkg.diffText.utf8.count >= 80000
     }
 
-    private func readRunNotes(base: URL, projURL: URL, into pkg: inout ReviewPackage) {
+    private func readRunNotes(base: URL, projURL: URL, reviewRecord: URL? = nil, into pkg: inout ReviewPackage) {
         let reports = base.appendingPathComponent("reports")
-        if let d = try? Data(contentsOf: reports.appendingPathComponent("review.json")),
+        if let d = try? Data(contentsOf: reviewRecord ?? reports.appendingPathComponent("review.json")),
            let obj = try? JSONSerialization.jsonObject(with: d) as? [String: Any] {
             pkg.reviewState = obj["state"] as? String
             pkg.reviewVerdict = obj["verdict"] as? String
@@ -228,7 +264,10 @@ extension SupervisorClient {
     /// his folder, his branch and his uncommitted work are not touched. A target open in some other
     /// checkout is refused: moving it under that checkout would leave its files describing a
     /// different commit.
-    func merge(projectPath: String, branch: String?, target: String?) async -> MergeResult {
+    ///
+    /// `commit`: merge this commit of the branch instead of its tip — a task accepted by its own
+    /// record while the branch has gone on with another task's work (`ReviewPackage.reviewedCommit`).
+    func merge(projectPath: String, branch: String?, target: String?, commit: String? = nil) async -> MergeResult {
         guard let branch, !branch.isEmpty else { return .noBranch }
         guard let target, !target.isEmpty else { return .sameBranch }
         guard branch != target else { return .sameBranch }
@@ -236,6 +275,10 @@ extension SupervisorClient {
         let script = """
         br="$1"; tgt="$2"; msg="Merge $1 (approved via NightShift)"
         if [ "$br" = "$tgt" ]; then echo SAME; exit 0; fi
+        if [ -n "$3" ]; then
+          git merge-base --is-ancestor "$3" "$br" 2>/dev/null || { echo "FAIL:the reviewed commit is not on $br"; exit 0; }
+          br="$3"
+        fi
         git rev-parse --verify --quiet "refs/heads/$tgt" >/dev/null 2>&1 || { echo "FAIL:target $tgt not found"; exit 0; }
         reached() { if git merge-base --is-ancestor "$br" "$tgt"; then echo MERGED; else echo NOTREACHED; fi; }
         cur="$(git symbolic-ref --quiet --short HEAD 2>/dev/null)"
@@ -265,7 +308,7 @@ extension SupervisorClient {
         git worktree remove --force "$wt" >/dev/null 2>&1; git worktree prune >/dev/null 2>&1; rm -rf "$scratch"
         if [ "$res" = OK ]; then reached; else echo "$res"; fi
         """
-        let r = await Shell.run(script, args: [branch, target], cwd: projURL, timeout: 120)
+        let r = await Shell.run(script, args: [branch, target, commit ?? ""], cwd: projURL, timeout: 120)
         let out = r.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
         if out.hasPrefix("MERGED") { return .merged }
         if out.hasPrefix("SAME") { return .sameBranch }
@@ -276,18 +319,30 @@ extension SupervisorClient {
         return .failed(out.isEmpty ? "merge failed" : out)
     }
 
-    func openPR(projectPath: String, branch: String, target: String, title: String) async -> (ok: Bool, url: String?, message: String) {
+    /// `commit`: the pull request is of this commit of the branch, not of its tip — a task accepted
+    /// by its own record while the branch has gone on with another task's work
+    /// (`ReviewPackage.reviewedCommit`). A branch is pinned at that commit
+    /// (`<branch>-accepted-<sha>`), and that is what is pushed and offered: the later commits are
+    /// not in it. `BULAVA_GH` names another `gh` (the tests' stand-in).
+    func openPR(projectPath: String, branch: String, target: String, title: String,
+                commit: String? = nil) async -> (ok: Bool, url: String?, message: String) {
         guard branch != target else { return (false, nil, "Reviewed branch is the target — nothing to PR") }
         let script = """
-        proj="$1"; br="$2"; base="$3"; title="$4"
-        command -v gh >/dev/null 2>&1 || { echo "ERR:gh CLI not installed (brew install gh)"; exit 0; }
+        proj="$1"; br="$2"; base="$3"; title="$4"; gh="${BULAVA_GH:-gh}"
+        command -v "$gh" >/dev/null 2>&1 || { echo "ERR:gh CLI not installed (brew install gh)"; exit 0; }
+        if [ -n "$5" ]; then
+          git -C "$proj" merge-base --is-ancestor "$5" "$br" 2>/dev/null || { echo "ERR:the reviewed commit is not on $br"; exit 0; }
+          pin="$br-accepted-$(printf '%s' "$5" | cut -c1-9)"
+          git -C "$proj" branch -f "$pin" "$5" >/dev/null 2>&1 || { echo "ERR:could not pin $pin at the reviewed commit"; exit 0; }
+          br="$pin"
+        fi
         git -C "$proj" push -u origin "$br" >/dev/null 2>&1 || { echo "ERR:could not push $br to origin"; exit 0; }
-        existing="$(gh -R "$proj" pr view "$br" --json url --jq .url 2>/dev/null)"
+        existing="$("$gh" -R "$proj" pr view "$br" --json url --jq .url 2>/dev/null)"
         if [ -n "$existing" ]; then echo "OK:$existing"; exit 0; fi
-        url="$(cd "$proj" && gh pr create --base "$base" --head "$br" --title "$title" --body "Reviewed and approved via NightShift." 2>&1 | grep -Eo 'https://[^ ]+' | head -1)"
+        url="$(cd "$proj" && "$gh" pr create --base "$base" --head "$br" --title "$title" --body "Reviewed and approved via NightShift." 2>&1 | grep -Eo 'https://[^ ]+' | head -1)"
         if [ -n "$url" ]; then echo "OK:$url"; else echo "ERR:gh pr create failed (auth? remote?)"; fi
         """
-        let r = await Shell.run(script, args: [projectPath, branch, target, title],
+        let r = await Shell.run(script, args: [projectPath, branch, target, title, commit ?? ""],
                                 cwd: URL(fileURLWithPath: projectPath), timeout: 120)
         let out = r.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
         if out.hasPrefix("OK:") { return (true, String(out.dropFirst(3)), "PR opened") }

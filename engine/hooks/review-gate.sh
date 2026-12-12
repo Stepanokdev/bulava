@@ -51,6 +51,12 @@ else
   DONE_FILE=""
 fi
 
+# A plan brought back under a later task's dispatch (lib/pieces.sh, pieces_foreign): everything this
+# gate settles — a piece parked for the director as much as the plan's end — and every event it
+# writes is that plan's task's, under its dispatch; the later task's own record, verdict and
+# evidence are left as they are.
+PLAN_OWN_DID=""
+[ -n "${IDIR_SCOPE:-}" ] && PLAN_OWN_DID="$(pieces_foreign "$IDIR_SCOPE")"
 RUN_KEY="$session_id"
 if [ -n "${IDIR_SCOPE:-}" ]; then _rk="$(cat "$IDIR_SCOPE/run-id" 2>/dev/null || true)"; [ -n "$_rk" ] && RUN_KEY="$_rk"; fi
 # Which attempt this gate is about, taken now. A gate can run for an hour (a final check), and in that
@@ -64,7 +70,7 @@ if [ -n "${IDIR_SCOPE:-}" ]; then
   # Every event this gate writes is stamped with them, not with whatever the folder holds then: a
   # runner reading the journal counts a line only for the attempt it names.
   _gmid="$(jq -r '.message_id // empty' "$IDIR_SCOPE/dispatch.json" 2>/dev/null || true)"
-  [ -n "$GATE_DISPATCH_ID" ] && export RUN_EVENT_DISPATCH_ID="$GATE_DISPATCH_ID"
+  [ -n "$GATE_DISPATCH_ID" ] && export RUN_EVENT_DISPATCH_ID="${PLAN_OWN_DID:-$GATE_DISPATCH_ID}"
   [ -n "$GATE_RUN_ID" ] && export RUN_EVENT_RUN_ID="$GATE_RUN_ID"
   [ -n "$_gmid" ] && export RUN_EVENT_MESSAGE_ID="$_gmid"
   _gpipe="$(jq -r '.pipeline // empty' "$IDIR_SCOPE/dispatch.json" 2>/dev/null || true)"
@@ -238,6 +244,87 @@ plan_end_check() {
     piece_closing_ask "🧩 Усі шматки плану прийнято, але прогін ще не закрито: директор написав, поки йшла перевірка."
     exit 0
   fi
+  PLAN_END_DID="${PLAN_OWN_DID:-$(pieces_json "$IDIR_SCOPE" | jq -r '.task.dispatch_id // empty' 2>/dev/null)}"
+  plan_covered
+}
+
+# The reviewer is asked one thing before a plan's end is written as accepted, on either way there
+# (the declaration alone, or the review of work after the last piece): does the plan, as accepted,
+# cover the task as it reads now. The plan is the worker's own list and so is the declaration; a
+# task that named four parts, a plan of two and a "done" would otherwise close on the worker's word
+# alone. Only scope is asked — the pieces were reviewed one by one. Something missing goes back to
+# the worker (SUPERVISOR_PLAN_CLOSING_ASKS times, then to the director with the list). No readable
+# answer after two tries is not an answer: the run waits for the director with that reason, as
+# when a review itself cannot be had — nothing is accepted on the worker's word. Once per gate run.
+plan_coverage() {   # → 0 covered, 1 something is missing (PLAN_MISSING holds it), 2 no answer
+  local prompt ans try
+  PLAN_MISSING=""
+  prompt="PLAN COVERAGE CHECK. A long project was built piece by piece; every piece below was reviewed and accepted. Do NOT review code or quality. Answer one question: does the TASK, as it reads now with the director's later messages, ask for a deliverable that neither an accepted piece nor the work done after the last piece covers?
+Count only what the task or a later message asks for in so many words. Polish, ideas, and what the worker's summary leaves to the director by name are not missing.
+
+THE TASK:
+$(pieces_task_text "$IDIR_SCOPE" | clip_utf8 6000)
+
+THE DIRECTOR'S LATER MESSAGES:
+$(pieces_followups_lines "$IDIR_SCOPE" | clip_utf8 4000)
+
+THE ACCEPTED PIECES (title, then the criteria each was reviewed against):
+$(pieces_json "$IDIR_SCOPE" | jq -r '.pieces[] | "\(.n). \(.title)" + ([.criteria[]? | "\n   - " + .] | join(""))' 2>/dev/null | clip_utf8 6000)
+
+WORK DONE AFTER THE LAST ACCEPTED PIECE:
+$(if [ -n "${PLAN_TAIL_RANGES:-}" ]; then { echo "(its commits and files; the review of exactly this work has just ended with ${GUARD_VERDICT:-PASS})"; for _r in $PLAN_TAIL_RANGES; do git -C "$cwd" log --format='- %s' "$_r" 2>/dev/null | head -40; git -C "$cwd" diff --stat "${_r%%..*}" "${_r##*..}" 2>/dev/null | tail -n 20; done; } | clip_utf8 4000; else echo "(none)"; fi)
+
+THE WORKER'S SUMMARY OF THE WHOLE TASK:
+$(jq -r '.summary // ""' "$IDIR_SCOPE/outcome.json" 2>/dev/null | clip_utf8 3000)
+
+Answer in exactly this form, the first line one of the two:
+COVERAGE: COMPLETE
+COVERAGE: MISSING
+and after MISSING one line per missing deliverable, each starting with \"- \", quoting the task's words."
+  for try in 1 2; do
+    ans="$(cd "$cwd" 2>/dev/null && printf '%s' "$prompt" | perl -e 'alarm shift; exec @ARGV' 300 \
+      codex exec $(codex_effort_flags) --sandbox read-only --skip-git-repo-check -- - 2>>"$CODEX_LOG")" || true
+    if printf '%s\n' "$ans" | grep -q '^COVERAGE: COMPLETE'; then
+      log "long project: the reviewer finds the task covered by the accepted pieces"
+      return 0
+    fi
+    if printf '%s\n' "$ans" | grep -q '^COVERAGE: MISSING'; then
+      PLAN_MISSING="$(printf '%s\n' "$ans" | grep '^- ' | clip_utf8 2000)"
+      [ -n "$PLAN_MISSING" ] || PLAN_MISSING="- (рецензент не назвав, чого саме бракує)"
+      log "long project: the reviewer finds the task not covered by the plan: $(printf '%s' "$PLAN_MISSING" | tr '\n' ' ' | clip_utf8 300)"
+      return 1
+    fi
+  done
+  log "long project: no readable answer to the plan coverage check after two tries"
+  return 2
+}
+plan_covered() {
+  [ "${PLAN_COVERED:-0}" = 1 ] && return 0
+  if [ "${SUPERVISOR_PLAN_COVERAGE:-1}" != 1 ]; then PLAN_COVERED=1; return 0; fi
+  local rc why asked max
+  plan_coverage; rc=$?
+  if [ "$rc" = 0 ]; then PLAN_COVERED=1; return 0; fi
+  if [ "$rc" = 2 ]; then
+    why="Усі шматки плану прийнято, але рецензент не відповів на звірку плану із задачею — без неї прогін не закриваю. Напиши, чи продовжувати."
+    emit_review_json COMPLETE N/A needs-user "$why"
+    mark_done needs-user "$why"
+    exit 0
+  fi
+  asked="$(pieces_closing "$IDIR_SCOPE" | jq -r '.asked // 1' 2>/dev/null)"; case "$asked" in ''|*[!0-9]*) asked=1 ;; esac
+  max="${SUPERVISOR_PLAN_CLOSING_ASKS:-2}"
+  if [ "$asked" -lt "$max" ]; then
+    pieces_closing_asked "$IDIR_SCOPE" >/dev/null
+    mv -f "$IDIR_SCOPE/outcome.json" "$IDIR_SCOPE/outcome.before-coverage.json" 2>/dev/null || true
+    piece_closing_ask "🧩 Усі шматки плану прийнято, але рецензент звірив план із задачею й бачить, що зроблено не все:
+$PLAN_MISSING"
+    exit 0
+  fi
+  why="Усі шматки плану прийнято, і виконавець заявив, що задачу виконано, але рецензент бачить у задачі те, чого план не покрив. Напиши, чи продовжувати."
+  log "long project: the plan does not cover the task after $asked asks — parked as needs-user, not passed"
+  emit_review_json COMPLETE FAIL needs-user "$why
+$PLAN_MISSING"
+  mark_done needs-user "$why"
+  exit 0
 }
 plan_end_settle() {
   [ -n "${IDIR_SCOPE:-}" ] && [ -n "$(pieces_closing "$IDIR_SCOPE")" ] || return 0
@@ -1032,7 +1119,7 @@ $(python3 "$BIN_DIR/lib/review-ledger.py" open "$LEDGER_F" 2>/dev/null)"
     _piece_n="$(piece_open "$IDIR_SCOPE" | jq -r '.n // empty' 2>/dev/null)"
     [ -n "$_piece_n" ] && set -- "${1:-}" "${2:-}" piece-accepted "${4:-}"
   fi
-  jq -n --arg sid "$session_id" --arg st "${1:-}" --arg vd "${2:-}" --arg piece "$_piece_n" --arg ptask "${EMIT_PLAN_TASK:-}" \
+  jq -n --arg sid "$session_id" --arg st "${1:-}" --arg vd "${2:-}" --arg piece "$_piece_n" --arg ptask "${PLAN_END_DID:-}" \
         --arg disp "${3:-}" --arg mode "$(runspec_mode "${IDIR_SCOPE:-}")" \
         --arg round "$(( ${rounds:-0} + 1 ))" --arg verify "${verify_status:-}" \
         --arg findings "${4:-}" --arg ts "$(date '+%F %T')" \
@@ -1244,10 +1331,22 @@ mark_done() {  # $1 = disposition, [$2] = why, in a sentence the person reads
       esac
     fi
     gate_event run "$disposition" "$why${_cpn:+${why:+ — }$_cpn}" \
-      "$(jq -nc --arg d "$disposition" --argjson cx "$CODEX_PART" '{disposition:$d, codex:$cx}')"
+      "$(jq -nc --arg d "$disposition" --arg pd "${PLAN_END_DID:-}" --argjson cx "$CODEX_PART" '{disposition:$d, codex:$cx} + (if $pd == "" then {} else {plan_dispatch_id:$pd} end)')"
   fi
   case "$disposition" in passed|debt) plan_end_settle ;; esac
   [ -n "${DONE_FILE:-}" ] && printf '%s\n' "$disposition" > "$DONE_FILE"
+  # Whose verdict this is: the dispatches of the task it settles (bin/pipeline.sh keeps the chain;
+  # a plan brought back carries its own). The run has one `done`, and the card of another task in
+  # the same run — one whose plan is set aside — must not read it as its own.
+  if [ -n "${DONE_FILE:-}" ] && [ -n "${IDIR_SCOPE:-}" ]; then
+    if [ -n "${PLAN_OWN_DID:-}" ]; then
+      { pieces_foreign_chain "$IDIR_SCOPE"; printf '%s\n' "$PLAN_OWN_DID"; } | awk 'NF && !seen[$0]++' > "$IDIR_SCOPE/done-dispatches" 2>/dev/null || true
+    elif [ -n "${GATE_DISPATCH_ID:-}" ] && grep -qxF -- "$GATE_DISPATCH_ID" "$IDIR_SCOPE/task-dispatches" 2>/dev/null; then
+      cp -f "$IDIR_SCOPE/task-dispatches" "$IDIR_SCOPE/done-dispatches" 2>/dev/null || true
+    else
+      printf '%s\n' "${GATE_DISPATCH_ID:-}" > "$IDIR_SCOPE/done-dispatches" 2>/dev/null || true
+    fi
+  fi
   # A verdict means Codex answered, so whatever count of its absence was running is over.
   case "$disposition" in passed|debt) [ -n "${IDIR_SCOPE:-}" ] && rm -f "$(codex_away_file "$IDIR_SCOPE")" 2>/dev/null ;; esac
   # A verdict settles whatever review was owed for this state of the work. Left in place, the
@@ -1260,12 +1359,27 @@ mark_done() {  # $1 = disposition, [$2] = why, in a sentence the person reads
   rm -f "$STATE_DIR/misdeclared-$RUN_KEY" "$STATE_DIR/handoffs-$RUN_KEY" 2>/dev/null || true
   # With the reason, when the gate gave one: "needs-user" alone took a search through chats to explain.
   journal_event "${IDIR_SCOPE:--}" terminal "$disposition" \
-    "$(jq -nc --arg d "$disposition" --arg w "$(printf '%s' "$why" | tr '\n' ' ' | clip_utf8 300)" --argjson cx "$CODEX_PART" '{disposition:$d, source:"gate", codex:$cx} + (if $w == "" then {} else {why:$w} end)')"
+    "$(jq -nc --arg d "$disposition" --arg w "$(printf '%s' "$why" | tr '\n' ' ' | clip_utf8 300)" --arg pd "${PLAN_END_DID:-}" --argjson cx "$CODEX_PART" '{disposition:$d, source:"gate", codex:$cx} + (if $pd == "" then {} else {plan_dispatch_id:$pd} end) + (if $w == "" then {} else {why:$w} end)')"
   if [ -n "${IDIR_SCOPE:-}" ] && [ -f "$IDIR_SCOPE/dispatch.json" ]; then
     _did="$(jq -r '.id // empty' "$IDIR_SCOPE/dispatch.json" 2>/dev/null || true)"
+    # A plan brought back under a later dispatch ends as its own task: that task's record is
+    # written, the later one's — already settled, or still to be — is left as it is.
+    [ -n "${PLAN_OWN_DID:-}" ] && _did="$PLAN_OWN_DID"
     if [ -n "$_did" ]; then
       mkdir -p "$IDIR_SCOPE/dispatches" 2>/dev/null || true
       printf '%s\n' "$disposition" > "$IDIR_SCOPE/dispatches/$_did.done" 2>/dev/null || true
+      # With the review record and the evidence it was settled on. The run has one review.json and
+      # one evidence folder, and the next task in the same run — or a plan brought back after this
+      # one — writes over both; the app reads a task's own copies when it decides on «Прийняти».
+      # Under every dispatch of the task (done-dispatches, written above): a card may be bound to
+      # the task's first message, and the verdict comes under its last follow-up.
+      for _tid in $( { printf '%s\n' "$_did"; cat "$IDIR_SCOPE/done-dispatches" 2>/dev/null; } | awk 'NF && !seen[$0]++' ); do
+        case "$_tid" in */*|.*) continue ;; esac
+        rm -f "$IDIR_SCOPE/dispatches/$_tid.review.json" "$IDIR_SCOPE/dispatches/$_tid.evidence.json" 2>/dev/null
+        [ -n "${REVIEW_JSON:-}" ] && [ -s "$REVIEW_JSON" ] && cp -f "$REVIEW_JSON" "$IDIR_SCOPE/dispatches/$_tid.review.json" 2>/dev/null
+        [ -s "$IDIR_SCOPE/evidence/$session_id/evidence.json" ] \
+          && cp -f "$IDIR_SCOPE/evidence/$session_id/evidence.json" "$IDIR_SCOPE/dispatches/$_tid.evidence.json" 2>/dev/null
+      done
     fi
   fi
   restamp_receipt "$disposition"
@@ -1436,6 +1550,7 @@ fi
 if [ -n "${IDIR_SCOPE:-}" ] && [ "${PLAIN_RUN:-0}" = 0 ] && [ -n "$(pieces_closing "$IDIR_SCOPE")" ] \
    && [ -z "$(piece_open "$IDIR_SCOPE")" ] && [ "$(pieces_planned_count "$IDIR_SCOPE")" = 0 ]; then
   _cl="$(pieces_closing "$IDIR_SCOPE")"
+  PLAN_END_DID="${PLAN_OWN_DID:-$(pieces_json "$IDIR_SCOPE" | jq -r '.task.dispatch_id // empty' 2>/dev/null)}"
   _cl_res=""
   if [ -s "$IDIR_SCOPE/outcome.json" ] \
      && [ "$(jq -r '.run_id // empty' "$IDIR_SCOPE/outcome.json" 2>/dev/null)" = "$(cat "$IDIR_SCOPE/run-id" 2>/dev/null || true)" ]; then
@@ -1466,73 +1581,53 @@ if [ -n "${IDIR_SCOPE:-}" ] && [ "${PLAIN_RUN:-0}" = 0 ] && [ -n "$(pieces_closi
   # (plan_end_check reads that again as it publishes). The final checks go the usual way through
   # mark_done: a pass on this very tree and these very commands is taken from the round it passed in
   # (lib/check-reuse.sh), and one registered or changed since the last piece runs now.
-  # Before that, the reviewer is asked one thing: does the plan, as accepted, cover the task as it
-  # reads now. The plan is the worker's own list and so is the declaration; a task that named four
-  # parts, a plan of two and a "done" would otherwise close on the worker's word alone. Only scope
-  # is asked — the pieces were reviewed one by one. An answer that names something missing goes back
-  # to the worker (SUPERVISOR_PLAN_CLOSING_ASKS times, then to the director with the list). No
-  # readable answer after two tries is recorded as a step Codex missed (codex_gap) and the
-  # declaration stands, as elsewhere when Codex cannot be reached.
-  plan_coverage() {   # → 0 covered, 1 something is missing (PLAN_MISSING holds it)
-    local prompt ans try
-    PLAN_MISSING=""
-    [ "${SUPERVISOR_PLAN_COVERAGE:-1}" = 1 ] || return 0
-    prompt="PLAN COVERAGE CHECK. A long project was built piece by piece; every piece below was reviewed and accepted. Do NOT review code or quality. Answer one question: does the TASK, as it reads now with the director's later messages, ask for a deliverable that no accepted piece covers?
-Count only what the task or a later message asks for in so many words. Polish, ideas, and what the worker's summary leaves to the director by name are not missing.
+  # What Bulava reads before it lets the work be accepted is the build and the checks for the commit
+  # being accepted, measured from the run's base. What is on disk at this point is the last piece's
+  # evidence, measured from that piece's base: the app does not take it for this run's, and a test a
+  # middle piece broke reads there as red before the piece began. So the verifier runs once more, on
+  # this tree, from the run's base. A failure closes nothing: it goes back to the worker with the
+  # logs (the fix is then work after the last piece, reviewed the usual way), and after
+  # SUPERVISOR_PLAN_CLOSING_ASKS such returns to the director with the reason.
+  plan_evidence() {
+    [ "${SUPERVISOR_VERIFIER_ENABLED:-1}" = 1 ] && [ -x "$BIN_DIR/verify.sh" ] || return 0
+    local ev logs
+    gate_event gate.verify running
+    ev="$("$BIN_DIR/verify.sh" "$cwd" "$session_id" "$IDIR_SCOPE" "$BASE_SHA" 2>>"$CODEX_LOG")"
+    if [ -n "$ev" ] && [ -f "$ev" ]; then
+      verify_status="$(jq -r '.overall_status // "inconclusive"' "$ev" 2>/dev/null)"
+    else
+      verify_status=inconclusive
+    fi
+    log "long project: the whole run verified from its base ${BASE_SHA:0:9}: $verify_status"
+    case "$verify_status" in
+      pass) gate_event gate.verify done "Збірка й перевірки пройшли"; return 0 ;;
+      fail) gate_event gate.verify failed ;;
+      *)    gate_event gate.verify done "Нічого зібрати чи протестувати ($verify_status)"; return 0 ;;
+    esac
+    logs="$(jq -r '.criteria[]? | select(.status=="fail") | .artifact' "$ev" 2>/dev/null \
+      | while read -r f; do [ -f "$f" ] && { echo "----- $f -----"; tail -n 40 "$f"; }; done | clip_utf8 6000)"
+    if [ "$_cl_asked" -lt "$_cl_max" ]; then
+      pieces_closing_asked "$IDIR_SCOPE" >/dev/null
+      mv -f "$IDIR_SCOPE/outcome.json" "$IDIR_SCOPE/outcome.before-verify.json" 2>/dev/null || true
+      jq -n --arg reason "🧩 Усі шматки плану прийнято, але збірка або перевірки всього прогону (від початку роботи, а не від останнього шматка) не пройшли, тож прогін не закрито. Виправ і заяви підсумок усієї задачі знову:
+  ${IDIR_SCOPE}/report-outcome succeeded_changes \"підсумок\"
 
-THE TASK:
-$(pieces_task_text "$IDIR_SCOPE" | clip_utf8 6000)
+Що не пройшло:
+$(jq -r '.criteria[]? | select(.status=="fail") | "- " + .criterion' "$ev" 2>/dev/null)
 
-THE DIRECTOR'S LATER MESSAGES:
-$(pieces_followups_lines "$IDIR_SCOPE" | clip_utf8 4000)
-
-THE ACCEPTED PIECES (title, then the criteria each was reviewed against):
-$(pieces_json "$IDIR_SCOPE" | jq -r '.pieces[] | "\(.n). \(.title)" + ([.criteria[]? | "\n   - " + .] | join(""))' 2>/dev/null | clip_utf8 6000)
-
-THE WORKER'S SUMMARY OF THE WHOLE TASK:
-$(jq -r '.summary // ""' "$IDIR_SCOPE/outcome.json" 2>/dev/null | clip_utf8 3000)
-
-Answer in exactly this form, the first line one of the two:
-COVERAGE: COMPLETE
-COVERAGE: MISSING
-and after MISSING one line per missing deliverable, each starting with \"- \", quoting the task's words."
-    for try in 1 2; do
-      ans="$(cd "$cwd" 2>/dev/null && printf '%s' "$prompt" | perl -e 'alarm shift; exec @ARGV' 300 \
-        codex exec $(codex_effort_flags) --sandbox read-only --skip-git-repo-check -- - 2>>"$CODEX_LOG")" || true
-      if printf '%s\n' "$ans" | grep -q '^COVERAGE: COMPLETE'; then
-        log "long project: the reviewer finds the task covered by the accepted pieces"
-        return 0
-      fi
-      if printf '%s\n' "$ans" | grep -q '^COVERAGE: MISSING'; then
-        PLAN_MISSING="$(printf '%s\n' "$ans" | grep '^- ' | clip_utf8 2000)"
-        [ -n "$PLAN_MISSING" ] || PLAN_MISSING="- (рецензент не назвав, чого саме бракує)"
-        log "long project: the reviewer finds the task not covered by the plan: $(printf '%s' "$PLAN_MISSING" | tr '\n' ' ' | clip_utf8 300)"
-        return 1
-      fi
-    done
-    log "long project: no readable answer to the plan coverage check — recorded as a step Codex missed, the declaration stands"
-    codex_gap "$IDIR_SCOPE" review "звірку плану із задачею Codex не виконав — прогін закрито за заявою виконавця" 2>/dev/null || true
-    return 0
+${logs:-(логи: $ev)}" '{decision: "block", reason: $reason}'
+      exit 0
+    fi
+    _cl_why="Усі шматки плану прийнято, але збірка або перевірки всього прогону не проходять, і виконавець цього не виправив. Напиши, чи продовжувати."
+    log "long project: the whole run does not verify after $_cl_asked asks — parked as needs-user, not passed"
+    emit_review_json COMPLETE FAIL needs-user "$_cl_why
+$(jq -r '.criteria[]? | select(.status=="fail") | "- " + .criterion' "$ev" 2>/dev/null)"
+    mark_done needs-user "$_cl_why"
+    exit 0
   }
   plan_close() {
     plan_end_check
-    if ! plan_coverage; then
-      if [ "$_cl_asked" -lt "$_cl_max" ]; then
-        pieces_closing_asked "$IDIR_SCOPE" >/dev/null
-        mv -f "$IDIR_SCOPE/outcome.json" "$IDIR_SCOPE/outcome.before-coverage.json" 2>/dev/null || true
-        piece_closing_ask "🧩 Усі шматки плану прийнято, але рецензент звірив план із задачею й бачить, що зроблено не все:
-$PLAN_MISSING"
-        exit 0
-      fi
-      _cl_why="Усі шматки плану прийнято, і виконавець заявив, що задачу виконано, але рецензент бачить у задачі те, чого план не покрив. Напиши, чи продовжувати."
-      log "long project: the plan does not cover the task after $_cl_asked asks — parked as needs-user, not passed"
-      emit_review_json COMPLETE FAIL needs-user "$_cl_why
-$PLAN_MISSING"
-      mark_done needs-user "$_cl_why"
-      exit 0
-    fi
-    plan_end_check
-    EMIT_PLAN_TASK="$(pieces_json "$IDIR_SCOPE" | jq -r '.task.dispatch_id // empty' 2>/dev/null)"
+    plan_evidence
     emit_review_json COMPLETE PASS passed "План виконано: усі шматки прийнято ($_cl_total). $(jq -r '.summary // ""' "$IDIR_SCOPE/outcome.json" 2>/dev/null | clip_utf8 1500)"
     gate_event gate.piece accepted "План виконано: усі шматки прийнято ($_cl_total)"
     mark_done passed "План виконано: усі шматки прийнято ($_cl_total)"
@@ -1541,16 +1636,38 @@ $PLAN_MISSING"
   # Work after the last accepted piece is reviewed as an ordinary run measured from that piece's
   # commit, so the review reads the new work and not the whole job again. The plan's end stays open
   # through that review — every stop until its verdict comes back here — and is settled only when
-  # a pass is published (plan_end_check, plan_end_settle). The run's base moves there for the rounds that follow (a fix after a FAIL is another
-  # stop). Not for a task a bridge named, whose base belongs to the task, nor over the director's
-  # uncommitted work (base-snapshot): those are reviewed from the base they have.
+  # a pass is published (plan_end_check, plan_end_settle). Only this gate's reading moves there, at
+  # every such stop (a fix after a FAIL is another stop): the run's recorded base stays the run's,
+  # and the verifier is given it (PLAN_RUN_BASE), so the evidence beside the pass is about the whole
+  # run — the app takes no evidence measured from another base for this run's. Not for a task a
+  # bridge named, whose base belongs to the task, nor over the director's uncommitted work
+  # (base-snapshot): those are reviewed from the base they have.
   plan_tail() {
     local last
     pieces_closing_tail "$IDIR_SCOPE" || true
     last="$(only_object_id "$(pieces_json "$IDIR_SCOPE" | jq -r '[.pieces[] | select(.state == "accepted") | .reviewed_sha // empty] | last // empty' 2>/dev/null)")"
     if [ -n "$last" ] && [ ! -s "$IDIR_SCOPE/task-id" ] && [ ! -e "$IDIR_SCOPE/base-snapshot" ] \
        && git -C "$cwd" merge-base --is-ancestor "$last" HEAD 2>/dev/null; then
-      printf '%s\n' "$last" > "$IDIR_SCOPE/base-sha" 2>/dev/null && BASE_SHA="$last"
+      PLAN_RUN_BASE="$BASE_SHA"; BASE_SHA="$last"
+    fi
+    # What the coverage question is shown as done for the plan's task after its last piece: from
+    # that piece whatever base the review reads from, and — for a plan brought back after a later
+    # task — from the commit it came back at, so that task's commits are not counted as the plan's.
+    local span from came
+    span="$(pieces_foreign_span "$IDIR_SCOPE")"
+    from="$(only_object_id "${span%% *}")"; came="$(only_object_id "${span##* }")"
+    PLAN_TAIL_RANGES=""
+    if [ -n "$last" ] && git -C "$cwd" merge-base --is-ancestor "$last" HEAD 2>/dev/null; then
+      PLAN_TAIL_RANGES="$last..HEAD"
+      if [ -n "$came" ] && git -C "$cwd" merge-base --is-ancestor "$last" "$came" 2>/dev/null \
+         && git -C "$cwd" merge-base --is-ancestor "$came" HEAD 2>/dev/null; then
+        # The plan's own work before it was set aside, and after it came back; not what lies between.
+        PLAN_TAIL_RANGES="$came..HEAD"
+        if [ -n "$from" ] && git -C "$cwd" merge-base --is-ancestor "$last" "$from" 2>/dev/null \
+           && git -C "$cwd" merge-base --is-ancestor "$from" "$came" 2>/dev/null; then
+          PLAN_TAIL_RANGES="$last..$from $came..HEAD"
+        fi
+      fi
     fi
     log "long project: files changed after the last accepted piece — reviewed as an ordinary run from ${BASE_SHA:0:9}"
   }
@@ -2213,8 +2330,18 @@ esac
 # A report's review keeps its own count and its own limit, further down.
 if [ "${REPORT_REVIEW:-0}" != 1 ] && [ "$rounds" -ge "$SUPERVISOR_MAX_ROUNDS_HARD" ]; then
   log "hard round ceiling ($SUPERVISOR_MAX_ROUNDS_HARD) reached for $session_id — allowing stop"
-  # review.json says how this ended, not what the previous round said: debt, or needs-user with the
-  # whole list when review items are still open (emit_review_json turns one into the other).
+  # review.json says how this ended, not what the previous round said. With items of the review
+  # still open it waits for the director, and says so in both records and in the journal, as the
+  # round that reached the ceiling did; with none open it is debt.
+  if [ -n "$(ledger_open_ids)" ]; then
+    _ceil_why="Стеля раундів рев'ю ($SUPERVISOR_MAX_ROUNDS_HARD) досягнута, а зауваження ще відкриті — потрібне твоє рішення"
+    emit_review_json COMPLETE FAIL needs-user "$_ceil_why
+
+STILL OPEN FROM THE REVIEW:
+$(python3 "$BIN_DIR/lib/review-ledger.py" open "$LEDGER_F" 2>/dev/null)"
+    mark_done needs-user "$_ceil_why"
+    exit 0
+  fi
   emit_review_json COMPLETE FAIL debt "Стеля раундів рев'ю ($SUPERVISOR_MAX_ROUNDS_HARD) досягнута."
   mark_done debt
   exit 0
@@ -2939,7 +3066,7 @@ $(final_checks_names)
 fi
 review_stage verifying
 if [ "${SUPERVISOR_VERIFIER_ENABLED:-1}" = 1 ] && [ -x "$BIN_DIR/verify.sh" ] && [ "${used:-0}" -lt "${SUPERVISOR_VERIFY_GUARD:-100}" ]; then
-  ev="$(VERIFY_ROUND="$((rounds + 1))" "$BIN_DIR/verify.sh" "$cwd" "$session_id" "${IDIR_SCOPE:-}" "$BASE_SHA" 2>>"$CODEX_LOG")"
+  ev="$(VERIFY_ROUND="$((rounds + 1))" "$BIN_DIR/verify.sh" "$cwd" "$session_id" "${IDIR_SCOPE:-}" "${PLAN_RUN_BASE:-$BASE_SHA}" 2>>"$CODEX_LOG")"
   if [ -n "$ev" ] && [ -f "$ev" ]; then
     verify_json="$(cat "$ev")"
     verify_status="$(jq -r '.overall_status // "inconclusive"' "$ev" 2>/dev/null)"

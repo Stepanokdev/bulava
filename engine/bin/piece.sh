@@ -66,12 +66,36 @@ resume)
   pieces_ladder "$IDIR"
   # The checks registered for the plan's task were set aside with it (pipeline.sh): the plan's end
   # is judged by them, so they come back with it.
-  _own="$(pieces_json "$IDIR" | jq -r '.task.dispatch_id // empty' 2>/dev/null)"
-  if [ -n "$_own" ] && [ -s "$IDIR/dispatches/$_own.checks.jsonl" ] \
-     && [ "$(jq -r '.file // empty' "$IDIR/checks-set-aside.json" 2>/dev/null)" = "$IDIR/dispatches/$_own.checks.jsonl" ]; then
-    ( cd "$PWD" && IDIR="$IDIR" bash "$BIN_DIR/add-check.sh" --restore-all ) >/dev/null 2>&1 \
-      && echo "перевірки, зареєстровані для задачі цього плану, повернуто (add-check --list)."
+  _own="$(pieces_foreign "$IDIR")"
+  _cur="$(jq -r '.id // empty' "$IDIR/dispatch.json" 2>/dev/null)"
+  if [ -n "$_own" ] && [ -n "$_cur" ] && [ "$_own" != "$_cur" ] && [ ! -s "$IDIR/dispatches/$_own.checks.jsonl" ]; then
+    # The plan's task registered none: the checks of the task in hand are not the plan's either.
+    if [ -s "$IDIR/checks.jsonl" ] && mv -f "$IDIR/checks.jsonl" "$IDIR/dispatches/$_cur.checks.jsonl" 2>/dev/null; then
+      jq -nc --arg d "$_cur" --arg f "$IDIR/dispatches/$_cur.checks.jsonl" '{dispatch_id:$d, file:$f}' > "$IDIR/checks-set-aside.json" 2>/dev/null
+      echo "перевірки задачі, що прийшла після цього плану, відкладено — вони не його (add-check --list)."
+    fi
+  elif [ -n "$_own" ] && [ -n "$_cur" ] && [ "$_own" != "$_cur" ]; then
+    # Swapped, not added: the checks of the task in hand are kept under its id (add-check --list
+    # names them, --restore brings one back), and the plan's are the ones in force. One rename puts
+    # the plan's in place, so there is no moment with none: if it fails, the checks in force stay as
+    # they were and the plan's stay where add-check --restore-all finds them.
+    _mine="$IDIR/dispatches/$_cur.checks.jsonl"; _kept=1
+    if [ -s "$IDIR/checks.jsonl" ]; then cp -f "$IDIR/checks.jsonl" "$_mine" 2>/dev/null || _kept=0; fi
+    if [ "$_kept" = 1 ] && mv -f "$IDIR/dispatches/$_own.checks.jsonl" "$IDIR/checks.jsonl" 2>/dev/null; then
+      if [ -s "$_mine" ]; then
+        jq -nc --arg d "$_cur" --arg f "$_mine" '{dispatch_id:$d, file:$f}' > "$IDIR/checks-set-aside.json" 2>/dev/null
+      else
+        rm -f "$IDIR/checks-set-aside.json" 2>/dev/null
+      fi
+      echo "перевірки, зареєстровані для задачі цього плану, знову чинні (add-check --list)."
+    else
+      rm -f "$_mine" 2>/dev/null
+      echo "⚠️ перевірки задачі цього плану повернути не вдалося — чинні лишились ті, що були. Поверни їх сам: add-check --restore-all" >&2
+    fi
   fi
+  # The run has an open plan again: a verdict that settled the task in between is that task's
+  # (kept as dispatches/<id>.done), not a reason to let the next stop through unread.
+  rm -f "$IDIR/done" "$IDIR/done-digest" 2>/dev/null
   open="$(piece_open "$IDIR")"
   if [ -n "$open" ]; then
     echo "у роботі шматок $(jq -r .n <<<"$open") «$(jq -r .title <<<"$open")» від $(jq -r '.base_sha[0:9]' <<<"$open") — доведи його й заяви результат."

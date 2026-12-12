@@ -908,13 +908,17 @@ nonisolated final class BrowserBroker: @unchecked Sendable {
     /// A tab of a run without him that is now on one of his sites is taken from it.
     private func takeIfKept(_ target: String, _ url: String) {
         guard let who = owner[target], let client = clients[who], guarded(client), isBlocked(url) else { return }
+        // `target` is the page or its tab, whichever the caller came to first: the run's sessions are
+        // on the page, so a walk that met the tab first used to find none and still drop the ownership,
+        // and the page, met next, was nobody's — the run kept the tab.
         let tab = pageTab[target] ?? target
-        for (session, on) in sessionTarget where (on == target || on == tab) && sessionOwner[session] == who {
+        let page = tabPage[tab] ?? target
+        for (session, on) in sessionTarget where (on == target || on == tab || on == page) && sessionOwner[session] == who {
             detach(session)
         }
         owner[target] = nil
         owner[tab] = nil
-        if let page = tabPage[tab] { owner[page] = nil }
+        owner[page] = nil
     }
 
     private func applyRules(to session: String) {

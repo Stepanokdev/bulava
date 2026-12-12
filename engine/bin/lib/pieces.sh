@@ -274,6 +274,15 @@ pieces_set_aside() {   # $1=instance dir  [$2=the dispatch it is set aside for; 
   # Never deleted when it cannot be moved: a plan that stays where it was is a nuisance, a plan
   # removed is the work forgotten.
   mv -f "$idir/pieces.json" "$idir/dispatches/${did:-previous}.pieces.json" 2>/dev/null || return 0
+  # Where the work stood when it went aside: what is committed from here until it comes back is the
+  # later task's, not this plan's (pieces_foreign).
+  local at; at="$(git -C "$(cat "$idir/project" 2>/dev/null)" rev-parse HEAD 2>/dev/null || true)"
+  if [ -n "$at" ] && jq --arg at "$at" --arg chain "$(cat "$idir/task-dispatches" 2>/dev/null)" \
+       '.aside_at = $at | .aside_chain = ($chain | split("\n") | map(select(. != "")))' \
+       "$idir/dispatches/${did:-previous}.pieces.json" > "$idir/dispatches/${did:-previous}.pieces.json.tmp.$$" 2>/dev/null; then
+    mv -f "$idir/dispatches/${did:-previous}.pieces.json.tmp.$$" "$idir/dispatches/${did:-previous}.pieces.json" 2>/dev/null
+  fi
+  rm -f "$idir/dispatches/${did:-previous}.pieces.json.tmp.$$" 2>/dev/null
   rm -f "$idir/pieces-restored" 2>/dev/null
   # Said to the worker in the brief of the task it was set aside for, with `piece resume`.
   for="${2:-$did}"
@@ -294,12 +303,35 @@ pieces_task_text() {   # $1=instance dir → the plan's own task, or the dispatc
   [ -n "$t" ] || t="$(jq -r '.task // ""' "$1/dispatch.json" 2>/dev/null)"
   printf '%s' "$t"
 }
-pieces_task_note() {   # $1=instance dir → the plan's task, only when the dispatch in hand is another one
-  local own cur
-  own="$(pieces_json "$1" | jq -r '.task.dispatch_id // empty' 2>/dev/null)"
-  cur="$(jq -r '.id // empty' "$1/dispatch.json" 2>/dev/null)"
-  [ -n "$own" ] && [ -n "$cur" ] && [ "$own" != "$cur" ] || return 0
+pieces_task_note() {   # $1=instance dir → the plan's task, only while it stands under a later task's dispatch
+  [ -n "$(pieces_foreign "$1")" ] || return 0
   pieces_json "$1" | jq -r '.task.text // empty' 2>/dev/null | clip_utf8 3000
+}
+# A plan brought back under a later task's dispatch (`piece resume` writes `.foreign`): whose it is.
+# Every message gets a dispatch id of its own, a follow-up included, so "the plan's dispatch is not
+# the one in hand" says nothing; what says it is that the plan was set aside for a new task and
+# brought back under that task's dispatch. `own` is the dispatch that was in hand when the plan was
+# set aside — the last of the plan's task, the id its checks and its record are kept under; `under`
+# is the dispatch in hand now, moved on by every message delivered while the plan is there
+# (pieces_foreign_follow), so a follow-up after the plan came back leaves it the plan's task's;
+# `from` and `at` are the commits it was set aside and came back at: what lies between them was
+# done for the later task.
+pieces_foreign() {   # $1=instance dir → the plan's own dispatch id, or nothing
+  local cur; cur="$(jq -r '.id // empty' "$1/dispatch.json" 2>/dev/null)"
+  [ -n "$cur" ] || return 0
+  pieces_json "$1" | jq -r --arg cur "$cur" 'select((.foreign.under // "") == $cur) | .foreign.own // empty' 2>/dev/null
+}
+pieces_foreign_span() {   # $1=instance dir → "from at": the commits the later task's work lies between
+  [ -n "$(pieces_foreign "$1")" ] || return 0
+  pieces_json "$1" | jq -r '.foreign | "\(.from // "") \(.at // "")"' 2>/dev/null
+}
+pieces_foreign_follow() {   # $1=instance dir $2=the dispatch about to be in hand
+  [ -n "$(pieces_foreign "$1")" ] && [ -n "${2:-}" ] || return 0
+  pieces_json "$1" | jq --arg id "$2" '.foreign.under = $id | .foreign.chain = (((.foreign.chain // []) + [$id]) | reduce .[] as $x ([]; if index($x) then . else . + [$x] end))' | pieces_write "$1"
+}
+pieces_foreign_chain() {   # $1=instance dir → the dispatches of the plan's own task, one a line
+  [ -n "$(pieces_foreign "$1")" ] || return 0
+  pieces_json "$1" | jq -r '.foreign.chain // [] | .[]' 2>/dev/null
 }
 
 # `piece resume`: the plan set aside last comes back as it was — each piece's base and criteria.
@@ -310,9 +342,16 @@ pieces_resume() {   # $1=instance dir → prints the file brought back; 1 when t
   [ -n "$f" ] && [ -s "$f" ] || f="$(ls -t "$idir"/dispatches/*.pieces.json 2>/dev/null | head -1)"
   [ -n "$f" ] && [ -s "$f" ] || return 1
   jq -e '.pieces | type == "array"' "$f" >/dev/null 2>&1 || return 1
-  jq --arg oc "$(piece_declaration_print "$idir")" '
-      if (.closing // null) != null and (.closing.done // false) == false
-      then .closing.asked = 1 | .director_outcome = $oc else . end' "$f" | pieces_write "$idir" || return 1
+  local own cur at
+  own="$(basename "$f" .pieces.json)"; cur="$(jq -r '.id // empty' "$idir/dispatch.json" 2>/dev/null)"
+  at="$(git -C "$(cat "$idir/project" 2>/dev/null)" rev-parse HEAD 2>/dev/null || true)"
+  jq --arg oc "$(piece_declaration_print "$idir")" --arg own "$own" --arg cur "$cur" --arg at "$at" '
+      (if (.closing // null) != null and (.closing.done // false) == false
+       then .closing.asked = 1 | .director_outcome = $oc else . end)
+      | if $own != "" and $own != "previous" and $cur != "" and $own != $cur
+        then .foreign = {own:$own, under:$cur, from:(.aside_at // ""), at:$at,
+                         chain:(((.aside_chain // []) + [$own]) | reduce .[] as $x ([]; if index($x) then . else . + [$x] end))} else del(.foreign) end
+      | del(.aside_at, .aside_chain)' "$f" | pieces_write "$idir" || return 1
   rm -f "$f" "$idir/pieces-set-aside.json" 2>/dev/null
   printf '%s' "$f"
 }

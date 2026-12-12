@@ -219,6 +219,18 @@ record_dispatch() {
     mv -f "$IDIR/review-frames.jsonl" "$IDIR/dispatches/${_prev_did:-previous}.review-frames.jsonl" 2>/dev/null \
       || rm -f "$IDIR/review-frames.jsonl" 2>/dev/null || true
   fi
+  # A plan brought back under a later task stays that plan's task's through the messages that follow.
+  pieces_foreign_follow "$IDIR" "$DISPATCH_ID" 2>/dev/null || true
+  # Which dispatches are one task: every message has a dispatch id of its own, and a follow-up is
+  # the same task as the message it follows. Kept beside the dispatch (one id a line); a verdict
+  # names the whole chain (`done-dispatches`), so a card bound to any of them is the one it is for
+  # — and a card of the task before, whose plan was set aside, is not.
+  if [ "${RELATION:-}" = continue ] && [ -s "$IDIR/task-dispatches" ]; then
+    printf '%s\n' "$DISPATCH_ID" >> "$IDIR/task-dispatches" 2>/dev/null || true
+  else
+    { [ "${RELATION:-}" = continue ] && jq -r '.id // empty' "$IDIR/dispatch.json" 2>/dev/null; printf '%s\n' "$DISPATCH_ID"; } \
+      > "$IDIR/task-dispatches" 2>/dev/null || true
+  fi
   rk="$(printf '%s' "$DISPATCH_ID" | tr 'A-Z' 'a-z' | tr -cd 'a-f0-9' | cut -c1-8)"
   # A turn of a conversation, not a task somebody filed. The backlog adopts finished dispatches
   # into cards, and a chat that filed a card for every message the director typed would be its own

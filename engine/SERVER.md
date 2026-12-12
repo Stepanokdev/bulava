@@ -471,11 +471,40 @@ kept finding the next rare case, the earlier items mostly closed, and a run neve
   written when the plan's end is settled (with `plan_dispatch_id`, the dispatch the plan was made
   for). Before that the reviewer is asked once whether the accepted pieces cover the task as it
   reads now (`SUPERVISOR_PLAN_COVERAGE`, on): something missing goes back to the worker, and after
-  `SUPERVISOR_PLAN_CLOSING_ASKS` to a person with the list; no readable answer is recorded as a
-  step Codex missed and the worker's declaration stands. A new task waiting when a piece is
-  accepted ends the stop with no verdict on the run. A plan records the task it was made for
-  (`task` in `pieces.json`); brought back under another dispatch by `piece resume`, its end is held
-  against that task and that task's registered checks come back with it.
+  `SUPERVISOR_PLAN_CLOSING_ASKS` to a person with the list; no readable answer after two tries
+  closes nothing — the run waits for a person (`needs-user`, with the reason). The question is
+  asked on both ways to a plan's end: the declaration alone, and the review of work done after the
+  last piece. A plan that closes on the declaration is then verified once as a whole run, from the
+  run's base, so `evidence.json` is about the commit being accepted and not the last piece's diff;
+  a failure there goes back to the worker with the logs, and after `SUPERVISOR_PLAN_CLOSING_ASKS`
+  to a person. Work done after the last piece is reviewed from that piece and verified from the
+  run's base all the same: the run's recorded `base-sha` does not move, and the question about
+  coverage is shown that work's commits and files with its review's verdict. A new task waiting when a piece is accepted ends the stop with no verdict on the
+  run. A plan records the task it was made for (`task` in `pieces.json`). Every message has a
+  dispatch id of its own, a follow-up included, so a plan is "another task's" only while it stands
+  under the dispatch of the new task it was set aside for: `piece resume` writes `foreign`
+  (`own`, the dispatch in hand when it was set aside; `under`, the dispatch in hand now, moved on
+  by every message delivered while the plan is there, so a follow-up leaves it the plan's task's;
+  `from` and `at`, the commits it was set aside and came back at). While that holds, everything
+  the gate settles for it — a piece parked for a person as much as the plan's end — its events
+  (`dispatch_id`) and the worker's declared outcome carry `own`, and the coverage question is
+  shown the plan's work from before `from` and after `at`, never what lies between.
+  The run has one `done`: `done-dispatches`, written with it, lists the dispatches of the task it
+  settles (a message and its follow-ups are one task — `task-dispatches`, kept by the pipeline; a
+  plan brought back carries its own chain), so a reader bound to a dispatch outside the list knows
+  the verdict is not its own.
+  Brought back so, it ends as that task: the question quotes its text only, its
+  registered checks are the ones in force (the later task's are kept under its id), and
+  `dispatches/<its id>.done`, `plan_dispatch_id` in `review.json`, in the `terminal` journal event
+  and on the run's closing event name it; the later task's own record is left as it was, and
+  its checks are set aside whether or not the plan's task registered any. Every settled dispatch
+  keeps the verdict and the evidence it was settled on beside its record
+  (`dispatches/<id>.review.json`, `dispatches/<id>.evidence.json`, under every dispatch of the
+  task — its first message as much as the follow-up the verdict came under; `<id>.done` stays the
+  last one's alone): `reports/review.json` and the
+  evidence folder are the run's and are written over by whatever settles next. A stop
+  that comes in with the round ceiling already reached and review items still open is
+  `needs-user` in `done` and in `review.json` alike, with the reason in `terminal.why`.
 
 The verdict belongs to the commits the reviewer read: they are taken before the call, a commit that
 lands during it voids the answer (twice in a row asks a person), so does a repository that joined

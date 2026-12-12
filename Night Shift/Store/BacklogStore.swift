@@ -470,6 +470,8 @@ final class BacklogStore {
 
                 didChange = apply(&tasks[i], state: runningState(inst), dir: nil, outcome: nil) || didChange
             } else if let inst = liveInst, inst.doneResult != nil,
+                      // The run's verdict is this card's only when it settles this card's task.
+                      tasks[i].boundDispatchID.map({ inst.doneDispatches.isEmpty || inst.doneDispatches.contains($0) }) ?? true,
 
                       [.researching, .planning, .executing, .verifying].contains(tasks[i].state),
                       !(inst.finishedAt.map { fin in (tasks[i].dispatchedAt ?? .distantPast) > fin } ?? false) {
@@ -479,6 +481,8 @@ final class BacklogStore {
                 let outcomeStr = inst.outcome?.rawValue ?? inst.doneResult
                 didChange = apply(&tasks[i], state: newState, dir: nil, outcome: outcomeStr) || didChange
             } else if let inst = liveInst, inst.doneResult != nil,
+                      // The run's verdict is this card's only when it settles this card's task.
+                      tasks[i].boundDispatchID.map({ inst.doneDispatches.isEmpty || inst.doneDispatches.contains($0) }) ?? true,
                       [.researching, .planning, .executing, .verifying].contains(tasks[i].state),
                       let dispatched = tasks[i].dispatchedAt,
                       let finished = inst.finishedAt, dispatched > finished,

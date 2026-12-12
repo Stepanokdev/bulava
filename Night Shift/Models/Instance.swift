@@ -232,6 +232,10 @@ nonisolated struct SupervisorInstance: Sendable, Identifiable, Equatable {
     var lastActivity: Date?
     var watchdogAlive: Bool
     var doneResult: String?
+    /// The dispatches of the task `doneResult` settles (`done-dispatches`): the run has one `done`,
+    /// and it is not the verdict of a card bound to a dispatch outside this list. Empty when the
+    /// engine did not say (an older one), and then nothing is told apart.
+    var doneDispatches: [String] = []
     var finishedAt: Date?
     var pausedResumeAt: Date?
     var awaitingUntil: Date?
