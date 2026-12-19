@@ -110,7 +110,8 @@ SUPERVISOR_CLAUDE_EFFORT SUPERVISOR_CLAUDE_MODEL \
 SUPERVISOR_REPORT_LANGUAGE SUPERVISOR_REPORT_WRITER \
 SUPERVISOR_COLLABORATION_MODE SUPERVISOR_CONSULT_TIMEOUT \
 SUPERVISOR_UNATTENDED SUPERVISOR_PLAIN_FOLDER SUPERVISOR_ALLOW_TOOLS SUPERVISOR_NO_WEB \
-SUPERVISOR_MAX_ROUNDS SUPERVISOR_MAX_ROUNDS_HARD SUPERVISOR_REPORT_REVIEW_ROUNDS SUPERVISOR_STALL_LIMIT"
+SUPERVISOR_MAX_ROUNDS SUPERVISOR_MAX_ROUNDS_HARD SUPERVISOR_REPORT_REVIEW_ROUNDS SUPERVISOR_STALL_LIMIT \
+SUPERVISOR_FIX_CHECKS SUPERVISOR_FIX_CHECKS_AFTER_MESSAGE"
 
 # SUPERVISOR_NO_WEB=1 is a run that must not reach the internet through either model: no server-side
 # search, no connectors, no browsing tools, in the worker and in every Codex and Claude call around
@@ -2698,7 +2699,7 @@ reset_review_budget() {  # $1=instance dir [$2=why, for the log]
   # pieces_outcome_current). While the plan's end waits, the declaration is set aside at once and
   # the asking starts again.
   if [ -z "${2:-}" ] && [ -s "$plan" ] \
-     && jq -e 'any(.pieces[]?; .state != "accepted") or ((.closing // null) != null and (.closing.done // false) == false)' "$plan" >/dev/null 2>&1; then
+     && jq -e 'any(.pieces[]?; .state != "accepted" and .state != "dropped") or ((.closing // null) != null and (.closing.done // false) == false)' "$plan" >/dev/null 2>&1; then
     if jq --argjson s "$(date +%s)" --arg oc "$(cksum < "$idir/outcome.json" 2>/dev/null | awk '{print $1 "-" $2}')" '.director_at_s = $s | .director_outcome = $oc
           | if (.closing // null) != null and (.closing.done // false) == false
             then .closing.widened = true | .closing.asked = 1 else . end' "$plan" > "$plan.tmp.$$" 2>/dev/null \
@@ -2711,8 +2712,15 @@ reset_review_budget() {  # $1=instance dir [$2=why, for the log]
       mv -f "$idir/outcome.json" "$idir/outcome.before-followup.json" 2>/dev/null || true
     fi
   fi
-  if [ -z "${2:-}" ] && [ -s "$lf" ] && [ -s "$plan" ] \
-     && jq -e 'any(.pieces[]?; .state == "open")' "$plan" >/dev/null 2>&1 \
+  # The same holds for a run the review parked for him with items open (the fix-check limit, a stall):
+  # his message answers that park, and a fresh reading would only start the list over.
+  # A second message before the next review finds the run no longer parked (the first one cleared
+  # it): the list kept for the first is still unread, and is kept again.
+  local _parked=0
+  [ -e "$SUP_STATE/ledger-parked-$lkey" ] && _parked=1
+  [ -e "$SUP_STATE/ledger-kept-$lkey" ] && _parked=1
+  if [ -z "${2:-}" ] && [ -s "$lf" ] \
+     && { [ "$_parked" = 1 ] || { [ -s "$plan" ] && jq -e 'any(.pieces[]?; .state == "open")' "$plan" >/dev/null 2>&1; }; } \
      && [ "$(python3 "$lib" count "$lf" 2>/dev/null || echo 0)" -gt 0 ] 2>/dev/null \
      && python3 "$lib" rearm "$lf" 2>/dev/null; then
     keep=1
@@ -2736,7 +2744,8 @@ reset_review_budget() {  # $1=instance dir [$2=why, for the log]
   if [ "$keep" = 0 ]; then
     # (A task's own ledger is not the run's to drop: it is kept across the task's attempts.)
     rm -f "$SUP_STATE/review-ledger-$key" "$SUP_STATE/spec-pending-$key" \
-          "$SUP_STATE/ledger-kept-$key" "$SUP_STATE/ledger-kept-$lkey" 2>/dev/null || true
+          "$SUP_STATE/ledger-kept-$key" "$SUP_STATE/ledger-kept-$lkey" \
+          "$SUP_STATE/ledger-parked-$key" "$SUP_STATE/ledger-parked-$lkey" 2>/dev/null || true
   fi
   # spec-decisions-$key stays: what the author already answered is still answered under a new request.
   : > "$idir/started-at" 2>/dev/null || true
@@ -6837,7 +6846,7 @@ pieces_aside_note() {   # $1=instance dir → the plan set aside for this dispat
   [ "$(jq -r '.dispatch_id // empty' "$idir/pieces-set-aside.json" 2>/dev/null)" = "$did" ] || return 0
   f="$(jq -r '.file // empty' "$idir/pieces-set-aside.json" 2>/dev/null)"
   [ -n "$f" ] && [ -s "$f" ] && [ ! -s "$idir/pieces.json" ] || return 0
-  jq -r '[.pieces[] | select(.state != "accepted")] as $left
+  jq -r '[.pieces[] | select(.state != "accepted" and .state != "dropped")] as $left
          | select(($left | length) > 0)
          | "План довгого проєкту відкладено як попередню задачу — лишилось \($left | length): "
            + ($left | map("«" + .title + "»") | join(", ")) + "."' "$f" 2>/dev/null

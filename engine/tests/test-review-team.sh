@@ -378,12 +378,15 @@ rm -f "$CALLS" "$CALLS".*
 team >/dev/null
 check "and the new task gets three calls"        '[ "$(calls)" = 3 ]'
 
-echo "===== no team: nothing changes ====="
+echo "===== no team: one reviewer, and its list too ====="
+# Dec 2026: one reviewer's first reading starts a list as a team's does; every round after it used
+# to be a full reading again, each finding a new set.
 mkcase
 SUPERVISOR_REVIEW_TEAM= FAKE_SINGLE=FAIL rungate >/dev/null
+check "one reviewer's FAIL starts a list"          '[ -s "$SUPERVISOR_STATE_DIR/review-ledger-$RID" ]'
 rm -f "$CALLS" "$CALLS".*
 SUPERVISOR_REVIEW_TEAM= FAKE_SINGLE=FAIL rungate >/dev/null
-check "a single reviewer is never told it is a fix check" '[ "$(calls)" = 1 ] && ! grep -q "FIX CHECK" "$CALLS.single.prompt" && [ ! -e "$SUPERVISOR_STATE_DIR/review-ledger-$RID" ]'
+check "the next round is one call, a fix check"    '[ "$(calls)" = 1 ] && grep -q "FIX CHECK" "$CALLS.single.prompt"'
 
 echo "===== a scoped task: 3 → 1 → 1, with fixes committed between ====="
 mkcase; printf '%s' '{"schema":1,"mode":"patch","write_paths":["src/**"]}' > "$IDIR/runspec.json"

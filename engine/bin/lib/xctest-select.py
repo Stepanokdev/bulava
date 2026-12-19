@@ -2,10 +2,15 @@
 """Which XCTest classes a change can affect — so a review round runs those, not all of them.
 
 Usage: xctest-select.py <project-dir> <base-sha> <test-target>... < changed-paths
+       xctest-select.py --builds <project-dir> < changed-paths   → yes / no: does the app build from any of them
 
 Prints one of:
   ALL                       run the whole suite (the change touches something everything reads,
                             or the selection would be most of the suite anyway)
+  OUTSIDE + class lines     nothing the app is built from changed, but these tests read a changed
+                            file outside it (an engine script, a fixture of the site): they run once
+                            before acceptance, not in a review round — a round would build the app
+                            for a change that is not in it
   NONE                      no test refers to anything that changed
   <Target>/<Class> lines    run exactly these
 
@@ -20,6 +25,10 @@ import os
 import re
 import subprocess
 import sys
+
+# A fix round compares two trees (the one the previous round verified, and the working tree as it is,
+# new files included): verify.sh passes the second as XCTEST_SELECT_TO. Unset: base against the files.
+TO = [os.environ["XCTEST_SELECT_TO"]] if os.environ.get("XCTEST_SELECT_TO") else []
 
 PROJECT_WIDE = re.compile(r'(\.pbxproj|\.xcscheme|\.xctestplan|\.xcconfig|\.entitlements|Info\.plist|Package\.swift|Package\.resolved)$')
 TYPE_DECL = re.compile(r'^(?:@\w+(?:\([^)]*\))?\s+)*(?:(?:public|internal|private|fileprivate|open|final|nonisolated|indirect)\s+)*(?:class|struct|enum|actor|protocol|typealias)\s+([A-Z][A-Za-z0-9_]*)', re.M)
@@ -51,7 +60,7 @@ def changed_names(proj, base, rel, text):
     each hunk sits in. None when there is no diff to read."""
     import subprocess
     try:
-        out = subprocess.run(['git', '-C', proj, 'diff', '-U0', '--no-color', base, '--', rel],
+        out = subprocess.run(['git', '-C', proj, 'diff', '-U0', '--no-color', base, *TO, '--', rel],
                              capture_output=True, text=True, timeout=30)
     except (OSError, subprocess.SubprocessError):
         return None
@@ -84,7 +93,7 @@ def changed_string_keys(proj, base, rel):
     """The catalogue keys whose entries a change touches (a key line, or any line under it)."""
     import subprocess
     try:
-        out = subprocess.run(['git', '-C', proj, 'diff', '-U0', '--no-color', base, '--', rel],
+        out = subprocess.run(['git', '-C', proj, 'diff', '-U0', '--no-color', base, *TO, '--', rel],
                              capture_output=True, text=True, timeout=30)
         cur = read(os.path.join(proj, rel))
     except (OSError, subprocess.SubprocessError):
@@ -122,7 +131,7 @@ VERSION_LINE = re.compile(r'^\s*(MARKETING_VERSION|CURRENT_PROJECT_VERSION)\s*=\
 def only_version_changed(proj, base, rel):
     """True when every changed line of the file sets a version number, and something changed."""
     try:
-        diff = subprocess.run(['git', '-C', proj, 'diff', '--no-renames', '-U0', base, '--', rel],
+        diff = subprocess.run(['git', '-C', proj, 'diff', '--no-renames', '-U0', base, *TO, '--', rel],
                               capture_output=True, text=True, timeout=60).stdout
     except Exception:
         return False
@@ -149,7 +158,25 @@ def synchronized_roots(proj):
     return out
 
 
+def builds(proj, changed):
+    """Whether any changed path is one the app is built from (or the project itself): the verifier
+    builds the app only then. The same rule as the selection below."""
+    roots = synchronized_roots(proj)
+    for rel in changed:
+        if PROJECT_WIDE.search(rel):
+            return True
+        if roots:
+            if any(rel == r or rel.startswith(r.rstrip('/') + '/') for r in roots):
+                return True
+        elif re.search(r'\.(swift|xcassets|plist)$|\.xcassets/', rel):
+            return True
+    return False
+
+
 def main():
+    if len(sys.argv) >= 3 and sys.argv[1] == '--builds':
+        changed = [l.strip() for l in sys.stdin if l.strip()]
+        print('yes' if builds(sys.argv[2], changed) else 'no'); return
     if len(sys.argv) < 4:
         print('ALL'); return
     proj, base = sys.argv[1], sys.argv[2]
@@ -203,6 +230,7 @@ def main():
         return app_dirs[top]
     app_dirs = {}
     touched = False
+    app_side = False   # a changed file the app is built from, or a test of it
     same_name = {}
     try:
         listed = subprocess.run(['git', '-C', proj, 'ls-files'], capture_output=True, text=True, timeout=60).stdout
@@ -219,7 +247,9 @@ def main():
             if rel.endswith('project.pbxproj') and only_version_changed(proj, base, rel):
                 continue
             print('ALL'); return
-        if not rel.endswith('.swift') and not builds_app(rel):
+        # A Swift file is the app's only where the project says what it builds from (a script of the
+        # website in Swift is not): with no such list, any Swift counts, as before.
+        if not builds_app(rel) and (roots or not rel.endswith('.swift')):
             # Outside what the app builds — yet a test may run it directly (the engine's
             # pipeline-tool.py, read by the app's tests). A file a test names by name is touched.
             # Named by its folder and name ("bin/pipeline-tool.py"), not the bare name: "index.html"
@@ -241,6 +271,7 @@ def main():
                 selected.update(hit)
             continue
         touched = True
+        app_side = True
         if rel in tests:
             t, text, classes = tests[rel]
             if not classes:
@@ -304,6 +335,12 @@ def main():
         print('UNTOUCHED'); return
     if not selected:
         print('NONE'); return
+    if not app_side:
+        # Only files outside the app changed, and some tests read them: those classes, once, at the end.
+        print('OUTSIDE')
+        for t, c in sorted(selected):
+            print(f'{t}/{c}')
+        return
     if len(selected) >= SHARE_FOR_ALL * len(all_classes):
         print('ALL'); return
     for t, c in sorted(selected):

@@ -53,6 +53,16 @@ fi
 if printf '%s' "$prompt" | grep -q "HANDOFF | BLOCKED"; then
   : > "$CODEX_CALLED"
   echo "STATE: ${FAKE_STATE:-COMPLETE}"; echo "VERDICT: ${FAKE_VERDICT:-PASS}"
+  # A fix check (Dec 2026: every first reading that goes back starts a list): a PASS answers its ids,
+  # as a real reviewer does — on real runs none passed one without them.
+  # A FAIL in a fix check closes what the last round asked for and names its new finding — unless the
+  # finding is the same one back ([repeat]), which keeps the ids open.
+  if printf '%s' "$prompt" | grep -q "FIX CHECK — this is not a first reading"; then
+    case "${FAKE_VERDICT:-PASS}/${FAKE_FINDING:-}" in
+      PASS/*|FAIL/*) case "${FAKE_FINDING:-}" in *"[repeat]"*) st=OPEN ;; *) st=FIXED ;; esac
+        printf '%s\n' "$prompt" | sed -n '/^OPEN ITEMS/,/^$/p' | grep -oE '^[TN][0-9]+:' | tr -d : | awk -v st="$st" '!s[$0]++{print $0": " st (st=="OPEN" ? " — still" : "")}' ;;
+    esac
+  fi
   [ -n "${FAKE_FINDING:-}" ] && echo "1. ${FAKE_FINDING}"
   exit 0
 fi
@@ -81,7 +91,8 @@ mkcase(){  # $1 = pipeline gates json ('' = none)
   fi
   TR="$PROJ.transcript.jsonl"; REPOS+=("$TR")
   printf '%s\n' '{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"готово"}]}}' > "$TR"
-  rm -f "$SUPERVISOR_STATE_DIR"/rounds-* "$SUPERVISOR_STATE_DIR"/skillmiss-* "$SUPERVISOR_STATE_DIR"/outcome-nudge-* "$SUPERVISOR_STATE_DIR"/report-ledger-* 2>/dev/null || true
+  rm -f "$SUPERVISOR_STATE_DIR"/rounds-* "$SUPERVISOR_STATE_DIR"/skillmiss-* "$SUPERVISOR_STATE_DIR"/outcome-nudge-* "$SUPERVISOR_STATE_DIR"/report-ledger-* \
+        "$SUPERVISOR_STATE_DIR"/review-ledger-* 2>/dev/null || true   # one run id for every case
 }
 work(){ echo "worker $RANDOM" >> "$PROJ/app.txt"; }
 skill_called(){  # $1 = skill name
@@ -258,8 +269,11 @@ out="$(FAKE_REPORT_VERDICT=FAIL rungate s-bud-4)"
 RJ="$(run_reports_dir "$(slug_for "$PROJ")")/review.json"
 check "without that, the same report waits for a person, as before" 'done_is needs-user && ! jq -e .accepted_with_notes "$RJ" >/dev/null 2>&1'
 
+# The ceilings below count rounds: each round fixes the last finding and brings a new one, which since
+# Dec 2026 is churn on the review list and parks the run on its own (test-fix-check-limit.sh). The stall
+# limit is lifted here so only the ceiling is counted.
 mkcase '{"review":true,"maxRounds":0}'
-for i in 1 2 3; do work; out="$(SUPERVISOR_MAX_ROUNDS_HARD=2 FAKE_VERDICT=FAIL FAKE_FINDING="[acceptance_failure] пункт $i" rungate s-bud-5)"; done
+for i in 1 2 3; do work; out="$(SUPERVISOR_STALL_LIMIT=99 SUPERVISOR_MAX_ROUNDS_HARD=2 FAKE_VERDICT=FAIL FAKE_FINDING="[acceptance_failure] пункт $i" rungate s-bud-5)"; done
 check "a pipeline loop of 0 lifts the ceiling: round 3 goes back past a ceiling of 2" 'printf "%s" "$out" | grep -q "\"decision\": \"block\"" && [ ! -s "$IDIR/done" ]'
 check "…and the worker is told there is no ceiling"   'printf "%s" "$out" | grep -q "стелі раундів немає"'
 mkcase '{"review":true,"maxRounds":0}'
@@ -270,7 +284,8 @@ mkcase '{"roundsCeiling":2}'
 work; out="$(FAKE_VERDICT=FAIL FAKE_FINDING="[acceptance_failure] перше" rungate s-bud-7)"
 check "a task's own ceiling of 2: round 1 goes back"  'printf "%s" "$out" | grep -q "\"decision\": \"block\""'
 work; out="$(FAKE_VERDICT=FAIL FAKE_FINDING="[acceptance_failure] друге" rungate s-bud-7)"
-check "…round 2 is the last one"                      'done_is debt'
+# The ceiling reached with the list still open goes to a person, as a team's list always did.
+check "…round 2 is the last one: the open list goes to a person" 'done_is needs-user'
 mkcase '{"roundsCeiling":30}'
 work; out="$(SUPERVISOR_MAX_ROUNDS_HARD=12 FAKE_VERDICT=FAIL FAKE_FINDING="[acceptance_failure] x" rungate s-bud-8)"
 check "a task's ceiling is its own, above the engine's" 'printf "%s" "$out" | grep -q "стеля — 30"'
@@ -278,9 +293,9 @@ check "a task's ceiling is its own, above the engine's" 'printf "%s" "$out" | gr
 mkcase '{"review":true,"maxRounds":0,"roundsCeiling":2}'
 work; out="$(FAKE_VERDICT=FAIL FAKE_FINDING="[acceptance_failure] перше" rungate s-bud-9)"
 work; out="$(FAKE_VERDICT=FAIL FAKE_FINDING="[acceptance_failure] друге" rungate s-bud-9)"
-check "a task's --max-rounds wins over its pipeline's loop of 0: round 2 is the last" 'done_is debt'
+check "a task's --max-rounds wins over its pipeline's loop of 0: round 2 is the last" 'done_is needs-user'
 mkcase '{"review":true,"maxRounds":5,"roundsCeiling":0}'
-for i in 1 2 3; do work; out="$(SUPERVISOR_MAX_ROUNDS_HARD=2 FAKE_VERDICT=FAIL FAKE_FINDING="[acceptance_failure] пункт $i" rungate s-bud-10)"; done
+for i in 1 2 3; do work; out="$(SUPERVISOR_STALL_LIMIT=99 SUPERVISOR_MAX_ROUNDS_HARD=2 FAKE_VERDICT=FAIL FAKE_FINDING="[acceptance_failure] пункт $i" rungate s-bud-10)"; done
 check "…and its 0 wins over the pipeline's number"   'printf "%s" "$out" | grep -q "стелі раундів немає" && [ ! -s "$IDIR/done" ]'
 
 mkcase '{"roundsCeiling":3,"reportReview":true,"reportMaxRounds":5,"reportAtLimit":"accept"}'

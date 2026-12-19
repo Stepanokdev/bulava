@@ -276,7 +276,7 @@ EVR="$BI/evidence/bare-extra-red/evidence.json"; [ -f "$EVR" ] || EVR="$SUPERVIS
 check "a red extra repository fails the evidence"                   '[ "$(jq -r .overall_status "$EVR")" = fail ]'
 # The worker said how this repository is verified (its tests need a venv the raw machine lacks):
 # its check wins, and the plain `make test` that would fail for the machine's reasons is not run.
-jq -nc --arg cwd "$XR" '{criterion:"omnis tests in its venv", argv:["true"], cwd:$cwd}' > "$BI/checks.jsonl"
+jq -nc --arg cwd "$XR" '{criterion:"courses tests in its venv", argv:["true"], cwd:$cwd}' > "$BI/checks.jsonl"
 bash "$ROOT/bin/verify.sh" "$BARE" bare-extra-own "$BI" "$(git -C "$BARE" rev-parse HEAD)" >/dev/null 2>&1
 EVO="$BI/evidence/bare-extra-own/evidence.json"; [ -f "$EVO" ] || EVO="$SUPERVISOR_STATE_DIR/evidence/bare-extra-own/evidence.json"
 check "a repository the worker's own check covers is not auto-verified" '[ "$(jq -r .overall_status "$EVO")" = pass ] && ! jq -r ".criteria[].criterion" "$EVO" | grep -q "make test"'

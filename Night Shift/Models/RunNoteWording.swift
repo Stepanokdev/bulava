@@ -171,6 +171,9 @@ nonisolated enum RunNoteWording {
         Template("План виконано: усі шматки прийнято \\((.+?)\\)") { g, b in
             String(localized: "Plan done: every piece accepted (\(g[0] ?? ""))", bundle: b)
         },
+        Template("План виконано: шматків прийнято: (\\S+), винесено директором: (\\S+) \\((.+?)\\)") { g, b in
+            String(localized: "Plan done: \(g[0] ?? "") pieces accepted, \(g[1] ?? "") taken out by the director (\(g[2] ?? ""))", bundle: b)
+        },
         Template("Усі шматки плану прийнято, але поки план був у роботі, ти дописав до задачі, а виконавець не підтвердив, що це враховано\\. Напиши, чи продовжувати\\.") { _, b in
             String(localized: "Every piece of the plan is accepted, but you added to the task while the plan was in work and the worker has not confirmed it is covered. Write whether to go on.", bundle: b)
         },
@@ -232,6 +235,9 @@ nonisolated enum RunNoteWording {
         },
         Template("Фінальні перевірки не пройшли — роботу повернуто") { _, b in
             String(localized: "The final checks did not pass — the work was sent back", bundle: b)
+        },
+        Template("Після (\\S+) перевірок виправлень відкритих зауважень лишилось (\\S+) — потрібне твоє рішення: прийняти як є, дати ще раунди чи змінити задачу\\. Відкриті: (.*)") { g, b in
+            String(localized: "After \(g[0] ?? "") fix checks \(g[1] ?? "") remarks are still open — your decision is needed: accept as is, give more rounds or change the task. Open: \(g[2] ?? "")", bundle: b)
         },
         Template("Стеля раундів рев'ю \\((\\S+)\\) досягнута, а зауваження ще відкриті — потрібне твоє рішення") { g, b in
             String(localized: "The review reached its ceiling of \(g[0] ?? "") rounds with remarks still open — your decision is needed", bundle: b)

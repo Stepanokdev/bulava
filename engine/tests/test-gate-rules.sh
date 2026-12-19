@@ -57,7 +57,8 @@ mkcase(){
   printf '%s\n' "$RID" > "$IDIR/run-id"
   printf '%s\n' "$(git -C "$PROJ" rev-parse HEAD)" > "$IDIR/base-sha"
   rm -f "$SUPERVISOR_STATE_DIR"/rounds-* "$SUPERVISOR_STATE_DIR"/rounds-meta-* "$SUPERVISOR_STATE_DIR"/handoffs-* \
-        "$SUPERVISOR_STATE_DIR"/misdeclared-* "$SUPERVISOR_STATE_DIR"/remediations-* 2>/dev/null || true
+        "$SUPERVISOR_STATE_DIR"/misdeclared-* "$SUPERVISOR_STATE_DIR"/remediations-* \
+        "$SUPERVISOR_STATE_DIR"/review-ledger-* 2>/dev/null || true   # every case here shares one run id
 }
 edit(){ echo "worker $RANDOM" >> "$PROJ/src/app.txt"; }
 declare_outcome(){ # $1=result  $2=ts
@@ -175,7 +176,8 @@ IDIR="$(instance_dir "$(slug_for "$PROJ")")"; mkdir -p "$IDIR"
 printf '%s\n' "$(canon_path "$PROJ")" > "$IDIR/project"
 printf '%s\n' "$RID" > "$IDIR/run-id"
 printf '%s\n' "$(git -C "$PROJ" rev-parse HEAD)" > "$IDIR/base-sha"
-rm -f "$SUPERVISOR_STATE_DIR"/rounds-* "$SUPERVISOR_STATE_DIR"/rounds-meta-* "$SUPERVISOR_STATE_DIR"/misdeclared-* 2>/dev/null || true
+rm -f "$SUPERVISOR_STATE_DIR"/rounds-* "$SUPERVISOR_STATE_DIR"/rounds-meta-* "$SUPERVISOR_STATE_DIR"/misdeclared-* \
+      "$SUPERVISOR_STATE_DIR"/review-ledger-* 2>/dev/null || true
 rungate_verified(){ # $1=session id — the real verifier runs (bounded), Codex is the stub
   rm -f "$CODEX_CALLED"
   printf '{"session_id":"%s","transcript_path":"%s","cwd":"%s","stop_hook_active":false}' "$1" "$TR" "$PROJ" \

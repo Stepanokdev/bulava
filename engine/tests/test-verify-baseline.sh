@@ -17,6 +17,9 @@
 #   - nothing under the code root changed ⇒ the step is skipped, not run
 #   - SUPERVISOR_TEST_SELECT=0 runs everything, as before
 set -u
+# A round chosen from the base: a fix round (VERIFY_ROUND >= 2) chooses from the previous round's
+# snapshot instead (test-cheaper-checks.sh). Not inherited from whoever runs this suite.
+unset VERIFY_ROUND VERIFY_FINAL
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 export SUPERVISOR_STATE_DIR="$(mktemp -d)"
 . "$ROOT/bin/supervisor-lib.sh"

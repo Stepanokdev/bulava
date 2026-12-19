@@ -1,7 +1,9 @@
 #!/bin/bash
 # Progress is judged by what comes back, not by how much (hooks/review-gate.sh):
-#   • the reviewer is shown its own list from the last round and asked to mark what returned
-#   • a round of different findings — however many — is progress: no stall
+#   • the round after a first reading is a fix check of its list, with the ids (Dec 2026: it used to be
+#     a full reading again, each finding a new set — "new findings every round are progress" was how
+#     a review went round for a day)
+#   • closing the list's items while every fix brings new ones is progress once, then churn parks it
 #   • the same findings back two rounds running park the run as stuck
 #   • one finding of the last round gone is progress, even with the others back
 #   • the review is told to weigh a defect by what it costs a person (proportion)
@@ -65,19 +67,18 @@ stall(){ cut -d' ' -f2 "$SUPERVISOR_STATE_DIR/rounds-meta-$RID" 2>/dev/null; }
 log_has(){ grep -q "$1" "$SUPERVISOR_STATE_DIR/supervisor.log" 2>/dev/null; }
 open_piece(){ piece plan "Фабрика" "Казино" >/dev/null; piece start -- "ящики їдуть стрічкою" >/dev/null; }
 
-echo "===== new findings every round are progress ====="
+echo "===== the next round checks the list; new findings every round end in churn ====="
 mkcase; open_piece
 round "1. [acceptance_failure] a.ts — ящик крізь конвеєр" "2. [acceptance_failure] a.ts — черга накладається" "3. [acceptance_failure] a.ts — FPS"
 check "round 1: no stall"                          '[ "$(stall)" = 0 ]'
-check "round 1: no previous list shown"            '! grep -q "WHAT YOU ASKED FOR LAST ROUND" "$PROMPT"'
+check "round 1: no previous list shown"            '! grep -q "OPEN ITEMS" "$PROMPT"'
 check "the review is told about proportion"        'grep -q "^PROPORTION:" "$PROMPT"'
-round "1. [acceptance_failure] a.ts — опора в ящику" "2. [acceptance_failure] a.ts — стрічка стоїть" "3. [acceptance_failure] a.ts — e2e"
-check "round 2: the last list is shown"            'grep -q "WHAT YOU ASKED FOR LAST ROUND" "$PROMPT" && grep -q "ящик крізь конвеєр" "$PROMPT"'
-check "round 2: three new findings, no stall"      '[ "$(stall)" = 0 ]'
-round "1. [acceptance_failure] a.ts — a" "2. [acceptance_failure] a.ts — b" "3. [acceptance_failure] a.ts — c" "4. [acceptance_failure] a.ts — d"
-check "round 3: more findings, all new: no stall"  '[ "$(stall)" = 0 ]'
-check "not parked"                                 '! log_has "stalled at round"'
-check "the worker is sent back"                    'echo "$OUT" | grep -q "\"block\""'
+round "T1: FIXED" "T2: FIXED" "T3: FIXED" "1. [acceptance_failure] a.ts — опора в ящику" "2. [acceptance_failure] a.ts — стрічка стоїть" "3. [acceptance_failure] a.ts — e2e"
+check "round 2: a fix check of the last list"      'grep -q "FIX CHECK" "$PROMPT" && grep -q "^T1: .*ящик крізь конвеєр" "$PROMPT"'
+check "round 2: the list closed, not parked"       '! log_has "stalled at round"'
+check "round 2: the worker is sent back"           'echo "$OUT" | grep -q "\"block\""'
+round "N1: FIXED" "N2: FIXED" "N3: FIXED" "1. [acceptance_failure] a.ts — a" "2. [acceptance_failure] a.ts — b" "3. [acceptance_failure] a.ts — c" "4. [acceptance_failure] a.ts — d"
+check "round 3: every fix brought new ones twice — parked" 'log_has "stalled" && log_has "churn 2"'
 
 echo "===== the same findings back twice park it ====="
 mkcase; open_piece

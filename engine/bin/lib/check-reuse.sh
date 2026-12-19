@@ -64,7 +64,7 @@ check_run_dir() {   # $1 = check line  $2 = project  $3 = idir
 }
 
 # Each path counts for the deepest repository it lies in: the project can be a folder holding the
-# others, and `make -C <project>/omnis` is about omnis, not about the folder around it. The folder it
+# others, and `make -C <project>/courses` is about courses, not about the folder around it. The folder it
 # runs in always counts, for what it reads by relative path. Run in the project's own folder and naming
 # nothing, it reads them all.
 check_reuse_inputs() {   # $1 = check line  $2 = project dir  $3 = instance dir  [$4 = run dir]
@@ -150,3 +150,84 @@ check_reuse_forget() {   # $1 = idir  $2 = id
   local dir; dir="$(check_reuse_dir "$1")"
   rm -f "$dir/$2.json" 2>/dev/null || true
 }
+
+# ── Fix rounds and acceptance (Dec 2026) ─────────────────────────────────────────────────────────
+# Night Shift, 8–19 Dec: 27 fix rounds of one product spent 14.8 hours in the verifier, and not one
+# registered check was taken from an earlier round — a fix changes the repository, and every check
+# that reads it ran again in full. A fix round now carries a pass of this run (same base, any trees):
+# it is said as carried, and the check is OWED — it runs on the accepted tree before acceptance, with
+# the final checks (VERIFY_FINAL=1), unless it passed on that very tree since. A failure is never
+# carried: a check that failed has no pass record (check_reuse_forget).
+#
+#   check_reuse_find_carried <idir> <id> <base>        → a pass of this run on any trees, or nothing
+#   check_owed_mark / check_owed_clear <idir> <id> [line]; check_owed_has <idir> <id>; check_owed_any <idir>
+#   check_owed_criteria <idir>                          → this run's owed checks' criteria, one per line
+check_reuse_find_carried() {   # $1 = idir  $2 = id  $3 = base sha
+  local rec="$(check_reuse_dir "$1")/$2.json" max now at log
+  [ -s "$rec" ] || return 1
+  max="${SUPERVISOR_CHECK_REUSE_MAX_AGE:-21600}"; case "$max" in ''|*[!0-9]*) max=21600 ;; esac
+  now="$(date +%s)"
+  at="$(jq -r '.at // 0' "$rec" 2>/dev/null)"; case "$at" in ''|*[!0-9]*) return 1 ;; esac
+  [ $((now - at)) -le "$max" ] || return 1
+  jq -e --arg b "$3" --arg run "$(check_reuse_run_id "$1")" \
+    '.base_sha == $b and (.run_id // "") == $run' "$rec" >/dev/null 2>&1 || return 1
+  log="$(jq -r '.log // empty' "$rec" 2>/dev/null)"
+  [ -n "$log" ] && [ -f "$log" ] || return 1
+  cat "$rec"
+}
+check_owed_dir() { printf '%s/check-owed' "$1"; }
+# A mark is this run's: one left by an earlier run (a new attempt, a /continue) owes nothing.
+check_owed_mark() {   # $1 = idir  $2 = id  $3 = the check's line
+  mkdir -p "$(check_owed_dir "$1")" 2>/dev/null \
+    && printf '%s' "$3" | jq -c --arg run "$(check_reuse_run_id "$1")" '. + {owed_run:$run}' > "$(check_owed_dir "$1")/$2"
+}
+check_owed_clear() { rm -f "$(check_owed_dir "$1")/$2" 2>/dev/null || true; }
+check_owed_has() {   # $1 = idir  $2 = id
+  [ -f "$(check_owed_dir "$1")/$2" ] \
+    && jq -e --arg run "$(check_reuse_run_id "$1")" '.owed_run == $run' "$(check_owed_dir "$1")/$2" >/dev/null 2>&1
+}
+# Only marks of checks still registered as they were: one removed (add-check --remove) or replaced by
+# another command owes nothing — the final pass would never run it, and the gate would wait for a
+# result that cannot come.
+check_owed_criteria() {   # $1 = idir → this run's owed checks' criteria, one per line
+  local f run l ids=" "; run="$(check_reuse_run_id "$1")"
+  [ -s "$1/checks.jsonl" ] || return 0
+  while IFS= read -r l || [ -n "$l" ]; do
+    [ -n "$l" ] && ids="$ids$(check_reuse_id "$l") "
+  done < "$1/checks.jsonl"
+  for f in "$(check_owed_dir "$1")"/*; do
+    [ -f "$f" ] || continue
+    case "$ids" in *" $(basename "$f") "*) ;; *) continue ;; esac
+    jq -r --arg run "$run" 'select(.owed_run == $run) | .criterion // empty' "$f" 2>/dev/null
+  done
+}
+check_owed_any() { [ -n "$(check_owed_criteria "$1")" ]; }
+
+# A final check that failed is not run again on the same state: the same check (criterion, command,
+# timeout), the same run and base, the trees it reads byte for byte the same. Fifteen failed finals of
+# one project took 26 hours (Dec 2026), and a rerun on an unchanged tree only repeats the verdict. A
+# timeout or an inconclusive result is not kept; a check registered --always (it reads something
+# outside the trees: a stack, a VM) always runs.
+#
+#   check_fail_find <idir> <id> <base> <digests> → the record of that failure, or nothing
+#   check_fail_store <idir> <id> <record json> <log>;  check_fail_forget <idir> <id>
+check_fail_dir() { printf '%s/check-fails' "$1"; }
+check_fail_find() {   # $1 = idir  $2 = id  $3 = base sha  $4 = digests json now
+  local rec="$(check_fail_dir "$1")/$2.json" log
+  [ -s "$rec" ] || return 1
+  jq -e --arg b "$3" --argjson d "$4" --arg run "$(check_reuse_run_id "$1")" \
+    '.base_sha == $b and .inputs == $d and (.run_id // "") == $run' "$rec" >/dev/null 2>&1 || return 1
+  log="$(jq -r '.log // empty' "$rec" 2>/dev/null)"
+  [ -n "$log" ] && [ -f "$log" ] || return 1
+  cat "$rec"
+}
+check_fail_store() {   # $1 = idir  $2 = id  $3 = record json (without .log)  $4 = the run's log
+  local dir log; dir="$(check_fail_dir "$1")"
+  mkdir -p "$dir" 2>/dev/null || return 1
+  log="$dir/$2.$(date +%s).$$.log"
+  cp -f "$4" "$log" 2>/dev/null || return 1
+  printf '%s' "$3" | jq -c --arg l "$log" '. + {log:$l}' > "$dir/$2.json.tmp" 2>/dev/null \
+    && mv -f "$dir/$2.json.tmp" "$dir/$2.json" \
+    || { rm -f "$dir/$2.json.tmp" "$log"; return 1; }
+}
+check_fail_forget() { rm -f "$(check_fail_dir "$1")/$2.json" 2>/dev/null || true; }

@@ -270,7 +270,7 @@ nonisolated final class UncommittedWorkTests: XCTestCase {
     func testTheRowRenders() throws {
         let (model, chat, productID) = chatWithProduct()
         let entryID = failedMessage(model, chat, productID)
-        let block = AppModel.DirtyTreeBlock(entryID: entryID, folder: "/Users/me/omnis", tree: tree(),
+        let block = AppModel.DirtyTreeBlock(entryID: entryID, folder: "/Users/me/courses", tree: tree(),
                                             problem: "git commit failed: pre-commit hook said no")
         let view = DirtyTreeRow(block: block, entryID: entryID, chatID: chat.id)
             .environment(model)

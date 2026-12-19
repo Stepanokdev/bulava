@@ -101,6 +101,23 @@ director loses a night and still has to decide.
 - Match existing code style; standard frameworks over hand-rolled glue.
 - "This goes to production, must scale and not fall over."
 
+## Time — what a command costs before you run it
+
+Hours go to waiting, not to work: in one long project (Dec 2026) the worker waited on its own builds,
+migrations and suites two and a half times as long as on the review, and rebuilt a whole image for
+224 minutes to run one 16-minute check after a Python edit whose package tests take a minute.
+
+- Before a heavy step — an image or app build, a whole test suite, a migration, a stack restart —
+  ask what it proves that a narrower one does not: the tests of the file you changed, the package
+  copied into the running container, a dev server, one test class. Run the heavy one once, when it
+  is the only proof left.
+- Do not run the whole suite (`run-all.sh`, every XCTest, the full `pytest`) to hand in: the engine
+  runs what the change reaches every round, and the whole suite once before acceptance.
+- A command the engine stops once with "⏱ … у цьому проєкті" is one whose kind has taken long here:
+  read the numbers, take the narrower step if there is one; if not, run the same command again.
+- Wait for a long command in the background (`run_in_background`) and its notification, not in a
+  foreground loop of `sleep`.
+
 ## Транскрипти минулих сесій — `$IDIR/history`, перш ніж питати або виводити наново
 
 Claude сам зберігає транскрипти всіх своїх сесій на цьому диску: тисячі розмов, слова користувача

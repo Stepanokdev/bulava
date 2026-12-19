@@ -44,6 +44,11 @@ if echo "$*" | grep -q "HANDOFF | BLOCKED"; then
   [ -n "${FAKE_EMPTY:-}" ] && exit 0                       # simulate empty/unreadable review
   [ "${FAKE_STATE:-COMPLETE}" != NONE ]   && echo "STATE: ${FAKE_STATE:-COMPLETE}"
   [ "${FAKE_VERDICT:-PASS}" != NONE ]     && echo "VERDICT: ${FAKE_VERDICT:-PASS}"
+  # A fix check (Dec 2026: every first reading that goes back starts a list): a PASS answers its ids,
+  # as a real reviewer does — on real runs none passed one without them.
+  if [ "${FAKE_VERDICT:-PASS}" = PASS ] && printf '%s' "${@: -1}" | grep -q "FIX CHECK — this is not a first reading"; then
+    printf '%s\n' "${@: -1}" | grep -oE '^[TN][0-9]+:' | tr -d : | awk '!s[$0]++{print $0": FIXED"}'
+  fi
   [ -n "${FAKE_FINDING:-}" ]              && echo "1. ${FAKE_FINDING}"
   # Said out loud, because the gate now reads it. The last `[ ]` above decided this stub's exit
   # code by accident — with no FAKE_FINDING it left a 1 behind — and a reviewer that prints a full
@@ -72,6 +77,8 @@ mkcase(){
   printf '%s\n' "$(canon_path "$PROJ")" > "$IDIR/project"
   printf '%s\n' "$RID" > "$IDIR/run-id"
   printf '%s\n' "$(git -C "$PROJ" rev-parse HEAD)" > "$IDIR/base-sha"
+  # One run id for every case: a review list left by the last case is not this case's.
+  rm -f "$SUPERVISOR_STATE_DIR"/review-ledger-* 2>/dev/null || true
 }
 setspec(){ printf '%s' "$1" > "$IDIR/runspec.json"; }
 inscope(){ echo "worker $RANDOM" >> "$PROJ/src/app.txt"; }        # matches write_paths src/**
@@ -146,44 +153,47 @@ check "remediation cap held at 1"           '[ "$(cat "$SUPERVISOR_STATE_DIR/rem
 unset SUPERVISOR_MAX_REMEDIATIONS
 
 echo "== a scoped task with a review budget gets the fixes it was given =="
+# These count the budget: each round brings a new finding while the last is fixed. Since Dec 2026 that
+# is churn on the review list and parks the run (test-fix-check-limit.sh); here the stall limit is
+# lifted so only the budget is counted. The [repeat] rounds keep the engine's stall limit.
 gates(){ jq -nc --argjson g "$1" '{id:"d-b", at:"2026-01-01T00:00:00Z", task:"t", pipeline_gates:$g}' > "$IDIR/dispatch.json"; }
 mkcase; freshcounters; setspec '{"schema":1,"mode":"patch","write_paths":["src/**"]}'; gates '{"roundsCeiling":4}'
-for i in 1 2 3; do inscope; out=$(FAKE_STATE=COMPLETE FAKE_VERDICT=FAIL FAKE_FINDING="[acceptance_failure] новий пункт $i" rungate p_bud); done
+for i in 1 2 3; do inscope; out=$(SUPERVISOR_STALL_LIMIT=99 FAKE_STATE=COMPLETE FAKE_VERDICT=FAIL FAKE_FINDING="[acceptance_failure] новий пункт $i" rungate p_bud); done
 check "--max-rounds 4: the 3rd FAIL still goes back for a fix, while each round brings new findings" 'printf "%s" "$out" | grep -q "\"decision\": \"block\"" && [ ! -f "$IDIR/done" ]'
 check "…and says it is the last one"           'printf "%s" "$out" | grep -q "ітерація виправлень 3 з 3" && printf "%s" "$out" | grep -q "остання ітерація"'
 inscope; out=$(FAKE_STATE=COMPLETE FAKE_VERDICT=PASS rungate p_bud)
 check "a PASS on the 4th, last allowed review is accepted" 'done_is passed'
 mkcase; freshcounters; setspec '{"schema":1,"mode":"patch","write_paths":["src/**"]}'; gates '{"roundsCeiling":3}'
-for i in 1 2 3; do inscope; out=$(FAKE_STATE=COMPLETE FAKE_VERDICT=FAIL FAKE_FINDING="[acceptance_failure] пункт $i" rungate p_bud2); [ -f "$IDIR/done" ] && break; done
+for i in 1 2 3; do inscope; out=$(SUPERVISOR_STALL_LIMIT=99 FAKE_STATE=COMPLETE FAKE_VERDICT=FAIL FAKE_FINDING="[acceptance_failure] пункт $i" rungate p_bud2); [ -f "$IDIR/done" ] && break; done
 check "--max-rounds 3: the 3rd FAIL is past the budget and goes to a person" 'done_is needs-user && [ "$(cat "$SUPERVISOR_STATE_DIR/remediations-$RID")" = 2 ]'
 mkcase; freshcounters; setspec '{"schema":1,"mode":"patch","write_paths":["src/**"]}'; gates '{"roundsCeiling":0}'
-for i in 1 2 3 4 5; do inscope; out=$(FAKE_STATE=COMPLETE FAKE_VERDICT=FAIL FAKE_FINDING="[acceptance_failure] пункт $i" rungate p_bud3); done
+for i in 1 2 3 4 5; do inscope; out=$(SUPERVISOR_STALL_LIMIT=99 FAKE_STATE=COMPLETE FAKE_VERDICT=FAIL FAKE_FINDING="[acceptance_failure] пункт $i" rungate p_bud3); done
 check "--max-rounds 0: five FAILs in a row with progress all go back" 'printf "%s" "$out" | grep -q "ліміту немає" && [ ! -f "$IDIR/done" ]'
 for i in 1 2 3; do inscope; out=$(FAKE_STATE=COMPLETE FAKE_VERDICT=FAIL FAKE_FINDING="[acceptance_failure] [repeat] те саме" rungate p_bud3); [ -f "$IDIR/done" ] && break; done
 check "…and the same finding coming back still parks it for a person" 'done_is needs-user'
 check "the reviewer is shown what it asked for last time, to mark a repeat" '[ -s "$SUPERVISOR_STATE_DIR/rounds-findings-$RID" ]'
 # Without a task's own number: the pipeline's, the engine's ceiling, the engine's default.
 mkcase; freshcounters; setspec '{"schema":1,"mode":"patch","write_paths":["src/**"]}'; gates '{"review":true,"maxRounds":5}'
-for i in 1 2 3 4; do inscope; out=$(FAKE_STATE=COMPLETE FAKE_VERDICT=FAIL FAKE_FINDING="[acceptance_failure] пункт $i" rungate p_pipe); done
+for i in 1 2 3 4; do inscope; out=$(SUPERVISOR_STALL_LIMIT=99 FAKE_STATE=COMPLETE FAKE_VERDICT=FAIL FAKE_FINDING="[acceptance_failure] пункт $i" rungate p_pipe); done
 check "a pipeline's 5 rounds: four FAILs with progress all go back for a fix" 'printf "%s" "$out" | grep -q "ітерація виправлень 4 з 4" && [ ! -f "$IDIR/done" ]'
 inscope; out=$(FAKE_STATE=COMPLETE FAKE_VERDICT=PASS rungate p_pipe)
 check "…and a PASS on the 5th, last review is accepted" 'done_is passed'
 mkcase; freshcounters; setspec '{"schema":1,"mode":"patch","write_paths":["src/**"]}'; gates '{"review":true,"maxRounds":5}'
-for i in 1 2 3 4 5; do inscope; out=$(FAKE_STATE=COMPLETE FAKE_VERDICT=FAIL FAKE_FINDING="[acceptance_failure] пункт $i" rungate p_pipe2); [ -f "$IDIR/done" ] && break; done
+for i in 1 2 3 4 5; do inscope; out=$(SUPERVISOR_STALL_LIMIT=99 FAKE_STATE=COMPLETE FAKE_VERDICT=FAIL FAKE_FINDING="[acceptance_failure] пункт $i" rungate p_pipe2); [ -f "$IDIR/done" ] && break; done
 check "…a 5th FAIL is past it and goes to a person"  'done_is needs-user && [ "$(cat "$SUPERVISOR_STATE_DIR/remediations-$RID")" = 4 ]'
 mkcase; freshcounters; setspec '{"schema":1,"mode":"patch","write_paths":["src/**"]}'; rm -f "$IDIR/dispatch.json"
-for i in 1 2 3 4 5 6; do inscope; out=$(SUPERVISOR_MAX_ROUNDS_HARD=0 FAKE_STATE=COMPLETE FAKE_VERDICT=FAIL FAKE_FINDING="[acceptance_failure] пункт $i" rungate p_eng0); done
+for i in 1 2 3 4 5 6; do inscope; out=$(SUPERVISOR_STALL_LIMIT=99 SUPERVISOR_MAX_ROUNDS_HARD=0 FAKE_STATE=COMPLETE FAKE_VERDICT=FAIL FAKE_FINDING="[acceptance_failure] пункт $i" rungate p_eng0); done
 check "the engine's ceiling of 0: six FAILs with progress all go back" 'printf "%s" "$out" | grep -q "ліміту немає" && [ ! -f "$IDIR/done" ]'
 for i in 1 2 3; do inscope; out=$(SUPERVISOR_MAX_ROUNDS_HARD=0 FAKE_STATE=COMPLETE FAKE_VERDICT=FAIL FAKE_FINDING="[acceptance_failure] [repeat] те саме" rungate p_eng0); [ -f "$IDIR/done" ] && break; done
 check "…and a stall still parks it"                  'done_is needs-user'
 mkcase; freshcounters; setspec '{"schema":1,"mode":"patch","write_paths":["src/**"]}'; rm -f "$IDIR/dispatch.json"
 unset SUPERVISOR_MAX_REMEDIATIONS
-for i in 1 2 3 4; do inscope; out=$(SUPERVISOR_MAX_ROUNDS_HARD=20 FAKE_STATE=COMPLETE FAKE_VERDICT=FAIL FAKE_FINDING="[acceptance_failure] пункт $i" rungate p_def); done
+for i in 1 2 3 4; do inscope; out=$(SUPERVISOR_STALL_LIMIT=99 SUPERVISOR_MAX_ROUNDS_HARD=20 FAKE_STATE=COMPLETE FAKE_VERDICT=FAIL FAKE_FINDING="[acceptance_failure] пункт $i" rungate p_def); done
 check "with nothing said anywhere, the engine's default: 4 fixes" 'printf "%s" "$out" | grep -q "ітерація виправлень 4 з 4" && [ ! -f "$IDIR/done" ]'
-inscope; out=$(SUPERVISOR_MAX_ROUNDS_HARD=20 FAKE_STATE=COMPLETE FAKE_VERDICT=FAIL FAKE_FINDING="[acceptance_failure] пункт 5" rungate p_def)
+inscope; out=$(SUPERVISOR_STALL_LIMIT=99 SUPERVISOR_MAX_ROUNDS_HARD=20 FAKE_STATE=COMPLETE FAKE_VERDICT=FAIL FAKE_FINDING="[acceptance_failure] пункт 5" rungate p_def)
 check "…then a person"                               'done_is needs-user'
 mkcase; freshcounters; setspec '{"schema":1,"mode":"patch","write_paths":["src/**"]}'; gates '{"roundsCeiling":4}'
-inscope; outscope; out=$(FAKE_STATE=COMPLETE FAKE_VERDICT=FAIL FAKE_FINDING="[acceptance_failure] x" rungate p_bud4)
+inscope; outscope; out=$(SUPERVISOR_STALL_LIMIT=99 FAKE_STATE=COMPLETE FAKE_VERDICT=FAIL FAKE_FINDING="[acceptance_failure] x" rungate p_bud4)
 check "the scope fence still holds under a bigger budget: the out-of-scope edit is reverted" '[ "$(cat "$PROJ/root.txt")" = base ]'
 
 echo "== scope_violation only → needs-user, disposition scope_violation, no reopen =="

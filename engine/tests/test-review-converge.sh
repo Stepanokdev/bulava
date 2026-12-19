@@ -300,17 +300,25 @@ answer single "STATE: COMPLETE
 VERDICT: FAIL
 1. [acceptance_failure] src/a.ts — not yet REACH: ordinary"
 export VERIFIER=1
-for k in 1 2 3; do rungate; work; done
-check "three FAIL rounds: quick ran 3 times, the heavy one never" '[ "$(grep -c . "$CNT.quick")" = 3 ] && [ "$(grep -c . "$CNT.heavy")" = 0 ]'
+rungate; work
+# A first reading that goes back starts the list; the rounds after it are fix checks of its ids.
+answer single "STATE: COMPLETE
+VERDICT: FAIL
+T1: OPEN — not yet"
+for k in 2 3; do rungate; work; done
+# The quick check passed in round 1; the fix rounds carry it (owed on the final tree), and it runs
+# again in the final pass, with the heavy one (test-cheaper-checks.sh).
+check "three FAIL rounds: quick ran once and was carried, the heavy one never" '[ "$(grep -c . "$CNT.quick")" = 1 ] && [ "$(grep -c . "$CNT.heavy")" = 0 ]'
 check "the reviewer is told it is pending"          'grep -q "FINAL CHECKS (heavy" "$CALLS.single.prompt" && grep -q "full suite" "$CALLS.single.prompt"'
 touch "$FAKE/heavy-fails"
 answer single "STATE: COMPLETE
-VERDICT: PASS"
+VERDICT: PASS
+T1: FIXED"
 rungate
 check "a PASS runs it; its failure sends the work back" '[ "$(grep -c . "$CNT.heavy")" = 1 ] && blocked && ! done_is passed && printf "%s" "$GATE_OUT" | jq -r .reason | grep -q "Final check not passed: full suite"'
 rm -f "$FAKE/heavy-fails"; work
 rungate
-check "the next PASS runs it once more and is accepted" '[ "$(grep -c . "$CNT.heavy")" = 2 ] && [ "$(grep -c . "$CNT.quick")" = 5 ] && done_is passed'
+check "the next PASS runs it once more and is accepted" '[ "$(grep -c . "$CNT.heavy")" = 2 ] && [ "$(grep -c . "$CNT.quick")" = 3 ] && done_is passed'
 unset VERIFIER
 
 echo "===== every way to acceptance goes through the final checks ====="
@@ -763,7 +771,9 @@ VERDICT: FAIL
 2. [spec_conflict] QUOTE: \"every role can still open the form\" — a legacy record needs a 130-letter word REACH: rare"
 rungate
 check "a rare dispute does not stop the task"        'blocked && [ "$(task_get "$TID" .state)" = running ] && [ ! -e "$SUPERVISOR_STATE_DIR/spec-pending-$(task_key "$TID")" ]'
-check "the worker reads it as advisory"              'printf "%s" "$GATE_OUT" | jq -r .reason | grep -q "\[related_improvement\] QUOTE: \"every role"'
+# Advice is the person's to read, not work the worker owes (review_for_worker): it is in the review
+# record, and the worker is sent the defect alone.
+check "the person reads it as advisory, the worker is not sent it" 'jq -r .findings "$IDIR/reports/review.json" | grep -q "\[related_improvement\] QUOTE: \"every role" && ! printf "%s" "$GATE_OUT" | jq -r .reason | grep -q "every role" && printf "%s" "$GATE_OUT" | jq -r .reason | grep -q "sign-out is undone"'
 
 echo "===== a question waits behind the round's ordinary defects ====="
 mkcase "PRJ-$RANDOM"

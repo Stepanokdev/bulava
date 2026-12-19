@@ -36,6 +36,9 @@ if [ "${1:-}" = login ]; then echo "Logged in using ChatGPT"; exit 0; fi
 if echo "$*" | grep -q "HANDOFF | BLOCKED"; then
   echo "STATE: COMPLETE"; echo "VERDICT: FAIL"
   n=$(cat "$FAKE_N" 2>/dev/null || echo 0); n=$((n+1)); echo "$n" > "$FAKE_N"
+  # A fix check of the last list (every first reading that goes back starts one): what it asked for
+  # last time is fixed, and what follows is this round's.
+  printf '%s\n' "${@: -1}" | sed -n '/^OPEN ITEMS/,/^$/p' | grep -oE '^[TN][0-9]+:' | tr -d : | awk '!s[$0]++{print $0": FIXED"}'
   [ -z "${FAKE_NO_HARNESS:-}" ] && echo "1. [harness_failure] UNPROVEN — verifier detected no stack"
   # Untagged extras whose COUNT wobbles downward, exactly as the real reviewer's did.
   case $n in 1) extra=6;; 2) extra=4;; 3) extra=2;; 4) extra=4;; 5) extra=3;; *) extra=2;; esac
@@ -79,13 +82,13 @@ check "and says it was the tooling"               'grep -q "уперлось у 
 
 echo
 echo "===== a run that is genuinely being fixed still gets its rounds ====="
-rm -f "$IDIR/done" "$FAKE_N" "$SUPERVISOR_STATE_DIR"/harness-* "$SUPERVISOR_STATE_DIR"/rounds-* 2>/dev/null
+rm -f "$IDIR/done" "$FAKE_N" "$SUPERVISOR_STATE_DIR"/harness-* "$SUPERVISOR_STATE_DIR"/rounds-* "$SUPERVISOR_STATE_DIR"/review-ledger-* 2>/dev/null
 stopped_at="$(FAKE_NO_HARNESS=1 rounds_until_parked s-normal)"
 check "no harness complaint ⇒ the loop keeps its patience" '[ "$stopped_at" = 0 ] || [ "$stopped_at" -ge 4 ]'
 
 echo
 echo "===== the counter resets when the wall goes away ====="
-rm -f "$IDIR/done" "$FAKE_N" "$SUPERVISOR_STATE_DIR"/harness-* "$SUPERVISOR_STATE_DIR"/rounds-* 2>/dev/null
+rm -f "$IDIR/done" "$FAKE_N" "$SUPERVISOR_STATE_DIR"/harness-* "$SUPERVISOR_STATE_DIR"/rounds-* "$SUPERVISOR_STATE_DIR"/review-ledger-* 2>/dev/null
 round s-mixed >/dev/null                                    # round 1: harness present
 check "counter recorded after a harness round" '[ -s "$SUPERVISOR_STATE_DIR/harness-$(printf %s "$RID" | tr -c "A-Za-z0-9_.-" "_")" ] || ls "$SUPERVISOR_STATE_DIR"/harness-* >/dev/null 2>&1'
 FAKE_NO_HARNESS=1 round s-mixed >/dev/null                  # round 2: tooling fixed itself
@@ -95,7 +98,7 @@ check "and the run was NOT parked for the operator"        '[ "$(cat "$IDIR/done
 echo "===== the counter does not outlive its run ====="
 # RUN_KEY survives a re-dispatch, so a leaked counter would make the NEXT task park on its first
 # tooling complaint and lose the honest round it is owed.
-rm -f "$IDIR/done" "$FAKE_N" "$SUPERVISOR_STATE_DIR"/harness-* "$SUPERVISOR_STATE_DIR"/rounds-* 2>/dev/null
+rm -f "$IDIR/done" "$FAKE_N" "$SUPERVISOR_STATE_DIR"/harness-* "$SUPERVISOR_STATE_DIR"/rounds-* "$SUPERVISOR_STATE_DIR"/review-ledger-* 2>/dev/null
 round s-leak >/dev/null                              # one harness round banked…
 check "counter exists mid-run"                'ls "$SUPERVISOR_STATE_DIR"/harness-* >/dev/null 2>&1'
 rm -f "$IDIR/done"
@@ -105,7 +108,7 @@ check "counter gone once the run is over"     '! ls "$SUPERVISOR_STATE_DIR"/harn
 
 echo "===== a run that keeps coming back for hours parks itself ====="
 # Bounds the LOOP, not the work: this is read at the Stop hook, so a single long build is untouched.
-rm -f "$IDIR/done" "$FAKE_N" "$SUPERVISOR_STATE_DIR"/harness-* "$SUPERVISOR_STATE_DIR"/rounds-* 2>/dev/null
+rm -f "$IDIR/done" "$FAKE_N" "$SUPERVISOR_STATE_DIR"/harness-* "$SUPERVISOR_STATE_DIR"/rounds-* "$SUPERVISOR_STATE_DIR"/review-ledger-* 2>/dev/null
 : > "$IDIR/started-at"
 FAKE_NO_HARNESS=1 SUPERVISOR_MAX_RUN_SECONDS=99999 round s-clock >/dev/null
 check "a fresh run is not touched by the ceiling" '[ ! -f "$IDIR/done" ]'

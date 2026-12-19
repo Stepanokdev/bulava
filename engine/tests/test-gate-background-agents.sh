@@ -75,11 +75,86 @@ PY
 live="$(background_agents_live "$tx")"
 [ -z "$live" ] && ok "a delivered notification with a terminal status settles the last one" || bad "still live: '$live'"
 
+# After the worker declared its result (17 Dec: a server task waited 50 minutes of 90 on a subagent
+# that had nothing more to do): one with nothing moving for five minutes is taken as finished.
+B1=ab1111111111111111; B2=ab2222222222222222; B3=ab3333333333333333
+tx2="$T/decl.jsonl"; mkdir -p "$T/decl/subagents"
+python3 - "$tx2" "$B1" "$B2" "$B3" <<'PY'
+import json, sys
+tx, *ids = sys.argv[1:]
+rows = [{"type": "user", "timestamp": "2026-12-17T19:00:00Z", "message": {"content": [{"type": "tool_result", "tool_use_id": "t%d" % i,
+         "content": [{"type": "text", "text": "Async agent launched successfully.\nagentId: %s (internal ID)" % a}]}]}}
+        for i, a in enumerate(ids)]
+open(tx, "w").write("".join(json.dumps(r) + "\n" for r in rows))
+PY
+touch -t 202001010000 "$T/decl/subagents/agent-$B1.jsonl"     # still since long ago
+touch "$T/decl/subagents/agent-$B2.jsonl"                     # writing right now
+#                                                               B3: no transcript of its own at all
+IDIR_SCOPE="$T/idir"; mkdir -p "$IDIR_SCOPE"; echo run-7 > "$IDIR_SCOPE/run-id"
+live="$(background_agents_live "$tx2" | tr '\n' ' ')"
+[ "$live" = "$B2 $B3 " ] && ok "before the worker declares, the hour rule stands (still since 2020: gone; the rest live)" \
+  || bad "undeclared: expected '$B2 $B3 ', got '$live'"
+printf '{"run_id":"run-7","result":"succeeded_changes"}\n' > "$IDIR_SCOPE/outcome.json"
+touch -t "$(date -v-10M +%Y%m%d%H%M 2>/dev/null || date -d '-10 min' +%Y%m%d%H%M)" "$IDIR_SCOPE/outcome.json"
+Q="$T/quiet"; : > "$Q"
+live="$(BG_QUIET_FILE="$Q" background_agents_live "$tx2" | tr '\n' ' ')"
+[ "$live" = "$B2 " ] && ok "declared ten minutes ago: the one still writing is waited for, the silent ones are not" \
+  || bad "declared: expected '$B2 ', got '$live'"
+grep -q "$B3" "$Q" && ok "and the ones taken as finished are named for the log" || bad "quiet ones not named: $(cat "$Q")"
+touch "$IDIR_SCOPE/outcome.json"
+live="$(background_agents_live "$tx2" | tr '\n' ' ')"
+[ "$live" = "$B2 $B3 " ] && ok "declared a moment ago: the short wait has not run out yet" || bad "fresh declaration: got '$live'"
+printf '{"run_id":"run-6","result":"succeeded_changes"}\n' > "$IDIR_SCOPE/outcome.json"
+touch -t "$(date -v-10M +%Y%m%d%H%M 2>/dev/null || date -d '-10 min' +%Y%m%d%H%M)" "$IDIR_SCOPE/outcome.json"
+live="$(background_agents_live "$tx2" | tr '\n' ' ')"
+[ "$live" = "$B2 $B3 " ] && ok "a declaration of another run is no declaration" || bad "foreign declaration: got '$live'"
+grep -q 'taken as finished, not waited for' "$GATE" && ok "the gate logs whom it stopped waiting for" || bad "no log line in the gate"
+unset IDIR_SCOPE
+
 live="$(background_agents_live "$T/none.jsonl"; echo "rc=$?")"
 [ "$live" = "rc=0" ] && ok "no transcript: nothing live, no error" || bad "missing transcript gave '$live'"
 
 grep -q 'Subagents still at work' "$GATE" && grep -q 'SUPERVISOR_PROFILE:-}" = server' "$GATE" \
   && ok "the wait is wired into the gate, server profile only" || bad "the gate does not call the wait"
+
+# The wait itself, through the gate on the server profile: the worker declared, its one subagent goes
+# quiet while the gate waits — the same stop goes on to the review, no second declaration asked for.
+ROOT="$(cd "$(dirname "$GATE")/.." && pwd)"
+export SUPERVISOR_STATE_DIR="$T/state"; mkdir -p "$SUPERVISOR_STATE_DIR"
+( . "$ROOT/bin/supervisor-lib.sh"
+  export SUPERVISOR_CODEX_USAGE_CMD=/usr/bin/true CODEX_SESSIONS_DIR="$T/cs"; mkdir -p "$CODEX_SESSIONS_DIR"
+  unset SUPERVISOR_REVIEW_TEAM SUPERVISOR_REPORT_LANGUAGE VERIFY_ROUND
+  FAKE="$T/fake"; mkdir -p "$FAKE"
+  printf '#!/bin/bash\nif [ "${1:-}" = login ]; then echo "Logged in using ChatGPT"; exit 0; fi\necho reviewed >> "%s/reviews"\nprintf "STATE: COMPLETE\\nVERDICT: PASS\\n"\n' "$FAKE" > "$FAKE/codex"
+  chmod +x "$FAKE/codex"
+  P="$T/proj"; mkdir -p "$P"; git -C "$P" init -q; git -C "$P" config user.email t@t; git -C "$P" config user.name t
+  echo a > "$P/a.txt"; git -C "$P" add -A; git -C "$P" commit -qm base; BASE="$(git -C "$P" rev-parse HEAD)"
+  echo b >> "$P/a.txt"; git -C "$P" commit -qam work
+  IDIR="$(instance_dir "$(slug_for "$P")")"; mkdir -p "$IDIR"
+  printf '%s\n' "$(canon_path "$P")" > "$IDIR/project"; echo run-w > "$IDIR/run-id"; echo "$BASE" > "$IDIR/base-sha"
+  W=ac1111111111111111; tx="$T/w.jsonl"; mkdir -p "$T/w/subagents"
+  printf '%s\n' "{\"type\":\"user\",\"timestamp\":\"2026-12-17T19:00:00Z\",\"message\":{\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"t\",\"content\":[{\"type\":\"text\",\"text\":\"agentId: $W (internal ID)\"}]}]}}" \
+    '{"type":"assistant","message":{"content":[{"type":"text","text":"готово"}]}}' > "$tx"
+  touch "$T/w/subagents/agent-$W.jsonl"
+  jq -nc '{result:"succeeded_changes", summary:"готово", run_id:"run-w", ts:"2026-12-19 12:00"}' > "$IDIR/outcome.json"
+  # The subagent keeps writing until the gate has started waiting for it, however long the gate takes
+  # to get there; then it falls silent. So the gate cannot find it quiet before the wait begins.
+  ( for _ in $(seq 1 600); do
+      grep -qs "waiting for them" "$SUPERVISOR_STATE_DIR"/*.log && break
+      touch "$T/w/subagents/agent-$W.jsonl"; sleep 0.2
+    done ) &
+  out="$(printf '{"session_id":"sw","transcript_path":"%s","cwd":"%s","stop_hook_active":false}' "$tx" "$P" \
+    | SUPERVISOR_PROFILE=server ORCHESTRATOR_RUN_ID=run-w SUPERVISOR_VERIFIER_ENABLED=0 SUPERVISOR_BG_IDLE_DECLARED_SECONDS=2 \
+      SUPERVISOR_BG_POLL_SECONDS=5 PATH="$FAKE:$PATH" "$GATE" 2>/dev/null)"
+  grep -q "waiting for them" "$SUPERVISOR_STATE_DIR"/*.log 2>/dev/null && echo WAITED
+  grep -q "all quiet after the declaration" "$SUPERVISOR_STATE_DIR"/*.log 2>/dev/null && echo QUIET
+  [ -s "$FAKE/reviews" ] && echo REVIEWED
+  printf '%s' "$out" | grep -q "завершили роботу" && echo ASKED_AGAIN
+  echo "DONE=$(cat "$IDIR/done" 2>/dev/null)"
+) > "$T/integ" 2>&1
+grep -q WAITED "$T/integ" && grep -q QUIET "$T/integ" && ok "gate: it waited, then took the silent subagent as finished" || bad "gate: no wait or no quiet ($(tr '\n' ' ' < "$T/integ"))"
+grep -q REVIEWED "$T/integ" && ! grep -q ASKED_AGAIN "$T/integ" && grep -q "DONE=passed" "$T/integ" \
+  && ok "gate: the same stop went on to the review and was accepted, no second declaration asked" || bad "gate: $(tr '\n' ' ' < "$T/integ")"
 
 echo
 [ "$fails" -eq 0 ] && echo "background agents: all passed" || echo "background agents: $fails failed"

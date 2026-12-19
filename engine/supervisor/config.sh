@@ -43,6 +43,12 @@ export SUPERVISOR_REVIEW_TEAM
 : "${SUPERVISOR_MAX_ROUNDS_HARD:=20}"    # absolute ceiling per session (0 = none; the stall limit still stops a loop)
 : "${SUPERVISOR_REPORT_REVIEW_ROUNDS:=5}" # rounds a research report gets when its task or pipeline names none (0 = none)
 : "${SUPERVISOR_STALL_LIMIT:=2}"         # consecutive no-progress FAIL rounds → park as genuinely stuck
+# Fix checks after the first reading. What is still open after them goes to the director with the
+# list, not back to the worker: on real runs (Dec 2026) 12% of reviews took 5+ rounds and held 40% of
+# all rounds, a new narrower case each round, never stalling. It holds whatever ceiling a task or its
+# pipeline set: the ceiling bounds rounds, this bounds fix checks of one list. 0 = no limit.
+: "${SUPERVISOR_FIX_CHECKS:=3}"
+: "${SUPERVISOR_FIX_CHECKS_AFTER_MESSAGE:=2}" # fix checks a parked list gets when the director writes to it
 : "${SUPERVISOR_MAX_RUN_SECONDS:=28800}" # 8h of review rounds → park for a person (0 disables). A long
                                          # project (a plan of pieces) has none: rounds and stalls bound it
 # Quota is bought to be used, and these two numbers are how much of it the engine used to refuse to
@@ -184,7 +190,7 @@ if [ "${SUPERVISOR_PROFILE:-}" = server ]; then
   export SUPERVISOR_PROFILE SUPERVISOR_CODEX_UNAVAILABLE SUPERVISOR_CODEX_UNAVAILABLE_AFTER_HOURS
 fi
 
-export SUPERVISOR_ROUNDS_AFTER_MESSAGE SUPERVISOR_PLAN_COVERAGE
+export SUPERVISOR_ROUNDS_AFTER_MESSAGE SUPERVISOR_PLAN_COVERAGE SUPERVISOR_FIX_CHECKS SUPERVISOR_FIX_CHECKS_AFTER_MESSAGE
 export SUPERVISOR_MAX_ROUNDS SUPERVISOR_MAX_ROUNDS_HARD SUPERVISOR_REPORT_REVIEW_ROUNDS SUPERVISOR_STALL_LIMIT \
        SUPERVISOR_MAX_RUN_SECONDS \
   SUPERVISOR_USAGE_GUARD SUPERVISOR_USAGE_WEEK_GUARD \

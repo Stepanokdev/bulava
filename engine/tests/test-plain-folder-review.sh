@@ -101,6 +101,8 @@ echo called >> "$CODEX_CALLED"
 printf '%s\n' "$@" >> "$CODEX_PROMPT"
 echo "STATE: COMPLETE"; echo "VERDICT: ${FAKE_VERDICT:-PASS}"
 [ "${FAKE_VERDICT:-PASS}" = FAIL ] && echo "1. [acceptance_failure] src/a.js — рулетка крутиться назад"
+# After a FAIL the next round is a fix check of its list: a PASS answers the item it raised.
+[ "${FAKE_VERDICT:-PASS}" = PASS ] && echo "T1: FIXED"
 exit 0
 EOF
 chmod +x "$FAKE/codex"
@@ -116,7 +118,8 @@ mkcase() {   # [$1 = "unattended"]
   [ "${1:-}" = unattended ] && printf "export SUPERVISOR_UNATTENDED='1'\n" > "$(run_env_file "$GIDIR")"
   record_plain "$G"
   plain_shadow_take "$GIDIR" "$G"
-  rm -f "$SUPERVISOR_STATE_DIR"/outcome-nudge-* "$SUPERVISOR_STATE_DIR"/rounds-* "$CODEX_PROMPT" 2>/dev/null || true
+  rm -f "$SUPERVISOR_STATE_DIR"/outcome-nudge-* "$SUPERVISOR_STATE_DIR"/rounds-* "$SUPERVISOR_STATE_DIR"/review-ledger-* \
+        "$CODEX_PROMPT" 2>/dev/null || true   # every case here shares one run id
 }
 declare_outcome() {
   jq -nc --arg r "$1" --arg rid "$RID" --arg ts "$(date '+%F %T')" \

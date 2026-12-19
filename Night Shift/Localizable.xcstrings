@@ -27611,6 +27611,22 @@
         }
       }
     },
+    "After %@ fix checks %@ remarks are still open — your decision is needed: accept as is, give more rounds or change the task. Open: %@" : {
+      "localizations" : {
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "После %@ проверок исправлений открытыми остались %@ замечаний — нужно твоё решение: принять как есть, дать ещё раунды или изменить задачу. Открытые: %@"
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Після %@ перевірок виправлень відкритих зауважень лишилось %@ — потрібне твоє рішення: прийняти як є, дати ще раунди чи змінити задачу. Відкриті: %@"
+          }
+        }
+      }
+    },
     "The review reached its ceiling of %@ rounds with remarks still open — your decision is needed" : {
       "localizations" : {
         "ru" : {
@@ -27703,6 +27719,22 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Шматок %@ «%@» прийнято — це останній у плані"
+          }
+        }
+      }
+    },
+    "Plan done: %@ pieces accepted, %@ taken out by the director (%@)" : {
+      "localizations" : {
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "План выполнен: кусков принято: %@, вынесено директором: %@ (%@)"
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "План виконано: шматків прийнято: %@, винесено директором: %@ (%@)"
           }
         }
       }

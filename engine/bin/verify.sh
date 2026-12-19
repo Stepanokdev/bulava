@@ -29,8 +29,11 @@ FINAL_MODE=0
 if [ "${VERIFY_FINAL:-0}" = 1 ]; then FINAL_MODE=1; SKIP_STACKS=1; fi
 # Read once, then out of the environment: every check this verifier runs is run as the worker would
 # run it by hand. Left exported, it reached a registered check that runs the review gate itself, and
-# THAT gate's verifier became a final pass that built and tested nothing (8 Dec).
-unset VERIFY_FINAL
+# THAT gate's verifier became a final pass that built and tested nothing (8 Dec). The round number
+# likewise: left exported, every test suite this verifier ran that calls verify.sh itself ran as a fix
+# round and chose its tests from a snapshot it never meant to have (Dec 2026).
+VROUND="${VERIFY_ROUND:-}"
+unset VERIFY_FINAL VERIFY_ROUND
 
 CRIT_JSON=""   # accumulates JSON objects, comma-separated
 # $7 is how long the step took, in milliseconds, for a step that ran; $8 a JSON object merged in
@@ -195,6 +198,8 @@ changed_js_pkgs(){
 XCTEST_FULL_CRIT="повний набір XCTest — один раз, перед прийняттям (рушій)"
 xctest_full_check() {   # $1=register|retire  $2=scheme $3=dest
   [ -d "$IDIR" ] || return 0
+  # The full suite owed, or run green, covers the classes owed for changes outside the app.
+  [ -n "${XCTEST_OUTSIDE_CRIT:-}" ] && xctest_outside_check retire
   local checks="$IDIR/checks.jsonl" argv line
   if [ -f "$checks" ]; then
     jq -c --arg c "$XCTEST_FULL_CRIT" 'select(.criterion != $c)' "$checks" > "$checks.tmp.$$" 2>/dev/null \
@@ -228,27 +233,81 @@ shell_full_check() {   # $1=register|retire  $2=tests dir
     '{ts:$ts, run_id:$rid, criterion:$c, argv:$argv, cwd:$cwd, timeout:($to|tonumber), final:true, engine:true}')" \
     && printf '%s\n' "$line" >> "$checks"
 }
+# A change outside what the app is built from (the engine, the site) that some XCTest classes read:
+# those classes are owed once before acceptance, not run in every round. Night Shift, 8–19 Dec: a
+# change to the engine's scripts built the whole app and ran its tests each round, because a few test
+# classes read the scripts (the interface's words for the engine's sentences). Kept as one final
+# check of the classes, every round's added to the earlier ones; a full suite owed covers them.
+XCTEST_OUTSIDE_CRIT="класи XCTest, що читають змінені файли поза застосунком — один раз, перед прийняттям (рушій)"
+xctest_outside_check() {   # $1=register|retire  [$2=scheme $3=dest $4=classes, one per line]
+  [ -d "$IDIR" ] || return 0
+  local checks="$IDIR/checks.jsonl" prev="" all line argv
+  if [ -f "$checks" ]; then
+    prev="$(jq -r --arg c "$XCTEST_OUTSIDE_CRIT" 'select(.criterion == $c) | .argv[] | select(startswith("-only-testing:")) | sub("^-only-testing:"; "")' "$checks" 2>/dev/null)"
+    jq -c --arg c "$XCTEST_OUTSIDE_CRIT" 'select(.criterion != $c)' "$checks" > "$checks.tmp.$$" 2>/dev/null \
+      && mv -f "$checks.tmp.$$" "$checks" || rm -f "$checks.tmp.$$"
+  fi
+  [ "$1" = register ] || return 0
+  # The full suite is owed already: it runs these classes too.
+  [ -f "$checks" ] && jq -e --arg c "$XCTEST_FULL_CRIT" 'select(.criterion == $c)' "$checks" >/dev/null 2>&1 && return 0
+  all="$(printf '%s\n%s\n' "$prev" "$4" | grep . | sort -u)"
+  argv="$(printf '%s\n' "$all" | jq -R . | jq -sc --arg s "$2" --arg d "$3" --arg dd "$DD" \
+    '["xcodebuild","test","-scheme",$s,"-destination",$d,"-derivedDataPath",$dd,"CODE_SIGNING_ALLOWED=NO"] + map("-only-testing:" + .)')"
+  line="$(jq -nc --arg c "$XCTEST_OUTSIDE_CRIT" --argjson argv "$argv" --arg cwd "$PROJ" --arg to "$STEP_TO" \
+    --arg ts "$(date '+%F %T')" --arg rid "$(cat "$IDIR/run-id" 2>/dev/null || true)" \
+    '{ts:$ts, run_id:$rid, criterion:$c, argv:$argv, cwd:$cwd, timeout:($to|tonumber), final:true, engine:true}')" \
+    && printf '%s\n' "$line" >> "$checks"
+}
+# A scheme with no test action is not a failure of the work: xcodebuild says "Scheme X is not currently
+# configured for the test action", and the round said FAIL for code nobody broke (a client iOS app, Dec 2026).
+xctest_no_test_action() {   # $1 = scheme; rewrites the last criterion when that is what happened
+  [ "$(last_criterion_status)" = fail ] && [ -n "${LAST_STEP_LOG:-}" ] \
+    && grep -q "is not currently configured for the test action" "$LAST_STEP_LOG" 2>/dev/null || return 0
+  CRIT_JSON="$(printf '[%s]' "$CRIT_JSON" | jq -c --arg s "$1" '.[:-1][], (.[-1] | .status = "inconclusive"
+      | .note = "scheme \($s) has no test action configured: nothing was tested, and nothing failed")' | paste -sd, -)"
+}
+xctest_last_no_test_action() { printf '[%s]' "$CRIT_JSON" | jq -e '.[-1].note // "" | test("has no test action")' >/dev/null 2>&1; }
 xctest_round() {   # $1=scheme $2=dest $3=test targets, one per line
   local scheme="$1" dest="$2" targets="$3" sel="ALL" n changed
   local -a only=() tlist=()
   while IFS= read -r t; do [ -n "$t" ] && tlist[${#tlist[@]}]="$t"; done <<< "$targets"
   if [ "${SUPERVISOR_XCTEST_SELECT:-1}" != 0 ] && [ -n "$BASE_SHA" ] && git -C "$PROJ" cat-file -e "$BASE_SHA" 2>/dev/null; then
-    changed="$( { git -C "$PROJ" diff --no-renames --name-only "$BASE_SHA" 2>/dev/null; worker_untracked "$PROJ" "$IDIR"; } | grep . | sort -u)"
-    sel="$(printf '%s\n' "$changed" | python3 "$BIN_DIR/lib/xctest-select.py" "$PROJ" "$BASE_SHA" "${tlist[@]}" 2>/dev/null)" || sel="ALL"
+    if [ "$SEL_INCREMENTAL" = 1 ]; then
+      changed="$(printf '%s\n' "$SEL_CHANGED" | grep . | sort -u)"
+    else
+      changed="$( { git -C "$PROJ" diff --no-renames --name-only "$BASE_SHA" 2>/dev/null; worker_untracked "$PROJ" "$IDIR"; } | grep . | sort -u)"
+    fi
+    sel="$(printf '%s\n' "$changed" | XCTEST_SELECT_TO="$SEL_TO" python3 "$BIN_DIR/lib/xctest-select.py" "$PROJ" "$SEL_FROM" "${tlist[@]}" 2>/dev/null)" || sel="ALL"
     [ -n "$sel" ] || sel="ALL"
   fi
   case "$sel" in
     ALL)
       run_step "unit tests pass" "$STEP_TO" xcodebuild test -scheme "$scheme" \
         -destination "$dest" -derivedDataPath "$DD" CODE_SIGNING_ALLOWED=NO
-      [ "$(last_criterion_status)" = pass ] && xctest_full_check retire
+      xctest_no_test_action "$scheme"
+      # Green settles the full suite; red keeps it owed until a full run is green; a scheme that has
+      # no test action can never run it, and owes nothing.
+      if [ "$(last_criterion_status)" = pass ] || xctest_last_no_test_action; then xctest_full_check retire
+      else xctest_full_check register "$scheme" "$dest"; fi
       ;;
     UNTOUCHED)
+      if [ "$SEL_INCREMENTAL" = 1 ]; then
+        # Nothing the app is built from changed in this fix round; what earlier rounds owe stays owed.
+        add_criterion "unit tests pass" "xcodebuild test -scheme $scheme" 0 "" skipped \
+          "nothing the app is built from changed since the previous round; a full suite an earlier round owed still runs before acceptance"
+        return 0
+      fi
       # A version stamp, the website, another language's code: nothing any test target builds.
       # Nothing is owed at the end either — a full run would test the same app as at the base.
       add_criterion "unit tests pass" "xcodebuild test -scheme $scheme" 0 "" skipped \
         "nothing the app is built from changed (a version stamp or files outside the app); no test runs, now or before acceptance"
       xctest_full_check retire
+      ;;
+    OUTSIDE*)
+      local outside; outside="$(printf '%s\n' "$sel" | sed 1d | grep .)"
+      add_criterion "unit tests pass" "xcodebuild test -scheme $scheme" 0 "" skipped \
+        "nothing the app is built from changed; $(printf '%s\n' "$outside" | grep -c .) test classes read the files that did ($(printf '%s' "$outside" | sed 's#.*/##' | tr '\n' ' ' | sed 's/ $//')) and run once before acceptance — no app build in this round"
+      xctest_outside_check register "$scheme" "$dest" "$outside"
       ;;
     NONE)
       add_criterion "unit tests pass" "xcodebuild test -scheme $scheme" 0 "" skipped \
@@ -260,10 +319,48 @@ xctest_round() {   # $1=scheme $2=dest $3=test targets, one per line
       n="${#only[@]}"
       run_step "unit tests pass ($n classes the change reaches)" "$STEP_TO" xcodebuild test -scheme "$scheme" \
         -destination "$dest" -derivedDataPath "$DD" CODE_SIGNING_ALLOWED=NO "${only[@]}"
-      xctest_full_check register "$scheme" "$dest"
+      xctest_no_test_action "$scheme"
+      if xctest_last_no_test_action; then xctest_full_check retire
+      else xctest_full_check register "$scheme" "$dest"; fi
       ;;
   esac
 }
+
+# A fix round chooses its tests by what changed since the tree the previous round verified, not since
+# the task's base: in Night Shift, 27 fix rounds (8–19 Dec) re-ran every test the whole task reached,
+# 14.8 hours, for fixes of a few lines. What the task as a whole owes is not lost: a round that ran a
+# selection registered the whole suite as a final check (shell_full_check, xctest_full_check), and a
+# later round never retires it on its own smaller change. The tree is the working tree as it was when
+# this round began — staged, unstaged and new files included (a throwaway index; the repository's own
+# index is not touched) — kept per run and base. No snapshot, a different run or base, a folder that
+# is not its repository's top: the selection is from the base, as before. SUPERVISOR_FIX_ROUND_SELECT=0
+# turns it off.
+SEL_FROM="$BASE_SHA"; SEL_TO=""; SEL_INCREMENTAL=0; SEL_CHANGED=""; VERIFY_TREE=""
+verify_tree_now() {   # → the tree id of the project's working tree as it is now, or nothing
+  local idx top
+  top="$(git -C "$PROJ" rev-parse --show-toplevel 2>/dev/null)" || return 0
+  [ "$(cd "$top" 2>/dev/null && pwd -P)" = "$(cd "$PROJ" 2>/dev/null && pwd -P)" ] || return 0
+  idx="$(mktemp "${TMPDIR:-/tmp}/verify-index.XXXXXX")" || return 0
+  rm -f "$idx"
+  if GIT_INDEX_FILE="$idx" git -C "$PROJ" read-tree HEAD 2>/dev/null \
+     && GIT_INDEX_FILE="$idx" git -C "$PROJ" add -A . 2>/dev/null; then
+    GIT_INDEX_FILE="$idx" git -C "$PROJ" write-tree 2>/dev/null
+  fi
+  rm -f "$idx" "$idx.lock" 2>/dev/null
+}
+if [ "$FINAL_MODE" = 0 ] && [ -d "$IDIR" ] && [ -n "$BASE_SHA" ]; then
+  VERIFY_TREE="$(verify_tree_now)"
+  _snap="$IDIR/verify-snapshot.json"
+  if [ -n "$VERIFY_TREE" ] && [ "${VROUND:-1}" -ge 2 ] 2>/dev/null && [ "${SUPERVISOR_FIX_ROUND_SELECT:-1}" != 0 ] \
+     && [ -s "$_snap" ] && jq -e --arg b "$BASE_SHA" --arg p "$PROJ" --arg run "$(check_reuse_run_id "$IDIR")" \
+          '.base_sha == $b and .project == $p and (.run_id // "") == $run' "$_snap" >/dev/null 2>&1; then
+    _prev_tree="$(jq -r '.tree // empty' "$_snap")"
+    if [ -n "$_prev_tree" ] && git -C "$PROJ" cat-file -e "$_prev_tree^{tree}" 2>/dev/null; then
+      SEL_FROM="$_prev_tree"; SEL_TO="$VERIFY_TREE"; SEL_INCREMENTAL=1
+      SEL_CHANGED="$(git -C "$PROJ" diff --no-renames --name-only "$SEL_FROM" "$SEL_TO" 2>/dev/null | sort -u)"
+    fi
+  fi
+fi
 
 STACKS="$(detect_stacks "$PROJ")"
 ran_any=0
@@ -295,7 +392,10 @@ if echo " $STACKS " | grep -q ' ios-native '; then
   #   scripts bundled into the app — and `xcodebuild test` builds what it tests anyway. Only a folder
   #   with no change, or only prose, skips them (`nothing_testable_changed`).
   native_build=0; native_test=0
-  if [ "$NOBASE" != 1 ] && should_build '\.swift$|\.xcodeproj|\.xcworkspace|Package\.swift|\.plist$|\.xcassets'; then
+  # Only a file the app is built from builds it (lib/xctest-select.py --builds reads the project's own
+  # list): a Swift script of the website is no reason to build Bulava.
+  if [ "$NOBASE" != 1 ] && should_build '\.swift$|\.xcodeproj|\.xcworkspace|Package\.swift|\.plist$|\.xcassets' \
+     && [ "$( { git -C "$PROJ" diff "$BASE_SHA" --name-only 2>/dev/null; worker_untracked "$PROJ" "$IDIR"; } | python3 "$BIN_DIR/lib/xctest-select.py" --builds "$PROJ" 2>/dev/null || echo yes)" != no ]; then
     native_build=1
   fi
   [ "$UNTESTED" != 1 ] && native_test=1
@@ -307,7 +407,8 @@ if echo " $STACKS " | grep -q ' ios-native '; then
     add_criterion "app builds" "xcodebuild build" 127 "" inconclusive "tool not found: xcodebuild"
     [ "$native_build" = 0 ] && add_criterion "unit tests pass" "xcodebuild test" 127 "" inconclusive "tool not found: xcodebuild"
   else
-    scheme="$(cd "$PROJ" && xcodebuild -list -json 2>/dev/null | jq -r '(.project // .workspace) as $c | (($c.schemes) // []) as $all | (($all | map(select(. == ($c.name // ""))) | first) // ($all | map(select(endswith("-Package") | not)) | first) // ($all | first) // empty)' 2>/dev/null)"
+    # The project's own scheme with tests, never a package dependency's (lib/xcode-scheme.py).
+    scheme="$(cd "$PROJ" && xcodebuild -list -json 2>/dev/null | python3 "$BIN_DIR/lib/xcode-scheme.py" "$PROJ" 2>/dev/null)"
     if [ -n "$scheme" ]; then
       settings="$(cd "$PROJ" && xcodebuild -scheme "$scheme" -showBuildSettings 2>/dev/null)"
       sdk="$(printf '%s\n' "$settings" | awk -F' = ' '/[[:space:]]SDKROOT[[:space:]]*=/{print $2; exit}')"
@@ -426,7 +527,9 @@ fi
 #    step passes when nothing else is red. That is what "pre-existing" is allowed to mean here —
 #    the base showing it — not the worker's word for it.
 _shell_changed=""      # files changed since base (tracked + untracked), or "?" when unknown
-if [ -n "$BASE_SHA" ] && git -C "$PROJ" cat-file -e "$BASE_SHA" 2>/dev/null; then
+if [ "$SEL_INCREMENTAL" = 1 ]; then
+  _shell_changed="$SEL_CHANGED"   # a fix round: since the tree the previous round verified
+elif [ -n "$BASE_SHA" ] && git -C "$PROJ" cat-file -e "$BASE_SHA" 2>/dev/null; then
   _shell_changed="$( { git -C "$PROJ" diff "$BASE_SHA" --name-only 2>/dev/null;
                        worker_untracked "$PROJ" "$IDIR"; } | sort -u)"
 else
@@ -451,7 +554,7 @@ base_worktree() {
 # is affected, and the caller runs everything.
 changed_functions() {   # $1 = repo-relative file
   local diff hunks fns tops vars users=""
-  diff="$(git -C "$PROJ" diff -U0 "$BASE_SHA" -- "$1" 2>/dev/null)"
+  diff="$(git -C "$PROJ" diff -U0 "$SEL_FROM" ${SEL_TO:+"$SEL_TO"} -- "$1" 2>/dev/null)"
   hunks="$(printf '%s\n' "$diff" | grep '^@@' || true)"
   [ -n "$hunks" ] || { printf ''; return 0; }
   # A changed line at column zero is outside every function body — a top-level statement, an export,
@@ -632,7 +735,9 @@ for _tdir in tests engine/tests; do
   # A selection owes the whole folder at the end; every test of it, green, settles that.
   case "${SHELL_SELECT_NOTE:-}" in
     *"selected by reference"*) shell_full_check register "$_tdir" ;;
-    "all tests"*) [ -z "$_failed" ] && shell_full_check retire "$_tdir" ;;
+    # The whole folder ran: green settles it; red stays owed until a whole run is green, so a later
+    # fix round that changes something else cannot leave the failure behind unseen.
+    "all tests"*) if [ -z "$_failed" ]; then shell_full_check retire "$_tdir"; else shell_full_check register "$_tdir"; fi ;;
   esac
   if [ -z "$_failed" ]; then
     add_criterion "shell suite passes ($_tdir)" "bash tests" 0 "$_log" pass "$_note" "$(( $(now_ms) - _sh_t0 ))"
@@ -687,8 +792,8 @@ check_line_about() {   # $1=one line of checks.jsonl  $2=repository → 0 when t
   local line="$1" d="$2" cmd
   printf '%s' "$line" | jq -e --arg d "$d" \
     '((.cwd // "") == $d) or ((.cwd // "") | startswith($d + "/"))' >/dev/null 2>&1 && return 0
-  # The repository's path in the command, ending where a path ends — so …/omnis does not claim a
-  # command that only names …/omnis-oex-plugin.
+  # The repository's path in the command, ending where a path ends — so …/courses does not claim a
+  # command that only names …/courses-plugin.
   cmd="$(printf '%s' "$line" | jq -r '(.argv // []) | map(tostring) | join(" ")' 2>/dev/null) "
   case "$cmd" in
     *"$d/"*|*"$d "*|*"$d\""*|*"$d'"*|*"$d;"*|*"$d&"*|*"$d|"*|*"$d)"*) return 0 ;;
@@ -794,9 +899,17 @@ if [ -f "$CHECKS_FILE" ]; then
     fi
     _crit="$(printf '%s' "$_line" | jq -r '.criterion // empty' 2>/dev/null)"
     [ -n "$_crit" ] || continue
-    # A --final check runs in the final pass only, and only it runs there.
+    # A --final check runs in the final pass only, and only it runs there — with the checks a fix
+    # round carried (lib/check-reuse.sh: owed), which run on the tree about to be accepted.
     _fin="$(printf '%s' "$_line" | jq -r 'if .final == true then 1 else 0 end' 2>/dev/null)"
-    [ "${_fin:-0}" = "$FINAL_MODE" ] || continue
+    _always="$(printf '%s' "$_line" | jq -r '.always // false' 2>/dev/null)"
+    _owed=0
+    if [ "$FINAL_MODE" = 1 ] && [ "${_fin:-0}" = 0 ]; then
+      [ -d "$IDIR" ] && check_owed_has "$IDIR" "$(check_reuse_id "$_line")" || continue
+      _owed=1
+    else
+      [ "${_fin:-0}" = "$FINAL_MODE" ] || continue
+    fi
     _argv=()
     while IFS= read -r -d '' _a; do _argv+=("$_a"); done < <(
       printf '%s' "$_line" | jq -j '.argv[]? | . + "\u0000"' 2>/dev/null)
@@ -813,24 +926,26 @@ if [ -f "$CHECKS_FILE" ]; then
     # mean what they meant when it was written); anything else runs in the project, as it always did.
     _rundir="$(check_run_dir "$_line" "$PROJ" "$IDIR")"
     # What it reads, and the digests of those trees before it runs. A pass from an earlier round of
-    # this run, on the same inputs, stands (lib/check-reuse.sh); never in the final pass, never for a
-    # check registered --always, never in a folder with no base.
+    # this run, on the same inputs, stands (lib/check-reuse.sh); a final check's own pass never does,
+    # nor a check registered --always, nor one in a folder with no base.
     _rid=""; _rdig=""; _rinputs=()
-    if [ "$FINAL_MODE" = 0 ] && [ -d "$IDIR" ]; then
+    if [ -d "$IDIR" ]; then
       while IFS= read -r _ri; do [ -n "$_ri" ] && _rinputs+=("$_ri"); done < <(check_reuse_inputs "$_line" "$PROJ" "$IDIR" "$_rundir")
       [ "${#_rinputs[@]}" -gt 0 ] && { _rdig="$(check_reuse_digests "${_rinputs[@]}" 2>/dev/null)" || _rdig=""; }
-      if check_reuse_on && [ -n "$BASE_SHA" ] && [ -n "$_rdig" ] \
-         && [ "$(printf '%s' "$_line" | jq -r '.always // false' 2>/dev/null)" != true ]; then
+      if check_reuse_on && [ -n "$BASE_SHA" ] && [ -n "$_rdig" ] && [ "$_always" != true ]; then
         _rid="$(check_reuse_id "$_line")"
       fi
-      if [ -n "$_rid" ] && _rrec="$(check_reuse_find "$IDIR" "$_rid" "$BASE_SHA" "$_rdig")"; then
+      _cmdline="$(printf '%s' "$_line" | jq -r '(.argv // []) | map(tostring) | join(" ")')"
+      if [ -n "$_rid" ] && [ "$_fin" = 0 ] && _rrec="$(check_reuse_find "$IDIR" "$_rid" "$BASE_SHA" "$_rdig")"; then
         _rround="$(printf '%s' "$_rrec" | jq -r '.round // empty')"
         _rwhen="$(printf '%s' "$_rrec" | jq -r '.at | strftime("%Y-%m-%d %H:%M UTC")' 2>/dev/null)"
         _rnames="$(printf '%s' "$_rdig" | jq -r 'keys | map(split("/") | last) | join(", ")')"
-        add_criterion "$_crit" "$(printf '%s' "$_line" | jq -r '(.argv // []) | map(tostring) | join(" ")')" 0 \
+        add_criterion "$_crit" "$_cmdline" 0 \
           "$(printf '%s' "$_rrec" | jq -r '.log')" pass \
           "not re-run: passed${_rround:+ in round $_rround}${_rwhen:+ at $_rwhen}, and nothing it reads has changed since ($_rnames: same tree)" \
           0 "$(printf '%s' "$_rrec" | jq -c '{reused:{round:(.round // null), at:.at, duration_ms:(.duration_ms // null), inputs:.inputs, log:.log}}')"
+        # It passed on the very tree it would run on: nothing is owed for it.
+        check_owed_clear "$IDIR" "$_rid"
         # Counts for the repositories it is about, as a pass that ran would.
         if [ -n "$_x_by_checks" ]; then
           while IFS= read -r _xd; do
@@ -842,6 +957,25 @@ EOF_BYCHECKS_R
         fi
         continue
       fi
+      # A fix round (a round after the first reading): a pass of this run is carried even though the
+      # fixes moved the trees, and the check is owed before acceptance. A new check has no pass, a
+      # failed one lost its pass, an --always one has no id: those run.
+      if [ "$FINAL_MODE" = 0 ] && [ -n "$_rid" ] && [ "${VROUND:-1}" -ge 2 ] 2>/dev/null \
+         && [ "${SUPERVISOR_FIX_ROUND_CARRY:-1}" = 1 ] && _rrec="$(check_reuse_find_carried "$IDIR" "$_rid" "$BASE_SHA")"; then
+        _rround="$(printf '%s' "$_rrec" | jq -r '.round // empty')"
+        add_criterion "$_crit" "$_cmdline" 0 "$(printf '%s' "$_rrec" | jq -r '.log')" pass \
+          "carried: passed${_rround:+ in round $_rround}; not re-run in this fix round although the code changed — it runs on the final tree before the work is accepted" \
+          0 "$(printf '%s' "$_rrec" | jq -c '{carried:{round:(.round // null), at:.at, log:.log}}')"
+        check_owed_mark "$IDIR" "$_rid" "$_line"
+        continue
+      fi
+      # A final check that failed on this very state: its failure stands, with its log.
+      if [ "$FINAL_MODE" = 1 ] && [ "$_fin" = 1 ] && [ -n "$_rid" ] && _frec="$(check_fail_find "$IDIR" "$_rid" "$BASE_SHA" "$_rdig")"; then
+        add_criterion "$_crit" "$_cmdline" "$(printf '%s' "$_frec" | jq -r '.exit_code // 1')" "$(printf '%s' "$_frec" | jq -r '.log')" fail \
+          "not re-run: failed at $(printf '%s' "$_frec" | jq -r '.at | strftime("%Y-%m-%d %H:%M UTC")' 2>/dev/null) on this same state (the trees it reads have not changed); it runs again once they change, or every time if registered with --always (it depends on something outside the repositories)" \
+          0 "$(printf '%s' "$_frec" | jq -c '{failed_before:{at:.at, log:.log}}')"
+        continue
+      fi
     fi
     # A result is about the trees it ran on. When they moved while it ran, it proves nothing about
     # either: it runs once more on the trees as they are, and if they move again it is inconclusive.
@@ -849,6 +983,17 @@ EOF_BYCHECKS_R
     for _rtry in 1 2; do
       LAST_STEP_LOG=""
       STEP_DIR="$_rundir"; run_step "$_crit" "$_to" "${_argv[@]}"; unset STEP_DIR
+      # A registered XCTest run (the full suite the engine owes, or the worker's own) reads the same
+      # "no test action" as a round does: nothing was tested, nothing failed.
+      if [ "${_argv[0]}" = xcodebuild ]; then
+        xctest_no_test_action "$(printf '%s\n' "${_argv[@]}" | grep -A1 -x -- -scheme | tail -n 1)"
+      fi
+      # The final pass runs once, whatever moves (the gate checks the tree after it, and an edit made
+      # by a final check is refused there); its result is kept below only when nothing moved.
+      if [ "$FINAL_MODE" = 1 ]; then
+        [ -n "$_rdig" ] && [ "$(check_reuse_digests "${_rinputs[@]}" 2>/dev/null)" != "$_rdig" ] && _rmoved=1
+        break
+      fi
       [ -n "$_rdig" ] || break
       _rafter="$(check_reuse_digests "${_rinputs[@]}" 2>/dev/null)" || _rafter=""
       [ "$_rafter" = "$_rdig" ] && break
@@ -861,11 +1006,26 @@ EOF_BYCHECKS_R
           | paste -sd, -)"
       break
     done
+    # It ran: a pass on these trees settles what it owed. A failure keeps it owed — whatever way the
+    # gate then goes, the work is not accepted until it passes on the final tree.
+    if [ "$(last_criterion_status)" = pass ] && [ "$_rmoved" = 0 ]; then
+      check_owed_clear "$IDIR" "$(check_reuse_id "$_line")"
+    fi
+    # A final check's failure on trees that stood still is kept, so the same state is not run again.
+    if [ "$FINAL_MODE" = 1 ] && [ -n "$_rid" ] && [ "$_fin" = 1 ]; then
+      if [ "$_rmoved" = 0 ] && [ "$(last_criterion_status)" = fail ] && [ -n "$LAST_STEP_LOG" ] && [ -f "$LAST_STEP_LOG" ]; then
+        check_fail_store "$IDIR" "$_rid" "$(jq -nc --arg b "$BASE_SHA" --argjson d "$_rdig" --argjson at "$(date +%s)" \
+            --argjson ec "$(printf '[%s]' "$CRIT_JSON" | jq '.[-1].exit_code // 1')" --arg run "$(check_reuse_run_id "$IDIR")" \
+            '{base_sha:$b, run_id:$run, inputs:$d, at:$at, exit_code:$ec}')" "$LAST_STEP_LOG" || true
+      else
+        check_fail_forget "$IDIR" "$_rid"
+      fi
+    fi
     # Kept for the next round only when it passed on trees that stood still.
     if [ -n "$_rid" ]; then
       if [ "$_rmoved" = 0 ] && [ "$(last_criterion_status)" = pass ] && [ -n "$LAST_STEP_LOG" ] && [ -f "$LAST_STEP_LOG" ]; then
         check_reuse_store "$IDIR" "$_rid" "$(jq -nc --arg b "$BASE_SHA" --argjson d "$_rdig" \
-            --arg r "${VERIFY_ROUND:-}" --argjson at "$(date +%s)" \
+            --arg r "${VROUND:-}" --argjson at "$(date +%s)" \
             --argjson ms "$(printf '[%s]' "$CRIT_JSON" | jq '.[-1].duration_ms // null')" \
             --arg c "$_crit" --arg run "$(check_reuse_run_id "$IDIR")" \
             '{criterion:$c, base_sha:$b, run_id:$run, inputs:$d, at:$at, duration_ms:$ms} + (if $r == "" then {} else {round:($r|tonumber? // $r)} end)')" \
@@ -915,6 +1075,13 @@ done <<EOF_ELSEWHERE
 $ELSEWHERE_LIST
 EOF_ELSEWHERE
 UNTOUCHED_JSON=false; [ "$UNTESTED" = 1 ] && UNTOUCHED_JSON=true
+
+# What this round verified, for the next fix round to choose from (see SEL_INCREMENTAL above).
+if [ "$FINAL_MODE" = 0 ] && [ -n "$VERIFY_TREE" ] && [ -d "$IDIR" ]; then
+  jq -nc --arg t "$VERIFY_TREE" --arg b "$BASE_SHA" --arg p "$PROJ" --arg run "$(check_reuse_run_id "$IDIR")" \
+    --arg r "${VROUND:-}" '{tree:$t, base_sha:$b, project:$p, run_id:$run, round:$r}' > "$IDIR/verify-snapshot.json.tmp" 2>/dev/null \
+    && mv -f "$IDIR/verify-snapshot.json.tmp" "$IDIR/verify-snapshot.json"
+fi
 
 EVIDENCE_JSON="$EVIDENCE_DIR/evidence.json"
 HEAD_SHA="$(resolve_base_sha "$PROJ")"

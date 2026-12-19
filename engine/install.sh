@@ -150,7 +150,8 @@ hooks = s.setdefault("hooks", {})
 hooks["PreToolUse"] = [e for e in hooks.get("PreToolUse", [])
                        if "answer-question.sh" not in json.dumps(e)
                        and "write-gate.sh" not in json.dumps(e)
-                       and "control-guard.sh" not in json.dumps(e)]
+                       and "control-guard.sh" not in json.dumps(e)
+                       and "command-time.sh" not in json.dumps(e)]
 hooks["PostToolUse"] = [e for e in hooks.get("PostToolUse", [])
                         if "control-guard.sh" not in json.dumps(e)]
 hooks["Stop"] = [e for e in hooks.get("Stop", []) if "review-gate.sh" not in json.dumps(e)]
@@ -191,7 +192,9 @@ worker = {"hooks": {
         # very worker those files exist to hold, with one redirection.
         {"matcher": "Bash", "hooks": [
             {"type": "command", "command": cmd("hooks/write-gate.sh"), "timeout": 30},
-            {"type": "command", "command": cmd("hooks/control-guard.sh"), "timeout": 30}]},
+            {"type": "command", "command": cmd("hooks/control-guard.sh"), "timeout": 30},
+            # Before a heavy command, what it has cost in this project (hooks/command-time.sh).
+            {"type": "command", "command": cmd("hooks/command-time.sh"), "timeout": 30}]},
         {"matcher": "AskUserQuestion", "hooks": [
             {"type": "command", "command": cmd("hooks/answer-question.sh"), "timeout": 21600}]},
     ],

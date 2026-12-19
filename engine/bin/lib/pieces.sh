@@ -14,8 +14,9 @@
 # review has not accepted.
 #
 # State: $idir/pieces.json
-#   {"pieces": [{"n", "title", "state": planned|open|accepted, "criteria": [...],
-#                "base_sha", "reviewed_sha", "started_at", "accepted_at"}],
+#   {"pieces": [{"n", "title", "state": planned|open|accepted|dropped, "criteria": [...],
+#                "base_sha", "reviewed_sha", "started_at", "accepted_at",
+#                "dropped_by", "dropped_quote", "dropped_at"}],      — dropped: `piece drop`, below
 #    "followups": [...], "closing": {...}}        — see "The end of the plan"
 
 # Where the plan lives: with the task when the run is an attempt of one (a server's follow-up starts a
@@ -53,9 +54,10 @@ piece_next_planned_title() { pieces_json "$1" | jq -r 'first(.pieces[] | select(
 # The ladder as lines a person and a reviewer can read.
 pieces_ladder() {   # $1=idir
   pieces_json "$1" | jq -r '.pieces[] |
-    (if .state == "accepted" then "✓" elif .state == "open" then "▶" else "·" end)
+    (if .state == "accepted" then "✓" elif .state == "open" then "▶" elif .state == "dropped" then "✗" else "·" end)
     + " \(.n). \(.title)"
     + (if .state == "accepted" then " — прийнято\(if .reviewed_sha then " (" + (.reviewed_sha[0:9]) + ")" else "" end)"
+       elif .state == "dropped" then " — винесено з задачі (рішення директора: «\(.dropped_quote // "")»)"
        elif .state == "open" then " — у роботі" else "" end)' 2>/dev/null
 }
 
@@ -235,7 +237,7 @@ piece_accept_open() {   # $1=idir $2=project dir
   pieces_json "$idir" | jq --argjson n "$n" --arg sha "$head" --arg ts "$(date '+%F %T')" \
        --arg tree "$(pieces_tree_print "$idir" "$cwd")" --arg oc "$(piece_declaration_print "$idir")" \
     '.pieces |= map(if .n == $n then .state = "accepted" | .reviewed_sha = $sha | .accepted_at = $ts else . end)
-     | if any(.pieces[]; .state != "accepted") then .
+     | if any(.pieces[]; .state != "accepted" and .state != "dropped") then .
        else .closing = {asked: 1, state: $tree, widened: ((.followups // []) | length > 0), at: $ts, piece_outcome: $oc} end' \
     | pieces_write "$idir" || { printf 'write-failed\n'; return 0; }
   next="$(piece_next_planned_title "$idir")"
@@ -394,7 +396,7 @@ pieces_tree_print() {   # $1=idir $2=project dir
 # Whether the plan is still being worked through: a piece open or planned, or its end not yet settled.
 pieces_in_progress() {   # $1=idir
   pieces_present "$1" || return 1
-  pieces_json "$1" | jq -e 'any(.pieces[]; .state != "accepted") or ((.closing // null) != null and (.closing.done // false) == false)' >/dev/null 2>&1
+  pieces_json "$1" | jq -e 'any(.pieces[]; .state != "accepted" and .state != "dropped") or ((.closing // null) != null and (.closing.done // false) == false)' >/dev/null 2>&1
 }
 
 # A message from the director delivered while the plan is in progress (bin/pipeline-deliver.sh).
@@ -503,11 +505,26 @@ pieces_followups_whole() {   # $1=idir → "— «text»" per message, oldest fi
 pieces_plan_note() {   # $1=idir
   local idir="$1" left
   pieces_in_progress "$idir" || return 0
-  left="$(pieces_json "$idir" | jq -r '[.pieces[] | select(.state != "accepted")] | if length == 0 then empty else "лишилось \(length): " + (map("«" + .title + "»") | join(", ")) end' 2>/dev/null)"
+  left="$(pieces_json "$idir" | jq -r '[.pieces[] | select(.state != "accepted" and .state != "dropped")] | if length == 0 then empty else "лишилось \(length): " + (map("«" + .title + "»") | join(", ")) end' 2>/dev/null)"
   if [ -n "$left" ]; then
     printf '🧩 У цього прогону відкритий план довгого проєкту (%s). Якщо це повідомлення додає роботу, якої в плані немає, допиши її шматками зараз — %s/piece plan "назва" … — інакше прогін закінчиться на останньому шматку плану.' "$left" "$idir"
   else
-    printf '🧩 План довгого проєкту вичерпано: усі шматки прийнято, прогін чекає твого підсумку. Якщо це повідомлення додає роботу — заплануй її шматками (%s/piece plan "назва" …) і відкрий перший; якщо ні — заяви підсумок усієї задачі.' "$idir"
+    printf '🧩 План довгого проєкту вичерпано: %s, прогін чекає твого підсумку. Якщо це повідомлення додає роботу — заплануй її шматками (%s/piece plan "назва" …) і відкрий перший; якщо ні — заяви підсумок усієї задачі.' "$(pieces_done_phrase "$idir" lower)" "$idir"
+  fi
+}
+
+# "Every piece accepted" — or, when the director took some out of the task, how many were accepted
+# and how many dropped: a plan of one accepted piece and two dropped ones is not "all three accepted".
+pieces_done_phrase() {   # $1=idir [$2=lower] → the sentence's opening
+  local a d
+  a="$(pieces_json "$1" | jq '[.pieces[] | select(.state == "accepted")] | length' 2>/dev/null)"
+  d="$(pieces_json "$1" | jq '[.pieces[] | select(.state == "dropped")] | length' 2>/dev/null)"
+  if [ "${d:-0}" -gt 0 ] 2>/dev/null; then
+    # The app reads the run's closing line by its words (RunNoteWording): this form has its own.
+    if [ -n "${2:-}" ]; then printf 'шматків прийнято: %s, винесено директором: %s' "${a:-0}" "$d"
+    else printf 'Усі шматки плану прийнято або винесено директором (прийнято %s, винесено %s)' "${a:-0}" "$d"; fi
+  else
+    if [ -n "${2:-}" ]; then printf 'усі шматки прийнято'; else printf 'Усі шматки плану прийнято'; fi
   fi
 }
 

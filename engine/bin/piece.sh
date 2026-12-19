@@ -16,6 +16,12 @@
 #   piece resume
 #       Bring back the plan the engine set aside when a message was taken for a new task — every
 #       piece as it was, with its own base and criteria — and go on with it.
+#   piece drop "назва" --by <id повідомлення>
+#       Take a planned piece out of the plan because the director took it out of the task: only a
+#       planned piece (an open one is finished or reviewed, an accepted one stays), and only on the
+#       word of one of his messages received during the plan — its id, as `piece status` lists them.
+#       The piece shows as dropped with his words; when no planned piece is left the plan ends as
+#       usual: hold the result against the task and declare it.
 #
 #   Nothing here accepts a piece. The review does, when it passes the open piece; then it sends
 #   you to the next one.
@@ -26,9 +32,9 @@ usage() { sed -n '/^# USAGE/,/^set -u/p' "$SELF" | sed 's/^# \{0,1\}//; $d'; }
 
 op="${1:-}"
 case "$op" in
-  plan|start|status|resume) shift ;;
+  plan|start|status|resume|drop) shift ;;
   ""|-h|--help) usage; [ -n "$op" ]; exit $? ;;
-  *) echo "piece: невідома дія «${op}» (plan, start, status або resume)" >&2; exit 2 ;;
+  *) echo "piece: невідома дія «${op}» (plan, start, status, resume або drop)" >&2; exit 2 ;;
 esac
 
 # The run this process belongs to — the same lookup `add-check` makes.
@@ -49,7 +55,7 @@ status)
     aside="$(ls -t "$IDIR"/dispatches/*.pieces.json 2>/dev/null | head -1)"
     if [ -n "$aside" ]; then
       echo "плану зараз немає — відкладено попередній:"
-      jq -r '.pieces[] | (if .state == "accepted" then "  ✓ " elif .state == "open" then "  ▶ " else "  · " end) + "\(.n). \(.title)"' "$aside" 2>/dev/null
+      jq -r '.pieces[] | (if .state == "accepted" then "  ✓ " elif .state == "open" then "  ▶ " elif .state == "dropped" then "  ✗ " else "  · " end) + "\(.n). \(.title)"' "$aside" 2>/dev/null
       echo "повернути: piece resume"
     else
       echo "плану ще немає: piece plan \"…\" \"…\""
@@ -57,6 +63,64 @@ status)
     exit 0
   fi
   pieces_ladder "$IDIR"
+  # His messages during the plan, with the id `piece drop --by` takes.
+  if pieces_json "$IDIR" | jq -e '(.followups // []) | length > 0' >/dev/null 2>&1; then
+    echo "повідомлення директора під час плану:"
+    pieces_json "$IDIR" | jq -r '.followups[] | "  [\(.id)] «\(.text)»"' 2>/dev/null
+  fi
+  exit 0 ;;
+
+drop)
+  title="${1:-}"; [ -n "$title" ] && shift
+  by=""
+  while [ "$#" -gt 0 ]; do
+    case "$1" in --by) by="${2:-}"; if [ "$#" -ge 2 ]; then shift 2; else shift; fi ;; *) echo "❌ незрозуміле «$1»: piece drop \"назва\" --by <id повідомлення>" >&2; exit 2 ;; esac
+  done
+  [ -n "$title" ] || { echo "❌ назви шматок: piece drop \"назва\" --by <id повідомлення>" >&2; exit 2; }
+  st="$(pieces_json "$IDIR" | jq -r --arg t "$title" 'first(.pieces[] | select(.title == $t) | .state) // empty' 2>/dev/null)"
+  case "$st" in
+    "") echo "❌ у плані немає шматка «${title}»" >&2; pieces_ladder "$IDIR" >&2; exit 2 ;;
+    open) echo "❌ «${title}» уже у роботі: відкритий шматок не знімається — доведи його й заяви результат, або напиши директору" >&2; exit 2 ;;
+    accepted) echo "❌ «${title}» уже прийнятий рев'ю — знімати нічого" >&2; exit 2 ;;
+    dropped) echo "«${title}» уже винесено"; exit 0 ;;
+  esac
+  # Only his word takes a piece out: one of his messages delivered while the plan was in progress.
+  quote="$( [ -n "$by" ] && pieces_json "$IDIR" | jq -r --arg id "$by" 'first(.followups[]? | select(.id == $id) | .text) // empty' 2>/dev/null)"
+  if [ -z "$quote" ]; then
+    if [ -n "$by" ]; then echo "❌ повідомлення директора з id «${by}» під час цього плану не було." >&2
+    else echo "❌ шматок знімається лише рішенням директора: назви його повідомлення — piece drop \"${title}\" --by <id>." >&2; fi
+    if pieces_json "$IDIR" | jq -e '(.followups // []) | length > 0' >/dev/null 2>&1; then
+      echo "його повідомлення під час плану:" >&2
+      pieces_json "$IDIR" | jq -r '.followups[] | "  [\(.id)] «\(.text)»"' >&2 2>/dev/null
+    else
+      echo "під час плану директор нічого не писав. Якщо шматок справді зайвий — спитай його (report-finding blocker)." >&2
+    fi
+    exit 2
+  fi
+  proj="$(cat "$IDIR/project" 2>/dev/null || printf '%s' "$PWD")"
+  # The plan's end compares the tree with the one the last review read: work after the last accepted
+  # piece is reviewed before the run closes (the gate's plan_tail). Dropping a piece reviews nothing,
+  # so the tree is recorded as reviewed only when it IS the last accepted piece's commit, clean, in a
+  # run of one repository; otherwise none is, and whatever came after goes through the review.
+  last="$(pieces_json "$IDIR" | jq -r '[.pieces[] | select(.state == "accepted") | .reviewed_sha // empty] | last // empty')"
+  tree=""
+  if [ -n "$last" ] && [ "$(git -C "$proj" rev-parse HEAD 2>/dev/null)" = "$last" ] \
+     && [ -z "$(git -C "$proj" status --porcelain 2>/dev/null)" ] && [ ! -s "$IDIR/extra-repos" ]; then
+    tree="$(pieces_tree_print "$IDIR" "$proj")"
+  fi
+  pieces_json "$IDIR" | jq --arg t "$title" --arg by "$by" --arg q "$(printf '%s' "$quote" | clip_utf8 300)" --arg ts "$(date '+%F %T')" \
+       --arg tree "$tree" --arg oc "$(piece_declaration_print "$IDIR")" '
+      .pieces |= map(if .title == $t then .state = "dropped" | .dropped_by = $by | .dropped_quote = $q | .dropped_at = $ts else . end)
+      # Nothing planned or open is left: the plan ends as when its last piece is accepted. A
+      # declaration made before this is the plan'"'"'s, not the whole task'"'"'s (piece_outcome).
+      | if any(.pieces[]; .state != "accepted" and .state != "dropped") or ((.closing // null) != null) then .
+        else .closing = {asked: 1, state: $tree, widened: true, at: $ts, piece_outcome: $oc} end' \
+    | pieces_write "$IDIR" || { echo "❌ не зміг записати план" >&2; exit 1; }
+  echo "«${title}» винесено з плану за рішенням директора [${by}]."
+  pieces_ladder "$IDIR"
+  if [ -z "$(piece_next_planned_title "$IDIR")" ] && [ -z "$(piece_open "$IDIR")" ]; then
+    echo "запланованих шматків більше немає: звір результат із задачею (з урахуванням його рішення) і заяви його — report-outcome."
+  fi
   exit 0 ;;
 
 resume)
@@ -115,7 +179,7 @@ plan)
           else .pieces += [{n: ((.pieces | map(.n) | max // 0) + 1), title: $title, state: "planned", criteria: []}]
           end)
       # More pieces after the last one was accepted: the plan goes on, its end is not being settled.
-      | if any(.pieces[]; .state != "accepted") then del(.closing) else . end' | pieces_task_stamp "$IDIR" | pieces_write "$IDIR" || { echo "❌ не зміг записати план" >&2; exit 1; }
+      | if any(.pieces[]; .state != "accepted" and .state != "dropped") then del(.closing) else . end' | pieces_task_stamp "$IDIR" | pieces_write "$IDIR" || { echo "❌ не зміг записати план" >&2; exit 1; }
   pieces_ladder "$IDIR"
   exit 0 ;;
 
@@ -141,6 +205,10 @@ start)
   [ -n "$base" ] || { echo "❌ у $proj ще нема жодного git-коміту, а шматок міряється від коміту. Закоміть те, що вже є (git add -A && git commit -m \"початок\"), і відкрий шматок знову." >&2; exit 1; }
   crit="$(python3 -c 'import json,sys; print(json.dumps([c.strip() for c in sys.argv[1:] if c.strip()]))' "$@")" \
     || { echo "❌ не зміг прочитати критерії" >&2; exit 1; }
+  if pieces_json "$IDIR" | jq -e --arg t "$title" 'any(.pieces[]; .title == $t and .state == "dropped")' >/dev/null 2>&1; then
+    echo "❌ «${title}» директор виніс із задачі ($(pieces_json "$IDIR" | jq -r --arg t "$title" 'first(.pieces[] | select(.title == $t)) | "[\(.dropped_by)] «\(.dropped_quote)»"')). Якщо він повернув цю роботу — назви її новим шматком: piece plan \"нова назва\"" >&2
+    exit 2
+  fi
   if pieces_json "$IDIR" | jq -e --arg t "$title" 'any(.pieces[]; .title == $t and .state == "accepted")' >/dev/null 2>&1; then
     echo "❌ «${title}» уже прийнятий. Якщо в ньому знайшовся дефект — назви новий шматок, наприклад «$title: виправити …»" >&2
     exit 2

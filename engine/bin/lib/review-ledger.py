@@ -76,7 +76,9 @@ back, it re-asked the same thing for every round left. It is shown beside the ac
 many words, and that goes to the task's author as a question (review-gate.sh), never to the worker.
 
 The ledger file is JSON: {"items":[{"id","text","open","same_as"?}], "stall":n, "churn":n, "rounds":n, "grouped":bool,
-"repos":[{"path","reviewed_sha"}]} — the commits of the last review, for the next one's diff.
+"extra":n, "repos":[{"path","reviewed_sha"}]}. "rounds" is the fix checks the list has had — it survives a
+new attempt and a message, and the gate stops at SUPERVISOR_FIX_CHECKS of them plus "extra", the checks
+his messages added (rearm). "repos" are the commits of the last review, for the next one's diff.
 """
 import json
 import os
@@ -303,6 +305,29 @@ def run(cmd, path):
     if cmd == "reach":
         sys.stdout.write(demote(read(path)))
         return 0
+    if cmd == "worker-view":
+        # What the worker is sent back with: the answer without its advice. A numbered item tagged
+        # [related_improvement] or [pre_existing] — the reviewer's own, or one the gate made advice
+        # (rare) — is not work the worker owes, and "fix every item" beside it said it
+        # was. Its lines go, up to the next item, a blank line or a team member's header; the whole
+        # answer stays in the review record for the person.
+        adv = re.compile(r"\[(related_improvement|pre_existing)\]")
+        out, skip, gap = [], False, False
+        for ln in read(path).splitlines():
+            if NUMBERED.match(ln):
+                skip, gap = bool(adv.search(ln)), False
+            elif re.match(r"^\s*(— .+ —|[TN]\d+\s*:|STILL OPEN|STATE:|VERDICT:)", ln):
+                skip, gap = False, False
+            elif not ln.strip():
+                gap = skip            # a blank line inside advice: the advice may go on, indented
+                if skip:
+                    continue
+            elif skip and gap and not ln[:1].isspace():
+                skip, gap = False, False   # after a blank line, unindented text is the reviewer's own
+            if not skip:
+                out.append(ln)
+        sys.stdout.write("\n".join(out).rstrip() + "\n")
+        return 0
     if cmd == "spec":
         sys.stdout.write(spec_filter(read(path), decided_text(sys.argv[3] if len(sys.argv) > 3 else "")))
         return 0
@@ -323,6 +348,12 @@ def run(cmd, path):
     if cmd == "open":
         for it in counted:
             if it["open"]:
+                print("%s: %s" % (it["id"], it["text"]))
+        return 0
+    if cmd == "closed":
+        # What the list closed as fixed: a narrower case of one of them is reopened under its id.
+        for it in counted:
+            if not it["open"] and not it.get("outside"):
                 print("%s: %s" % (it["id"], it["text"]))
         return 0
     if cmd == "outside":
@@ -347,7 +378,18 @@ def run(cmd, path):
         # The same person, the same piece of work, a new word from them (reset_review_budget): the
         # open items stay, with their ids, and the no-progress counts start again.
         d["stall"], d["churn"] = 0, 0
+        # His word also buys fix checks past the limit (SUPERVISOR_FIX_CHECKS): the list is what he
+        # answered, and a parked list he wrote to gets a few more rounds, not a fresh reading.
+        try:
+            more = int(os.environ.get("SUPERVISOR_FIX_CHECKS_AFTER_MESSAGE", "2"))
+        except ValueError:
+            more = 2
+        d["extra"] = int(d.get("extra", 0)) + max(0, more)
         save(path, d)
+        return 0
+    if cmd == "fixchecks":
+        # How many fix checks the list has had, and how many past the limit his messages bought.
+        print("%d %d" % (int(d.get("rounds", 0)), int(d.get("extra", 0))))
         return 0
     if cmd == "repos":
         print(json.dumps(d.get("repos") or []))
@@ -396,6 +438,15 @@ def run(cmd, path):
                 it["open"] = False
                 it["outside"] = v[1]
                 closed.append(it["id"])
+        # A narrower case of a defect the list already closed comes back under its id: "T3: OPEN — …"
+        # for a closed T3 reopens it. A fix that did not hold is not a new defect, and the list says
+        # so: it counts as churn, as a new blocker would.
+        reopened = []
+        for it in counted:
+            # Through a duplicate too: "T2: OPEN" for T2 SAME AS T1 reopens T1 (said_open is canonical).
+            if not it["open"] and not it.get("outside") and it["id"] not in closed and it["id"] in said_open:
+                it["open"] = True
+                reopened.append(it["id"])
         n = sum(1 for it in d["items"] if it["id"].startswith("N"))
         added = []
         for t in blocking(text):
@@ -422,7 +473,7 @@ def run(cmd, path):
             d["stall"] = 0 if (closed or net) else int(d.get("stall", 0)) + 1
             if net:
                 d["churn"] = 0
-            elif added:
+            elif added or reopened:
                 d["churn"] = int(d.get("churn", 0)) + 1
         d["grouped"] = grouped_now
         d["rounds"] = int(d.get("rounds", 0)) + 1
@@ -430,7 +481,8 @@ def run(cmd, path):
         if snap:
             d["repos"] = snap
         save(path, d)
-        print(json.dumps({"was_open": len(was_open), "closed": closed, "added": added,
+        print(json.dumps({"was_open": len(was_open), "closed": closed, "added": added, "reopened": reopened,
+                          "rounds": d["rounds"], "extra": int(d.get("extra", 0)),
                           "open": [it["id"] for it in d["items"] if it["open"] and not it.get("same_as")],
                           "stall": d["stall"], "churn": int(d.get("churn", 0)), "grouped": grouped_now}))
         return 0

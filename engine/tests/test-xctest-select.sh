@@ -11,6 +11,9 @@
 #     ran the whole suite and passed retires it;
 #   - build products survive from round to round.
 set -u
+# A round chosen from the base: a fix round (VERIFY_ROUND >= 2) chooses from the previous round's
+# snapshot instead (test-cheaper-checks.sh). Not inherited from whoever runs this suite.
+unset VERIFY_ROUND VERIFY_FINAL
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 export SUPERVISOR_STATE_DIR="$(mktemp -d)"
 . "$ROOT/bin/supervisor-lib.sh"
@@ -115,18 +118,28 @@ git -C "$SYNC" add -A && git -C "$SYNC" commit -qm tools
 SBASE2="$(git -C "$SYNC" rev-parse HEAD)"
 printf 'print(2)\n' > "$SYNC/engine/bin/tool.py"; printf '<p>v3</p>\n' > "$SYNC/site/index.html"
 check "a file outside the app that a test runs by its path selects that test" \
-  '[ "$(printf "%s\n" engine/bin/tool.py | python3 "$SELECT" "$SYNC" "$SBASE2" AppTests)" = "AppTests/ToolTests" ]'
+  '[ "$(printf "%s\n" engine/bin/tool.py | python3 "$SELECT" "$SYNC" "$SBASE2" AppTests | tr "\n" " ")" = "OUTSIDE AppTests/ToolTests " ]'
 mkdir -p "$SYNC/engine/tests"; printf 'true\n' > "$SYNC/engine/tests/test-artifact.sh"
 printf 'import XCTest\nfinal class EngineTests: XCTestCase { func run(_ s: String) {} ; func testIt() { run("test-artifact.sh") } }\n' > "$SYNC/AppTests/EngineTests.swift"
 git -C "$SYNC" add -A && git -C "$SYNC" commit -qm engine-tests
 SBASE3="$(git -C "$SYNC" rev-parse HEAD)"
 printf 'false\n' > "$SYNC/engine/tests/test-artifact.sh"
 check "a script a test names only by its file name, the only file of that name, selects that test" \
-  '[ "$(printf "%s\n" engine/tests/test-artifact.sh | python3 "$SELECT" "$SYNC" "$SBASE3" AppTests)" = "AppTests/EngineTests" ]'
+  '[ "$(printf "%s\n" engine/tests/test-artifact.sh | python3 "$SELECT" "$SYNC" "$SBASE3" AppTests | tr "\n" " ")" = "OUTSIDE AppTests/EngineTests " ]'
 check "a page whose name many files share is not taken for one a test names" \
   '[ "$(printf "%s\n" site/index.html | python3 "$SELECT" "$SYNC" "$SBASE3" AppTests)" = UNTOUCHED ]'
 check "a path a test merely contains inside a longer one does not" \
   '[ "$(printf "%s\n" site/index.html | python3 "$SELECT" "$SYNC" "$SBASE2" AppTests)" = UNTOUCHED ]'
+printf '// a helper script of the website, changed\n' > "$SYNC/site/demo/shot.swift"
+check "a Swift script of the website is outside what the project builds" \
+  '[ "$(printf "%s\n" site/demo/shot.swift | python3 "$SELECT" "$SYNC" "$SBASE3" AppTests)" = UNTOUCHED ]'
+check "and builds nothing"                         '[ "$(printf "%s\n" site/demo/shot.swift | python3 "$SELECT" --builds "$SYNC")" = no ]'
+check "a Swift file of the app builds it"          '[ "$(printf "%s\n" App/Ledger.swift | python3 "$SELECT" --builds "$SYNC")" = yes ]'
+SI="$(instance_dir "$(slug_for "$SYNC")")"; mkdir -p "$SI"; printf '%s\n' "$(canon_path "$SYNC")" > "$SI/project"
+git -C "$SYNC" checkout -q -- App engine site/index.html 2>/dev/null; git -C "$SYNC" status --porcelain > /dev/null
+: > "$CALLS"; EV="$(PATH="$STUB:$PATH" "$VERIFY" "$SYNC" site-1 "$SI" "$SBASE3" 2>/dev/null)"
+check "the verifier: a change only to the website's Swift builds no app and runs no XCTest" '! grep -q xcodebuild "$CALLS"'
+check "and owes no full suite"                     '! jq -e "select(.engine == true)" "$SI/checks.jsonl" >/dev/null 2>&1'
 rm -rf "$SYNC"
 
 echo "== a round with a selection =="
@@ -192,6 +205,34 @@ printf 'struct Ledger {\n    func total() -> Int { 4 }\n}\n' > "$REPO/App/Ledger
 : > "$CALLS"
 EV="$(PATH="$STUB:$PATH" SUPERVISOR_XCTEST_SELECT=0 "$VERIFY" "$REPO" off-1 "$IDIR" "$BASE" 2>/dev/null)"
 check "SUPERVISOR_XCTEST_SELECT=0 runs the whole suite" '! grep -q -- "-only-testing" "$CALLS" && grep -q "xcodebuild test" "$CALLS"'
+
+echo "== only files outside the app changed: the tests that read them run once, at the end =="
+# Night Shift, 8–19 Dec: a change to the engine's scripts built the app and ran its tests each round,
+# because a few test classes read the scripts. Those classes are owed once before acceptance.
+git -C "$REPO" checkout -q -- .; git -C "$REPO" clean -qfd
+jq -c 'select(.engine != true)' "$CHECKS" > "$CHECKS.tmp" 2>/dev/null; mv -f "$CHECKS.tmp" "$CHECKS"
+( cd "$REPO" && mkdir -p engine && printf '#!/bin/bash\necho run\n' > engine/run.sh && printf '#!/bin/bash\necho other\n' > engine/other.sh \
+  && printf 'import XCTest\nfinal class EngineWordsTests: XCTestCase { func testWords() { _ = "engine/run.sh" } }\n' > AppTests/EngineWordsTests.swift \
+  && printf 'import XCTest\nfinal class EngineOtherTests: XCTestCase { func testOther() { _ = "engine/other.sh" } }\n' > AppTests/EngineOtherTests.swift \
+  && git add -A && git commit -qm engine )
+BASE="$(git -C "$REPO" rev-parse HEAD)"
+outside_line(){ jq -c 'select(.criterion | startswith("класи XCTest, що читають змінені файли поза застосунком"))' "$CHECKS" 2>/dev/null; }
+echo '# one' >> "$REPO/engine/run.sh"
+check "the selection says OUTSIDE and names the class"  '[ "$(sel engine/run.sh | head -1)" = OUTSIDE ] && sel engine/run.sh | grep -qx "AppTests/EngineWordsTests"'
+round out-1
+check "the round builds no app and runs no XCTest"      '! grep -q "xcodebuild" "$CALLS"'
+check "the evidence says why, and names the class"      'jq -r ".criteria[] | select(.criterion == \"unit tests pass\") | .note" "$EV" | grep -q "run once before acceptance — no app build in this round" && jq -r ".criteria[] | select(.criterion == \"unit tests pass\") | .note" "$EV" | grep -q EngineWordsTests'
+check "one final check of that class"               '[ -n "$(outside_line)" ] && outside_line | jq -e ".final == true and .engine == true and (.argv | index(\"-only-testing:AppTests/EngineWordsTests\") != null)" >/dev/null'
+check "and not the full suite"                      '! jq -e "select(.criterion == \"повний набір XCTest — один раз, перед прийняттям (рушій)\")" "$CHECKS" >/dev/null 2>&1'
+echo '# one' >> "$REPO/engine/other.sh"
+round out-2
+check "a later round adds its class to the same check"  '[ "$(outside_line | jq -c "[.argv[] | select(startswith(\"-only-testing:\"))]")" = "[\"-only-testing:AppTests/EngineOtherTests\",\"-only-testing:AppTests/EngineWordsTests\"]" ]'
+: > "$CALLS"
+EV="$(PATH="$STUB:$PATH" VERIFY_FINAL=1 "$VERIFY" "$REPO" out-final "$IDIR" "$BASE" 2>/dev/null)"
+check "the final pass runs exactly those classes"      'grep -q -- "-only-testing:AppTests/EngineWordsTests" "$CALLS" && grep -q -- "-only-testing:AppTests/EngineOtherTests" "$CALLS" && [ "$(grep -c "xcodebuild test" "$CALLS")" = 1 ]'
+printf 'struct Ledger {\n    func total() -> Int { 9 }\n}\n' > "$REPO/App/Ledger.swift"
+round out-3
+check "a change in the app: tested in the round as before, the full suite owed covers the rest" 'grep -q "only-testing:AppTests/LedgerTests" "$CALLS" && jq -e "select(.criterion == \"повний набір XCTest — один раз, перед прийняттям (рушій)\")" "$CHECKS" >/dev/null && [ -z "$(outside_line)" ]'
 
 echo "RESULT: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]

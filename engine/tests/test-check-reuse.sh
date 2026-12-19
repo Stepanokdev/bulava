@@ -8,6 +8,9 @@
 # rules: a check about an untouched repository is taken from the round it passed in, with its log;
 # everything else that could make that pass untrue runs it again.
 set -u
+# What this suite pins is a pass taken on the very tree it ran on. A fix round also carries a pass
+# across a change (owed before acceptance) — pinned in test-cheaper-checks.sh, off here.
+export SUPERVISOR_FIX_ROUND_CARRY=0
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 export SUPERVISOR_STATE_DIR="$(mktemp -d)"
 . "$ROOT/bin/supervisor-lib.sh"

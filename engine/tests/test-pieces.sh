@@ -46,6 +46,11 @@ if echo "$*" | grep -q "HANDOFF | BLOCKED"; then
   : > "$CALLED"; printf '%s\n' "${@: -1}" > "$PROMPT"
   [ -n "${FAKE_DURING:-}" ] && bash -c "$FAKE_DURING" >/dev/null 2>&1   # something that happens while the review runs
   echo "STATE: COMPLETE"; echo "VERDICT: ${FAKE_VERDICT:-PASS}"
+  # A fix check (Dec 2026: every first reading that goes back starts a list): a PASS answers its ids,
+  # as a real reviewer does — on real runs none passed one without them.
+  if [ "${FAKE_VERDICT:-PASS}" = PASS ] && printf '%s' "${@: -1}" | grep -q "FIX CHECK — this is not a first reading"; then
+    printf '%s\n' "${@: -1}" | grep -oE '^[TN][0-9]+:' | tr -d : | awk '!s[$0]++{print $0": FIXED"}'
+  fi
   if [ -n "${FAKE_HARNESS:-}" ]; then echo "1. [harness_failure] python compiles: .venv/olefile2.py — Python 2 syntax"
   elif [ "${FAKE_VERDICT:-PASS}" = FAIL ]; then echo "1. [acceptance_failure] ${FAKE_REPEAT:+[repeat] }src/a.ts — рука не тримає бластер"; fi
   exit 0

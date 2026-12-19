@@ -12,6 +12,7 @@ BIN_DIR="$(cd "$HOOK_DIR/../bin" && pwd)"
 . "$BIN_DIR/supervisor-lib.sh"
 . "$BIN_DIR/lib/review-eyes.sh"
 . "$BIN_DIR/lib/pieces.sh"
+. "$BIN_DIR/lib/check-reuse.sh"
 STATE_DIR="$SUP_STATE"
 LOG="$STATE_DIR/supervisor.log"
 MAX_ROUNDS=$SUPERVISOR_MAX_ROUNDS               # from supervisor/config.sh
@@ -116,10 +117,13 @@ case "$_pg_ceiling" in
 esac
 # A report the app's "Create report" button asked for is checked, but not for twelve rounds like
 # code: 13 Oct one report was sent back and rewritten for an hour and a half while the owner waited
-# for the bugs it described to be fixed. At its ceiling it is accepted with the reviewer's notes.
+# for the bugs it described to be fixed. At its ceiling it is accepted with the reviewer's notes, its
+# review list or not.
+APP_REPORT=0
 if [ -n "${IDIR_SCOPE:-}" ] \
    && jq -r '.task // ""' "$IDIR_SCOPE/dispatch.json" 2>/dev/null | head -1 \
       | grep -q '^\[BULAVA\] The app asks for a report'; then
+  APP_REPORT=1
   _rr="${SUPERVISOR_REPORT_MAX_ROUNDS:-3}"
   case "$_rr" in ''|*[!0-9]*|0) _rr=3 ;; esac
   [ "$_rr" -lt "$SUPERVISOR_MAX_ROUNDS_HARD" ] && SUPERVISOR_MAX_ROUNDS_HARD="$_rr"
@@ -255,7 +259,7 @@ plan_end_check() {
   if { [ -n "${_cl_print:-}" ] && [ "$(pieces_closing_print "$IDIR_SCOPE")" != "$_cl_print" ]; } \
      || [ ! -s "$IDIR_SCOPE/outcome.json" ] || ! pieces_outcome_current "$IDIR_SCOPE"; then
     log "long project: the director wrote while the run was being closed — it stays open for his message, nothing is written as accepted"
-    piece_closing_ask "🧩 Усі шматки плану прийнято, але прогін ще не закрито: директор написав, поки йшла перевірка."
+    piece_closing_ask "🧩 $(pieces_done_phrase "$IDIR_SCOPE"), але прогін ще не закрито: директор написав, поки йшла перевірка."
     exit 0
   fi
   PLAN_END_DID="${PLAN_OWN_DID:-$(pieces_json "$IDIR_SCOPE" | jq -r '.task.dispatch_id // empty' 2>/dev/null)}"
@@ -292,7 +296,10 @@ THE DIRECTOR'S LATER MESSAGES:
 $said
 
 THE ACCEPTED PIECES (title, then the criteria each was reviewed against):
-$(pieces_json "$IDIR_SCOPE" | jq -r '.pieces[] | "\(.n). \(.title)" + ([.criteria[]? | "\n   - " + .] | join(""))' 2>/dev/null | clip_utf8 6000)
+$(pieces_json "$IDIR_SCOPE" | jq -r '.pieces[] | select(.state != "dropped") | "\(.n). \(.title)" + ([.criteria[]? | "\n   - " + .] | join(""))' 2>/dev/null | clip_utf8 6000)
+$(pieces_json "$IDIR_SCOPE" | jq -r '[.pieces[] | select(.state == "dropped")] | select(length > 0)
+    | "\nPIECES THE DIRECTOR TOOK OUT OF THE TASK (planned, then dropped on his word — not missing, not owed):\n"
+      + (map("\(.n). \(.title) — his message: «\(.dropped_quote // "")»") | join("\n"))' 2>/dev/null | clip_utf8 2000)
 
 WORK DONE AFTER THE LAST ACCEPTED PIECE:
 $(if [ -n "${PLAN_TAIL_RANGES:-}" ]; then { echo "(its commits and files; the review of exactly this work has just ended with ${GUARD_VERDICT:-PASS})"; for _r in $PLAN_TAIL_RANGES; do git -C "$cwd" log --format='- %s' "$_r" 2>/dev/null | head -40; git -C "$cwd" diff --stat "${_r%%..*}" "${_r##*..}" 2>/dev/null | tail -n 20; done; } | clip_utf8 4000; else echo "(none)"; fi)
@@ -344,7 +351,7 @@ plan_covered() {
   if [ "$asked" -lt "$max" ]; then
     pieces_closing_asked "$IDIR_SCOPE" >/dev/null
     mv -f "$IDIR_SCOPE/outcome.json" "$IDIR_SCOPE/outcome.before-coverage.json" 2>/dev/null || true
-    piece_closing_ask "🧩 Усі шматки плану прийнято, але рецензент звірив план із задачею й бачить, що зроблено не все:
+    piece_closing_ask "🧩 $(pieces_done_phrase "$IDIR_SCOPE"), але рецензент звірив план із задачею й бачить, що зроблено не все:
 $PLAN_MISSING"
     exit 0
   fi
@@ -594,10 +601,31 @@ review_demote_rare() {   # $1=answer
   rm -f "$t"
   [ -n "$out" ] && printf '%s' "$out" || printf '%s' "$1"
 }
+# What the worker is sent back with: the review without its advice (lib/review-ledger.py worker-view);
+# the whole answer stays in review.json and the receipt for the person. Anything that goes wrong
+# sends the answer as it was.
+review_for_worker() {   # $1=answer
+  local t out
+  [ -n "${1:-}" ] || return 0
+  t="$(mktemp "${TMPDIR:-/tmp}/review-worker.XXXXXX")" || { printf '%s' "$1"; return 0; }
+  printf '%s\n' "$1" > "$t"
+  out="$(python3 "$BIN_DIR/lib/review-ledger.py" worker-view "$t" 2>/dev/null)" || out=""
+  rm -f "$t"
+  [ -n "$out" ] && printf '%s' "$out" || printf '%s' "$1"
+}
 # Checks the worker registered with `add-check --final`: heavy ones that run once the review passes.
 final_checks_registered() {
-  [ -n "${IDIR_SCOPE:-}" ] && [ -s "$IDIR_SCOPE/checks.jsonl" ] \
+  [ -n "${IDIR_SCOPE:-}" ] || return 1
+  # A check a fix round carried without running it is owed on the tree about to be accepted, and runs
+  # in the same final pass (bin/lib/check-reuse.sh).
+  [ -n "$(check_owed_criteria "$IDIR_SCOPE")" ] && return 0
+  [ -s "$IDIR_SCOPE/checks.jsonl" ] \
     && jq -s -e 'any(.[]; .final == true)' "$IDIR_SCOPE/checks.jsonl" >/dev/null 2>&1
+}
+# The criteria the final pass must show a result for: the --final checks and the owed ones.
+final_pass_criteria() {
+  jq -r 'select(.final == true) | .criterion' "$IDIR_SCOPE/checks.jsonl" 2>/dev/null
+  check_owed_criteria "$IDIR_SCOPE"
 }
 # Registered final checks that have not passed in THIS gate run: acceptance waits for them. Any way to
 # "passed" or "debt" — a round limit, a tool's failure banked as debt, a verifier that said nothing —
@@ -610,6 +638,7 @@ final_checks_unmet() {
 FINAL_UNMET_WHY="Фінальні перевірки не виконано або вони не пройшли — роботу не прийнято, потрібна людина"
 final_checks_names() {
   jq -r 'select(.final == true) | "  - " + .criterion' "$IDIR_SCOPE/checks.jsonl" 2>/dev/null
+  check_owed_criteria "$IDIR_SCOPE" | sed 's/^/  - /; s/$/ (carried through a fix round; runs on the final tree)/'
 }
 
 # Why a stalled review stops, in a sentence for the person (the chat and the journal's `terminal`
@@ -866,19 +895,32 @@ and follow-ups in this prompt). Work his message added to this piece has not bee
 that part in full against the piece's criteria, as a first reading would. An open item he withdrew or
 decided otherwise in so many words is answered FIXED, with his words quoted.
 "
+  _lclosed="$(python3 "$BIN_DIR/lib/review-ledger.py" closed "$LEDGER_F" 2>/dev/null)"
+  [ -n "$_lclosed" ] && _lclosed="
+CLOSED EARLIER (fixed; listed so a narrower case of one of them is not called new):
+$_lclosed
+"
+  read -r _lfc _lfx < <(python3 "$BIN_DIR/lib/review-ledger.py" fixchecks "$LEDGER_F" 2>/dev/null || echo "0 0")
+  _lcap=""
+  if [ "${SUPERVISOR_FIX_CHECKS:-3}" -gt 0 ] 2>/dev/null; then
+    _lcap=" This is fix check $(( ${_lfc:-0} + 1 )) of $(( SUPERVISOR_FIX_CHECKS + ${_lfx:-0} )); after the last one, whatever is still open goes to the director, not back to the worker."
+  fi
   FIXCHECK_BLOCK="
-FIX CHECK — this is not a first reading. A team of specialist reviewers has already read this change
-in full and sent it back. This round:
+FIX CHECK — this is not a first reading. This change has already been read in full and sent back.${_lcap}
+This round:
   1. check each open item below, by its id;
   2. check whether the changes made since then broke something that worked ([regression_from_patch]).
 OPEN ITEMS (stable ids; every one must be answered):
-${_lopen:-(none: the team passed the change, but the machine checks in the evidence below failed — check those)}
-${_lsince}
+${_lopen:-(none: the review passed the change, but the machine checks in the evidence below failed — check those)}
+${_lclosed}${_lsince}
 Right after the header lines, answer every id above on a line of its own, exactly:
   T1: FIXED
   T2: OPEN — what is still wrong and what done looks like
   T3: SAME AS T1        (when two ids are one defect described twice; answer it under T1)
 An id you do not answer counts as still open. VERDICT: PASS needs every id FIXED.
+A narrower case, another input or another place of a defect already on the list — open or closed
+earlier — is that defect, not a new one: answer it under its id as OPEN (for example «T4: OPEN — the
+same check still lets a 12 MBps source confirm 12 GBps»). A closed id answered OPEN is reopened.
 ${_lgroup}${_lkept}Then, only if there are any, a numbered list of NEW defects — ones not on the list above. A new defect
 blocks only if a person meets it on the ordinary path of this task or it loses their data — and that
 holds for what the fixes introduced too: a fix that breaks the ordinary path is [regression_from_patch],
@@ -965,6 +1007,8 @@ run_final_checks() {
   [ -n "$PLAIN_SNAPSHOT" ] || plain_snapshot_take
   gate_event gate.verify running "Рев'ю прийняло роботу — виконую фінальні перевірки"
   _fout="$(mktemp "${TMPDIR:-/tmp}/final-checks.XXXXXX")"
+  # What must show a result, read before the pass: running an owed check settles (removes) its mark.
+  _fcrits="$(final_pass_criteria | awk 'NF && !seen[$0]++')"
   ( VERIFY_FINAL=1 "$BIN_DIR/verify.sh" "$cwd" "$session_id-final" "${IDIR_SCOPE:-}" "$BASE_SHA" >"$_fout" 2>>"$CODEX_LOG" ) &
   _fpid=$!; _fstart=$(date +%s); _fbeat=$_fstart
   while kill -0 "$_fpid" 2>/dev/null; do
@@ -1011,7 +1055,7 @@ run_final_checks() {
     else
       _funread=$((_funread + 1))
     fi
-  done < <(jq -r 'select(.final == true) | .criterion' "$IDIR_SCOPE/checks.jsonl" 2>/dev/null)
+  done <<< "$_fcrits"
   log "final checks: ${_fst:-no evidence} (${_fev:-none}); passed ${_fpass:-0}, failed ${_fran_fail:-0}, unreadable ${_funread:-0}"
   if [ "$_freg" -gt 0 ] && [ "$_fpass" -eq "$_freg" ]; then
     gate_event gate.verify done "Фінальні перевірки пройшли"
@@ -1024,13 +1068,15 @@ run_final_checks() {
     return 0
   elif [ "${_fran_fail:-0}" -gt 0 ]; then
     gate_event gate.verify failed "Фінальні перевірки не пройшли — роботу повернуто"
-    _ffail="$(jq -r '.criteria[]? | select(.status != "pass") | "\(.criterion) (\(.status), exit \(.exit_code)): \(.artifact)"' "$_fev" 2>/dev/null | head -5 | tr '\n' ';' | sed 's/;$//')"
+    # A check whose failure stands from an earlier pass on this same state says so, and what runs it again.
+    _ffail="$(jq -r '.criteria[]? | select(.status != "pass") | "\(.criterion) (\(.status), exit \(.exit_code)): \(.artifact)"
+        + (if .failed_before then " — \(.note)" else "" end)' "$_fev" 2>/dev/null | head -5 | tr '\n' ';' | sed 's/;$//')"
     _flogs="$(jq -r '.criteria[]? | select(.status != "pass") | .artifact' "$_fev" 2>/dev/null \
       | while read -r f; do [ -f "$f" ] && { echo "----- $f -----"; tail -n 40 "$f"; }; done)"
     verify_status=fail
     review="${review:-}
 
-[FINAL CHECKS] The work was about to be accepted; the heavy checks registered with add-check --final then ran:
+[FINAL CHECKS] The work was about to be accepted; the heavy checks registered with add-check --final, and the checks a fix round carried without running, were checked on the final tree (one that already failed on this same state is not run again: its failure and log stand):
 1. [acceptance_failure] Final check not passed: ${_ffail}. Fix what it reports and finish again. REACH: ordinary
 ${_flogs}"
     return 1
@@ -1317,7 +1363,13 @@ mark_done() {  # $1 = disposition, [$2] = why, in a sentence the person reads
   [ "$disposition" = passed ] && guard_before_accept
   { [ "$disposition" = passed ] || [ "$disposition" = debt ]; } && plan_end_check
   _lo="$(ledger_open_ids)"
-  if [ "$disposition" = debt ] && [ -n "$_lo" ]; then
+  # Parked for him with the list open: said beside the list, so his next message keeps it however
+  # that message arrives (a live send clears `done` before the budget is reset).
+  if [ "$disposition" = needs-user ] && [ -n "$_lo" ] && [ -n "${LEDGER_KEY:-}" ]; then
+    : > "$STATE_DIR/ledger-parked-$LEDGER_KEY" 2>/dev/null || true
+  fi
+  # A report the app asked for is the exception: at its ceiling it is accepted with the notes.
+  if [ "$disposition" = debt ] && [ -n "$_lo" ] && [ "${APP_REPORT:-0}" = 0 ]; then
     disposition=needs-user
     why="Рев'ю зупинилось з відкритими пунктами: $_lo"
     log "debt with review items still open ($_lo) — settled as needs-user"
@@ -1595,7 +1647,7 @@ if [ -n "${IDIR_SCOPE:-}" ] && [ "${PLAIN_RUN:-0}" = 0 ] && [ -n "$(pieces_closi
     elif ! pieces_outcome_current "$IDIR_SCOPE"; then
       log "long project: the declared outcome is older than the director's last message — set aside, the worker is asked again"
       mv -f "$IDIR_SCOPE/outcome.json" "$IDIR_SCOPE/outcome.before-followup.json" 2>/dev/null || true
-      piece_closing_ask "🧩 Усі шматки плану прийнято, але прогін ще не закрито: директор написав після того, як ти заявив підсумок."
+      piece_closing_ask "🧩 $(pieces_done_phrase "$IDIR_SCOPE"), але прогін ще не закрито: директор написав після того, як ти заявив підсумок."
       exit 0
     fi
   fi
@@ -1650,7 +1702,7 @@ if [ -n "${IDIR_SCOPE:-}" ] && [ "${PLAIN_RUN:-0}" = 0 ] && [ -n "$(pieces_closi
     if [ "$_cl_asked" -lt "$_cl_max" ]; then
       pieces_closing_asked "$IDIR_SCOPE" >/dev/null
       mv -f "$IDIR_SCOPE/outcome.json" "$IDIR_SCOPE/outcome.before-verify.json" 2>/dev/null || true
-      jq -n --arg reason "🧩 Усі шматки плану прийнято, але збірка або перевірки всього прогону (від початку роботи, а не від останнього шматка) не пройшли, тож прогін не закрито. Виправ і заяви підсумок усієї задачі знову:
+      jq -n --arg reason "🧩 $(pieces_done_phrase "$IDIR_SCOPE"), але збірка або перевірки всього прогону (від початку роботи, а не від останнього шматка) не пройшли, тож прогін не закрито. Виправ і заяви підсумок усієї задачі знову:
   ${IDIR_SCOPE}/report-outcome succeeded_changes \"підсумок\"
 
 Що не пройшло:
@@ -1669,9 +1721,22 @@ $unproven"
   plan_close() {
     plan_end_check
     plan_evidence
-    emit_review_json COMPLETE PASS passed "План виконано: усі шматки прийнято ($_cl_total). $(jq -r '.summary // ""' "$IDIR_SCOPE/outcome.json" 2>/dev/null | clip_utf8 1500)"
-    gate_event gate.piece accepted "План виконано: усі шматки прийнято ($_cl_total)"
-    mark_done passed "План виконано: усі шматки прийнято ($_cl_total)"
+    # Each sentence written out whole: the app reads the run's closing line by its words
+    # (RunNoteWording), and so does its scan of this script.
+    local _cl_acc _cl_drop _cl_line
+    _cl_acc="$(pieces_json "$IDIR_SCOPE" | jq '[.pieces[] | select(.state == "accepted")] | length' 2>/dev/null)"
+    _cl_drop="$(pieces_json "$IDIR_SCOPE" | jq '[.pieces[] | select(.state == "dropped")] | length' 2>/dev/null)"
+    if [ "${_cl_drop:-0}" -gt 0 ] 2>/dev/null; then
+      _cl_line="План виконано: шматків прийнято: $_cl_acc, винесено директором: $_cl_drop ($_cl_total)"
+      emit_review_json COMPLETE PASS passed "$_cl_line. $(jq -r '.summary // ""' "$IDIR_SCOPE/outcome.json" 2>/dev/null | clip_utf8 1500)"
+      gate_event gate.piece accepted "План виконано: шматків прийнято: $_cl_acc, винесено директором: $_cl_drop ($_cl_total)"
+      mark_done passed "План виконано: шматків прийнято: $_cl_acc, винесено директором: $_cl_drop ($_cl_total)"
+    else
+      _cl_line="План виконано: усі шматки прийнято ($_cl_total)"
+      emit_review_json COMPLETE PASS passed "$_cl_line. $(jq -r '.summary // ""' "$IDIR_SCOPE/outcome.json" 2>/dev/null | clip_utf8 1500)"
+      gate_event gate.piece accepted "План виконано: усі шматки прийнято ($_cl_total)"
+      mark_done passed "План виконано: усі шматки прийнято ($_cl_total)"
+    fi
     exit 0
   }
   # Work after the last accepted piece is reviewed as an ordinary run measured from that piece's
@@ -1724,7 +1789,7 @@ $unproven"
       if [ "$_cl_asked" -lt "$_cl_max" ]; then
         pieces_closing_asked "$IDIR_SCOPE" >/dev/null
         log "long project: plan finished, stop without the whole task's outcome ($_cl_asked) — asked again"
-        piece_closing_ask "🧩 Усі шматки плану прийнято, але прогін ще не закрито: ти зупинився, не сказавши, чи задачу виконано повністю."
+        piece_closing_ask "🧩 $(pieces_done_phrase "$IDIR_SCOPE"), але прогін ще не закрито: ти зупинився, не сказавши, чи задачу виконано повністю."
         exit 0
       fi
       # Asked and still silent. The plan is the worker's own list, and a stop says nothing about
@@ -1853,15 +1918,27 @@ fi
 # reports. Only subagents count (`agentId:` in the transcript, settled by a task-notification with a
 # terminal status): a background shell may be a stand or a dev server that never ends. A subagent
 # whose own transcript has not moved for SUPERVISOR_BG_IDLE_SECONDS (an hour: one can sit silent
-# through a long build) is taken as gone. The waiting is bounded per run by SUPERVISOR_BG_WAIT_SECONDS;
+# through a long build) is taken as gone. Once the worker has declared its result, the worker says
+# the work is done: a subagent with nothing to show for SUPERVISOR_BG_IDLE_DECLARED_SECONDS (five
+# minutes) since — its own transcript still, or none at all — is taken as gone too. A server task
+# (17 Dec) sat 50 minutes of a 90-minute wait on a subagent after the worker had committed and
+# declared, with nothing moving. The waiting is bounded per run by SUPERVISOR_BG_WAIT_SECONDS;
 # when it runs out the worker is told so once, and the stop after that is judged as before. A
 # transcript that cannot be read counts as nothing live, which is the behaviour before this existed.
 background_agents_live() {  # $1 = transcript path → the ids of subagents still at work, one per line
   [ -s "${1:-}" ] || return 0
-  python3 - "$1" "${SUPERVISOR_BG_IDLE_SECONDS:-3600}" <<'PY' 2>/dev/null || true
+  # When the worker declared its result in this run (0: it has not).
+  local declared=0 oc="${IDIR_SCOPE:-}/outcome.json"
+  if [ -n "${IDIR_SCOPE:-}" ] && [ -s "$oc" ] \
+     && [ "$(jq -r '.run_id // ""' "$oc" 2>/dev/null)" = "$(cat "$IDIR_SCOPE/run-id" 2>/dev/null)" ]; then
+    declared="$(python3 -c 'import os, sys; print(int(os.path.getmtime(sys.argv[1])))' "$oc" 2>/dev/null || echo 0)"
+  fi
+  python3 - "$1" "${SUPERVISOR_BG_IDLE_SECONDS:-3600}" "$declared" "${SUPERVISOR_BG_IDLE_DECLARED_SECONDS:-300}" "${BG_QUIET_FILE:-/dev/null}" <<'PY' 2>/dev/null || true
 import json, os, re, sys, time
+from datetime import datetime
 path, idle = sys.argv[1], int(sys.argv[2])
-launched, settled = [], set()
+declared, idle_declared, quiet_file = int(sys.argv[3] or 0), int(sys.argv[4]), sys.argv[5]
+launched, settled, launched_at = [], set(), {}
 done = re.compile(r"<task-id>([^<]+)</task-id>.*?<status>(completed|failed|killed|stopped|cancelled|canceled|error)</status>", re.S)
 for line in open(path, errors="replace"):
     try:
@@ -1881,21 +1958,44 @@ for line in open(path, errors="replace"):
         for aid in re.findall(r"agentId: (a[0-9a-f]{8,})", text):
             if aid not in launched:
                 launched.append(aid)
+                try:
+                    launched_at[aid] = datetime.fromisoformat((r.get("timestamp") or "").replace("Z", "+00:00")).timestamp()
+                except ValueError:
+                    launched_at[aid] = 0
 subdir = os.path.join(path[:-len(".jsonl")] if path.endswith(".jsonl") else path, "subagents")
 now = time.time()
+quiet = []
 for aid in launched:
     if aid in settled:
         continue
     own = os.path.join(subdir, "agent-%s.jsonl" % aid)
     if os.path.exists(own) and now - os.path.getmtime(own) > idle:
         continue
+    # After the worker's declaration: the last sign of it (its own transcript, or its launch when it
+    # has none) older than the short wait, and the declaration itself older than that too.
+    if declared:
+        last = os.path.getmtime(own) if os.path.exists(own) else launched_at.get(aid, 0)
+        if now - last > idle_declared and now - declared > idle_declared:
+            quiet.append(aid)
+            continue
     print(aid)
+if quiet:
+    with open(quiet_file, "a") as f:
+        f.write(" ".join(quiet) + "\n")
 PY
 }
 
 if [ "${SUPERVISOR_PROFILE:-}" = server ] && [ -n "${IDIR_SCOPE:-}" ] && [ "${PLAIN_RUN:-0}" = 0 ] \
    && [ -n "${transcript:-}" ] && [ -s "$transcript" ]; then
+  BG_QUIET_FILE="$STATE_DIR/bg-quiet-$RUN_KEY"; : > "$BG_QUIET_FILE" 2>/dev/null || BG_QUIET_FILE=/dev/null
+  _bg_said_quiet() {
+    local q; q="$(tr '\n' ' ' < "$BG_QUIET_FILE" 2>/dev/null | tr -s ' ' | sed 's/ $//')"
+    [ -n "$q" ] && _bg_quiet_ids="${_bg_quiet_ids:- }$q "
+    [ -n "$q" ] && log "subagents with nothing moving for ${SUPERVISOR_BG_IDLE_DECLARED_SECONDS:-300}s after the worker declared its result ($q) — taken as finished, not waited for"
+    : > "$BG_QUIET_FILE" 2>/dev/null || true
+  }
   _bg_live="$(background_agents_live "$transcript")"
+  _bg_said_quiet
   if [ -n "$_bg_live" ]; then
     _bg_f="$STATE_DIR/bg-wait-$RUN_KEY"
     _bg_spent="$(cat "$_bg_f" 2>/dev/null || echo 0)"; case "$_bg_spent" in ''|*[!0-9]*) _bg_spent=0 ;; esac
@@ -1904,7 +2004,7 @@ if [ "${SUPERVISOR_PROFILE:-}" = server ] && [ -n "${IDIR_SCOPE:-}" ] && [ "${PL
     case "$_bg_poll" in ''|*[!0-9]*) _bg_poll=30 ;; esac
     [ "$_bg_poll" -ge 5 ] || _bg_poll=5
     if [ "$_bg_spent" -lt "$_bg_max" ]; then
-      _bg_ids="$(printf '%s' "$_bg_live" | tr '\n' ' ')"
+      _bg_ids="$(printf '%s' "$_bg_live" | tr '\n' ' ')"; _bg_r=""; _bg_quiet_ids=" "
       log "stop with subagents still at work ($_bg_ids) — waiting for them, not reviewing (waited ${_bg_spent}s of ${_bg_max}s)"
       gate_event agent waiting "Агент чекає на своїх фонових помічників — перевірки почнуться після них" \
         "$(jq -nc --arg ids "$_bg_ids" '{subagents:$ids}')"
@@ -1913,18 +2013,29 @@ if [ "${SUPERVISOR_PROFILE:-}" = server ] && [ -n "${IDIR_SCOPE:-}" ] && [ "${PL
         # Waiting here is the run at work: the watchdog's idle teardown reads this file.
         touch "$IDIR_SCOPE/last-activity" 2>/dev/null || true
         _bg_live="$(background_agents_live "$transcript")"
+        _bg_said_quiet
       done
-      if [ -z "$_bg_live" ]; then
+      # Whether every subagent it waited for ended by being taken as finished (none truly reported).
+      _bg_all_quiet=1
+      for _bg_one in $_bg_ids; do case "$_bg_quiet_ids" in *" $_bg_one "*) ;; *) _bg_all_quiet="" ;; esac; done
+      if [ -z "$_bg_live" ] && [ -n "$_bg_all_quiet" ]; then
+        # Every one it waited for was taken as finished for having nothing moving after the worker
+        # declared its result: no report is coming, and the worker has said the work is done. The
+        # stop goes on to the review now, not back to the worker for another declaration.
+        log "subagents all quiet after the declaration (${_bg_ids% }) — going on to the review"
+      elif [ -z "$_bg_live" ]; then
         log "subagents finished after ${_bg_spent}s of waiting — sent the worker on to their reports"
         _bg_r="🌙 Твої фонові агенти ($_bg_ids) завершили роботу, і їхні звіти зараз прийдуть тобі. Це ще не здача: прочитай їх, доведи роботу до кінця, закоміть її і тоді заяви результат ($IDIR_SCOPE/report-outcome succeeded_changes \"підсумок\"). Якщо знову доведеться чекати на фонову роботу, кінець ходу тут означає «чекаю», і рушій почекає разом із тобою."
       else
         log "subagents still at work after ${_bg_spent}s ($(printf '%s' "$_bg_live" | tr '\n' ' ')) — waiting budget spent"
         _bg_r="🌙 Твої фонові агенти ($(printf '%s' "$_bg_live" | tr '\n' ' ')) працюють уже понад $((_bg_spent / 60)) хв. Рушій більше не чекатиме: зупини тих, що зависли, забери з їхньої роботи те, що є, доведи задачу до кінця й заяви результат. Наступна зупинка піде на перевірки як здача."
       fi
-      jq -n --arg r "$_bg_r" '{decision: "block", reason: $r}'
-      exit 0
+      if [ -n "$_bg_r" ]; then
+        jq -n --arg r "$_bg_r" '{decision: "block", reason: $r}'
+        exit 0
+      fi
     fi
-    log "subagents still at work ($(printf '%s' "$_bg_live" | tr '\n' ' ')) but the waiting budget is spent — judging the stop as before"
+    [ -n "$_bg_live" ] && log "subagents still at work ($(printf '%s' "$_bg_live" | tr '\n' ' ')) but the waiting budget is spent — judging the stop as before"
   fi
 fi
 
@@ -3324,6 +3435,9 @@ criterion as UNPROVEN — judge by the evidence, not Claude's word. If the evide
 because nothing buildable changed (\"skipped\"), judge the change normally.
 An entry with \"reused\" was not run again this round: it passed in the round it names, and the
 repositories its command reads are byte for byte what they were then. It counts as a pass.
+An entry with \"carried\" was not run in this fix round although the code changed since it passed:
+the engine runs it on the final tree after your PASS, and a failure there sends the work back. Do not
+FAIL the work for its not having run this round; judge the fixes on everything else.
 What you can see is proof of what it shows: a criterion about what a person sees, shown on the frames
 attached (show-reviewer), is judged by those frames this round. When a criterion still needs a
 machine check that brings up a stack, builds images or drives a browser against a live backend, do
@@ -3510,7 +3624,7 @@ fi
 # The ledger (see FIX CHECK above). A fix check's answer closes the ids it reports FIXED; an id it
 # leaves out stays open, and a PASS with one still open is asked again once, then is a FAIL. A team
 # round that goes back to the worker starts the ledger.
-LEDGER_STALL=0; LEDGER_OPEN=0; LEDGER_CHURN=0
+LEDGER_STALL=0; LEDGER_OPEN=0; LEDGER_CHURN=0; LEDGER_FIXCHECKS=0; LEDGER_EXTRA=0
 # Only an answer with a readable header changes the ledger: COMPLETE with PASS or FAIL, from a call
 # that exited cleanly (a failed call's output was discarded above) and read the commits it was given
 # (checked above). An id it did not answer stays open, and a PASS with one still open is a FAIL.
@@ -3524,10 +3638,12 @@ if [ "$FIXCHECK" = 1 ] && [ "$state" = COMPLETE ] && { [ "$verdict" = PASS ] || 
     mark_done needs-user "Список зауважень рев'ю пошкоджено — перевірку виправлень не можна завершити"
     exit 0
   fi
-  rm -f "$STATE_DIR/ledger-kept-$LEDGER_KEY" 2>/dev/null   # this answer read what his message added
+  rm -f "$STATE_DIR/ledger-kept-$LEDGER_KEY" "$STATE_DIR/ledger-parked-$LEDGER_KEY" 2>/dev/null   # this answer read what his message added
   LEDGER_STALL="$(printf '%s' "$_lres" | jq -r '.stall // 0' 2>/dev/null)"; case "$LEDGER_STALL" in ''|*[!0-9]*) LEDGER_STALL=0 ;; esac
   LEDGER_OPEN="$(printf '%s' "$_lres" | jq -r '.open | length' 2>/dev/null)"; case "$LEDGER_OPEN" in ''|*[!0-9]*) LEDGER_OPEN=0 ;; esac
   LEDGER_CHURN="$(printf '%s' "$_lres" | jq -r '.churn // 0' 2>/dev/null)"; case "$LEDGER_CHURN" in ''|*[!0-9]*) LEDGER_CHURN=0 ;; esac
+  LEDGER_FIXCHECKS="$(printf '%s' "$_lres" | jq -r '.rounds // 0' 2>/dev/null)"; case "$LEDGER_FIXCHECKS" in ''|*[!0-9]*) LEDGER_FIXCHECKS=0 ;; esac
+  LEDGER_EXTRA="$(printf '%s' "$_lres" | jq -r '.extra // 0' 2>/dev/null)"; case "$LEDGER_EXTRA" in ''|*[!0-9]*) LEDGER_EXTRA=0 ;; esac
   # The run's clock (SUPERVISOR_MAX_RUN_SECONDS) is the patience for a review that goes nowhere. A
   # round that left the list shorter is the review going somewhere, so the clock starts again from
   # it: counted from the run's start alone, it parked a run whose list went 7 → 3 → 1 at its fourth
@@ -3543,13 +3659,27 @@ STILL OPEN FROM THE REVIEW (not confirmed fixed; ids are stable):
 $(python3 "$BIN_DIR/lib/review-ledger.py" open "$LEDGER_F" 2>/dev/null)"
   fi
 fi
-if [ "${TEAM_ROUND:-0}" = 1 ] && [ "$state" = COMPLETE ] && [ "$verdict" = FAIL ]; then
+# A first reading that goes back to the worker starts the ledger — a team's, and one reviewer's too.
+# One reviewer's used not to: every round after it was a full reading again, and on real runs (Dec
+# 2026) 322 of 565 later rounds were that, each finding something new to send back. A scoped run
+# (RunSpec) and a report the app asked for keep their own endings (bounded fixes; notes at the ceiling).
+if [ "$FIXCHECK" = 0 ] && [ "$state" = COMPLETE ] && [ "$verdict" = FAIL ]; then
   _rtmp="$(mktemp "${TMPDIR:-/tmp}/review-answer.XXXXXX")"; printf '%s\n' "$review" > "$_rtmp"
-  _ln="$(python3 "$BIN_DIR/lib/review-ledger.py" init "$LEDGER_F" "$_rtmp" "${REVIEW_SNAPSHOT:-[]}" 2>>"$CODEX_LOG")"
+  # A scoped run reopens only a tagged defect (an untagged FAIL goes to a person there): its list
+  # holds only those, so an untagged line does not turn into a fix the RunSpec never allowed.
+  if [ -n "${IDIR_SCOPE:-}" ] && runspec_present "$IDIR_SCOPE" && [ "${RS_MODE:-broad}" != broad ]; then
+    printf '%s\n' "$review" | awk '!/^[[:space:]]*[0-9]+[.)]/ || /\[[a-z_]+\]/' > "$_rtmp"
+  fi
+  _lone=""; [ "${TEAM_ROUND:-0}" = 1 ] || _lone=one   # one reviewer's ids need no grouping
+  _ln="$(python3 "$BIN_DIR/lib/review-ledger.py" init "$LEDGER_F" "$_rtmp" "${REVIEW_SNAPSHOT:-[]}" $_lone 2>>"$CODEX_LOG")"
   rm -f "$_rtmp"
   case "$_ln" in ''|*[!0-9]*) _ln=0 ;; esac
   LEDGER_OPEN="$_ln"
-  log "the team's review goes back: $_ln item(s) on the ledger — the next rounds are a fix check by one reviewer"
+  if [ "${TEAM_ROUND:-0}" = 1 ]; then
+    log "the team's review goes back: $_ln item(s) on the ledger — the next rounds are a fix check by one reviewer"
+  else
+    log "the review goes back: $_ln item(s) on the ledger — the next rounds are a fix check"
+  fi
 fi
 
 if [ -z "$review" ] || [ -z "$state" ]; then
@@ -3842,7 +3972,7 @@ if [ "$verdict" = "FAIL" ]; then
       else _rwhich="ітерація виправлень $_rn з $_remax"; _rlast="Якщо ті самі пункти повертатимуться, зупинюсь і покличу людину."; fi
       jq -n --arg reason "🌙 Рев'ю не прийняло ($_rwhich). Виправ САМЕ ці пункти в межах RunSpec (не розширюй обсяг):
 
-$review
+$(review_for_worker "$review")
 
 Після виправлення заверши знову. $_rlast${VERIFY_BUDGET_NOTE:+
 
@@ -3884,7 +4014,23 @@ $VERIFY_BUDGET_NOTE}" \
   # a reviewer still reading the work; the team has read it, and waiting longer only spends rounds.
   if [ "$LEDGER_OPEN" -gt 0 ] && [ "$LEDGER_STALL" -ge "$SUPERVISOR_STALL_LIMIT" ]; then stalled=1; stall="$LEDGER_STALL"
   elif [ "$LEDGER_OPEN" -gt 0 ] && [ "$LEDGER_CHURN" -ge "$SUPERVISOR_STALL_LIMIT" ]; then stalled=1; stall="$LEDGER_CHURN"; fi
+  # A report the app asked for ends at its ceiling with the notes: on that round the ceiling decides.
+  _app_ceiling=0
+  [ "$APP_REPORT" = 1 ] && [ "$next" -ge "$SUPERVISOR_MAX_ROUNDS_HARD" ] && { stalled=0; _app_ceiling=1; }
 
+  # The fix checks the list has had, across attempts and messages: past SUPERVISOR_FIX_CHECKS (and
+  # what his messages added) the open items go to him, not back to the worker. A list that closes one
+  # item and gains a narrower one every round never stalls; this is what ends it.
+  # A review budget the task or its pipeline set in so many words (--max-rounds, a pipeline's loop) is
+  # the bound instead: whoever sent the task chose how many rounds it gets.
+  if [ "$stalled" = 0 ] && [ "$_app_ceiling" = 0 ] && [ "$LEDGER_OPEN" -gt 0 ] && [ "${SUPERVISOR_FIX_CHECKS:-3}" -gt 0 ] 2>/dev/null \
+     && [ "$LEDGER_FIXCHECKS" -ge $(( SUPERVISOR_FIX_CHECKS + LEDGER_EXTRA )) ]; then
+    emit_review_json COMPLETE FAIL needs-user "$review"
+    log "FAIL after $LEDGER_FIXCHECKS fix checks (limit $SUPERVISOR_FIX_CHECKS + $LEDGER_EXTRA) with $LEDGER_OPEN item(s) open — parking as needs-user"
+    # Every open item, by its stable id, each cut to a line; the whole texts are in review.json.
+    mark_done needs-user "Після $LEDGER_FIXCHECKS перевірок виправлень відкритих зауважень лишилось $LEDGER_OPEN — потрібне твоє рішення: прийняти як є, дати ще раунди чи змінити задачу. Відкриті: $(python3 "$BIN_DIR/lib/review-ledger.py" open "$LEDGER_F" 2>/dev/null | cut -c1-160 | tr '\n' ' ')"
+    exit 0
+  fi
   if [ "$stalled" = 1 ]; then
     { echo ""; echo "## $(date '+%F %T') — session $session_id (stalled: $findings findings, no progress for $stall rounds)"; \
       echo "$review"; } | legacy_note "$BLOCKED_OUT" BLOCKED.md
@@ -3893,7 +4039,8 @@ $VERIFY_BUDGET_NOTE}" \
     mark_done needs-user "$(stall_why)"
     exit 0
   fi
-  if [ "$next" -ge "$SUPERVISOR_MAX_ROUNDS_HARD" ] && [ "$LEDGER_OPEN" -gt 0 ]; then
+  # (A report the app asked for is accepted with the notes at its ceiling, list or no list.)
+  if [ "$next" -ge "$SUPERVISOR_MAX_ROUNDS_HARD" ] && [ "$LEDGER_OPEN" -gt 0 ] && [ "$APP_REPORT" = 0 ]; then
     emit_review_json COMPLETE FAIL needs-user "$review"
     log "FAIL at hard ceiling ($next) with $LEDGER_OPEN item(s) still open — parking as needs-user"
     mark_done needs-user "Стеля раундів рев'ю ($SUPERVISOR_MAX_ROUNDS_HARD) досягнута, а зауваження ще відкриті — потрібне твоє рішення"
@@ -3906,16 +4053,24 @@ $VERIFY_BUDGET_NOTE}" \
     mark_done debt
     exit 0
   fi
+  # The whole answer, advice included, is the person's to read (review.json); the worker is sent the
+  # part it owes (review_for_worker below). As a scoped run's remediation already did.
+  emit_review_json COMPLETE FAIL remediation "$review"
   gate_event "$GATE_REVIEW_STAGE" retrying "Повернуто на доопрацювання · зауважень: $findings" \
     "$(jq -nc --argjson r "$next" --argjson m "$MAX_ROUNDS" --argjson f "${findings:-0}" '{round:$r, max:$m, findings:$f}')"
   # What stops it, said as it is: the open items not getting fewer for STALL_LIMIT rounds, and the
   # ceiling. "ще 17 можливих" promised rounds the stall rule would never give.
   _left="зупинюсь, якщо $SUPERVISOR_STALL_LIMIT раунди поспіль жоден пункт не закриється або кожне виправлення відкриватиме новий блокер"
+  if [ "${SUPERVISOR_FIX_CHECKS:-3}" -gt 0 ] 2>/dev/null && [ -f "$LEDGER_F" ]; then
+    read -r _lfc _lfx < <(python3 "$BIN_DIR/lib/review-ledger.py" fixchecks "$LEDGER_F" 2>/dev/null || echo "0 0")
+    _lleft=$(( SUPERVISOR_FIX_CHECKS + ${_lfx:-0} - ${_lfc:-0} ))
+    [ "$_lleft" -ge 0 ] && _left="$_left; перевірок виправлень лишилось $_lleft, потім відкрите піде директору"
+  fi
   if rounds_unlimited "$SUPERVISOR_MAX_ROUNDS_HARD"; then _left="$_left; стелі раундів немає"
   else _left="$_left; стеля — $SUPERVISOR_MAX_ROUNDS_HARD"; fi
   jq -n --arg reason "🌙 Codex-супервізор НЕ приймає роботу (раунд $next, $_left):
 
-$review
+$(review_for_worker "$review")
 
 Виправ усі пункти повністю — без заглушок і 'на потім'. Виправляй мінімально й по суті: кожен новий захисний код — нова поверхня, і якщо виправлення породжують нові блокери, рев'ю зупиниться й покличе людину. Пункт, що суперечить явному рішенню в задачі, не латай — заяви needs_input з цитатою задачі. Потім завершуй знову.${VERIFY_BUDGET_NOTE:+
 
