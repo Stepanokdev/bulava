@@ -266,6 +266,14 @@ def statuses(text):
         else:
             v = ("SAME", m.group(4).upper()) if m.group(4) else ("FIXED" if m.group(2) else "OPEN")
         if i in st and st[i] != v:
+            # "T3: SAME AS T1" and "T3: FIXED" agree: a duplicate of a defect, fixed with it (Bulava
+            # 1.21's own release review: a PASS with every id fixed was sent back because four ids said
+            # both). The duplicate follows its defect; a disagreement with OPEN, or two different
+            # SAME AS targets, still reads as OPEN.
+            same = [x for x in (st[i], v) if isinstance(x, tuple) and x[0] == "SAME"]
+            if len(same) == 1 and "FIXED" in (st[i], v):
+                st[i] = same[0]
+                continue
             v = "OPEN"
         st[i] = v
     return st
