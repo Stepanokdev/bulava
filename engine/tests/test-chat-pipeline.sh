@@ -211,8 +211,12 @@ send() {   # $1=message  $2=message-id  $3=pipeline
   bash "$BIN/worker-send.sh" --mode conversation --message-id "$2" --pipeline "${3:-adaptive-peer}" \
     "$PROJ" "sid-chat-1" "-" "RUN-CHAT-1" "$1" 2>&1
 }
-wait_quiet() {  # wait for the pump to finish, up to $1 seconds
-  local i=0 max=$(( ${1:-60} * 4 ))
+wait_quiet() {  # wait for the pump to finish, up to $1 seconds — three times that by default
+  # The waits were sized for this suite alone. Inside the engine's whole-folder run before acceptance
+  # (every suite at once, 20 Dec) the first message's pump took longer than 90 s and five checks
+  # failed on a pump that was only slow. It returns the moment the pump is quiet, so a longer bound
+  # costs nothing when it is not needed; TEST_WAIT_SCALE sets it.
+  local i=0 max=$(( ${1:-60} * 4 * ${TEST_WAIT_SCALE:-3} ))
   while [ "$i" -lt "$max" ]; do
     if [ "$(pending_count "$IDIR")" = 0 ] && ! pipeline_running "$IDIR" \
        && [ ! -d "$IDIR/pump.lock" ]; then return 0; fi
