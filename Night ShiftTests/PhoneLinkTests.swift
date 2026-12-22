@@ -218,6 +218,64 @@ nonisolated final class PhoneLinkTests: XCTestCase {
         phone.close()
     }
 
+    /// Busy Chat: the phone says which face a message was written in, and its own switch is the
+    /// consent — the Mac's switch off, a Busy message still goes the Busy way; a console one does not.
+    @MainActor
+    func testThePhonesBusyMessageGoesTheBusyWayWhateverTheMacsSwitch() async throws {
+        let product = model.products.add(name: "Narada")
+        model.settings.busyChatEnabled = false
+        let (phone, _, _) = try await pairedPhone()
+        let chat = UUID(), busy = UUID(), console = UUID()
+        _ = try await phone.request("chat.create", ["productID": product.id.uuidString, "chatID": chat.uuidString])
+        let sent = try await phone.request("chat.send", ["productID": product.id.uuidString, "chatID": chat.uuidString,
+                                                         "entryID": busy.uuidString, "text": "Як там?", "busy": true])
+        XCTAssertEqual(sent["ok"] as? Bool, true)
+        XCTAssertEqual(model.conversations.entry(id: busy)?.sentBusy, true, "fixed as sent, for its context and its delivery")
+        XCTAssertNil(model.busyChatOverride[busy])
+        _ = try await phone.request("chat.send", ["productID": product.id.uuidString, "chatID": chat.uuidString,
+                                                  "entryID": console.uuidString, "text": "А тут?", "busy": false])
+        XCTAssertEqual(model.conversations.entry(id: console)?.sentBusy, false)
+
+        // A phone older than Busy Chat says nothing: its console's way, never the Mac window's Busy face.
+        model.settings.busyChatEnabled = true
+        model.settings.busyChatShown = true
+        let older = UUID()
+        _ = try await phone.request("chat.send", ["productID": product.id.uuidString, "chatID": chat.uuidString,
+                                                  "entryID": older.uuidString, "text": "старий телефон"])
+        XCTAssertEqual(model.conversations.entry(id: older)?.sentBusy, false)
+        XCTAssertFalse(model.busyChatSend(entryID: older, chatID: chat))
+        phone.close()
+    }
+
+    /// A Busy message from the phone that failed, sent again from the Mac with the Mac's switch off
+    /// and its window on the console: the engine is asked the Busy way both times.
+    @MainActor
+    func testSendAgainAfterAFailureKeepsThePhonesBusyWay() async throws {
+        let product = model.products.add(name: "Narada")
+        var handed: [(UUID, Bool)] = []
+        let store = model.conversations
+        model.engineDeliveryOverride = { entryID, _, busy in
+            handed.append((entryID, busy))
+            store.updateDelivery(entryID: entryID, .failed)                      // the attempt fails
+        }
+        defer { model.engineDeliveryOverride = nil }
+        model.settings.busyChatEnabled = true
+        model.settings.busyChatShown = true
+        let (phone, _, _) = try await pairedPhone()
+        let chat = UUID(), entry = UUID()
+        _ = try await phone.request("chat.create", ["productID": product.id.uuidString, "chatID": chat.uuidString])
+        _ = try await phone.request("chat.send", ["productID": product.id.uuidString, "chatID": chat.uuidString,
+                                                  "entryID": entry.uuidString, "text": "Як там?", "busy": true])
+        XCTAssertEqual(model.conversations.entry(id: entry)?.delivery, .failed)
+
+        model.settings.busyChatEnabled = false                              // the Mac's own switch off
+        model.setBusyChatShown(false)
+        model.retryDirectMessage(entryID: entry)
+        XCTAssertEqual(handed.map(\.0), [entry, entry])
+        XCTAssertEqual(handed.map(\.1), [true, true], "the retried request goes the Busy way he chose on the phone")
+        phone.close()
+    }
+
     @MainActor
     func testAnOpenChatFollowsWhatHappensOnTheMac() async throws {
         let product = model.products.add(name: "Narada")

@@ -69,6 +69,31 @@ class DemoTest {
         DemoSession.instant(real, language, { 1_790_000_000_000L + testScheduler.currentTime }, scope)
 
     @Test
+    fun aMessageWrittenInBusyChatGoesAsBusyAndOneInTheConsoleDoesNot() = runTest {
+        val real = Watched()
+        val c = demo(real).controller
+        advanceUntilIdle()
+        assertTrue(c.can("chat.busy"), "the demo Mac offers Busy Chat")
+
+        c.setBusyChat(true)
+        val busyChat = c.newChatID()
+        c.setDraft(busyChat, Draft("Як там експорт?"))
+        c.send(DemoMac.LEDGER, busyChat)
+        c.setBusyChat(false)                    // switched after Send: the message keeps its way
+        advanceUntilIdle()
+        val mine = assertNotNull(c.chats.value[busyChat]).entries.first { it.kind == "user" }
+        assertEquals("waiting", mine.busy?.code, "sent with busy: true, so the Mac says it waits for the next step")
+
+        val console = c.newChatID()
+        c.setDraft(console, Draft("А тут?"))
+        c.send(DemoMac.LEDGER, console)
+        advanceUntilIdle()
+        assertEquals(null, assertNotNull(c.chats.value[console]).entries.first { it.kind == "user" }.busy,
+            "written in the console: no Busy way")
+        assertFalse(real.touched.any { it.contains("busyChat") }, "the switch is the demo's own, not the real phone's")
+    }
+
+    @Test
     fun aNewMessageIsAnsweredTurnedIntoWorkAndReportedWithoutAMac() = runTest {
         val real = Watched()
         val c = demo(real).controller

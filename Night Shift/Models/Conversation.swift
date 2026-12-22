@@ -178,6 +178,19 @@ nonisolated struct ConversationEntry: Identifiable, Codable, Equatable, Sendable
     /// the agent worked: "Worked for 21m 40s" over the steps, the way ChatGPT shows it (22.10).
     var turnEndedAt: Date?
 
+    /// Busy Chat: an answer the agent said with `$IDIR/say` while it worked — a message to a busy
+    /// person, not a turn's output. Its id is the engine's for that answer, so it is written once.
+    var busySaid: Bool?
+
+    /// Busy Chat: when the agent read this message of his. Taken from the engine's receipt
+    /// (`busy/<slug>/seen/`), which is written the moment a tool call hands the message over.
+    var readAt: Date?
+
+    /// Busy Chat: the way this message of his was sent, fixed when he pressed Send — the Busy way
+    /// (true) or the console's (false). On the entry, so "send again" after a failure and a send
+    /// after a relaunch go the way he chose, not the way the face happens to be now.
+    var sentBusy: Bool?
+
     init(id: UUID = UUID(),
          productID: UUID,
          chatID: UUID? = nil,
@@ -234,6 +247,9 @@ nonisolated struct ConversationEntry: Identifiable, Codable, Equatable, Sendable
         turnFinished = try? c.decodeIfPresent(Bool.self, forKey: .turnFinished)
         turnEndedAt = try? c.decodeIfPresent(Date.self, forKey: .turnEndedAt)
         shown = try? c.decodeIfPresent(Bool.self, forKey: .shown)
+        busySaid = try? c.decodeIfPresent(Bool.self, forKey: .busySaid)
+        readAt = try? c.decodeIfPresent(Date.self, forKey: .readAt)
+        sentBusy = try? c.decodeIfPresent(Bool.self, forKey: .sentBusy)
     }
 
     /// How long the agent worked on this answer, once it has finished.

@@ -59,7 +59,9 @@ if [ -f "$FRAMES" ] && jq -e --arg p "$file" 'select(.path == $p)' "$FRAMES" >/d
   jq -c --arg p "$file" 'select(.path != $p)' "$FRAMES" > "$FRAMES.tmp.$$" && mv -f "$FRAMES.tmp.$$" "$FRAMES" \
     || { rm -f "$FRAMES.tmp.$$"; echo "❌ не зміг замінити попередній запис" >&2; exit 1; }
 fi
-if [ -f "$FRAMES" ] && [ "$(grep -c . "$FRAMES" 2>/dev/null || echo 0)" -ge 12 ]; then
+# grep -c prints 0 AND fails on an empty file: "|| echo 0" made that "0 0", not a number.
+_shown="$(grep -c . "$FRAMES" 2>/dev/null || true)"
+if [ -f "$FRAMES" ] && [ "${_shown:-0}" -ge 12 ]; then
   echo "❌ вже 12 — більше не додаю. Залиш ті, що доводять пункти контракту." >&2; exit 2
 fi
 jq -nc --arg p "$file" --arg c "$caption" --arg k "$kind" --arg ts "$(date '+%F %T')" \

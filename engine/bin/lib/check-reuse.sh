@@ -115,7 +115,7 @@ check_reuse_digests() {   # repos as arguments
   printf '%s' "$out"
 }
 
-check_reuse_run_id() { tr -d '[:space:]' < "$1/run-id" 2>/dev/null || true; }
+check_reuse_run_id() { tr -d '[:space:]' 2>/dev/null < "$1/run-id" || true; }
 
 check_reuse_find() {   # $1 = idir  $2 = id  $3 = base sha  $4 = digests json now
   local rec="$(check_reuse_dir "$1")/$2.json" max now at log

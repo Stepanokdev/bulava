@@ -9,6 +9,28 @@ import XCTest
 /// nothing said why.
 nonisolated final class SettingsSurviveTestRunsTests: XCTestCase {
 
+    /// The fixture these tests stand on, set here rather than inherited. They used to rely on a
+    /// test before them having left `BULAVA_STATE_DIR` set; twenty other tests unset it when they
+    /// finish, so whether these passed — and whether a settings write went into the real defaults
+    /// domain — depended on the order the classes ran in (20 Dec: the verifier's 130 classes).
+    private var previousStateDir: String?
+    private var fixtureDir: URL?
+
+    override func setUp() {
+        super.setUp()
+        previousStateDir = ProcessInfo.processInfo.environment["BULAVA_STATE_DIR"]
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("settings-fixture-\(UUID().uuidString)")
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        fixtureDir = dir
+        setenv("BULAVA_STATE_DIR", dir.path, 1)
+    }
+
+    override func tearDown() {
+        if let previousStateDir { setenv("BULAVA_STATE_DIR", previousStateDir, 1) } else { unsetenv("BULAVA_STATE_DIR") }
+        if let fixtureDir { try? FileManager.default.removeItem(at: fixtureDir) }
+        super.tearDown()
+    }
+
     /// Saving the advanced Settings draft keeps every live switch — the browser one among them,
     /// now that it lives in its own section. He toggled the browser, saved an unrelated advanced
     /// change, and the browser reverted; this pins that it does not.
@@ -99,7 +121,7 @@ nonisolated final class SettingsSurviveTestRunsTests: XCTestCase {
     /// not the one his app writes to.
     func testAFixtureLaunchDoesNotGetHisSettings() throws {
         let fixture = try XCTUnwrap(ProcessInfo.processInfo.environment["BULAVA_STATE_DIR"],
-                                    "the test host is expected to run against a fixture state dir")
+                                    "the test runs against a fixture state dir")
         XCTAssertFalse(fixture.isEmpty)
         XCTAssertNotEqual(AppSettings.store, UserDefaults.standard,
                           "a test writing settings must not reconfigure the app he uses")

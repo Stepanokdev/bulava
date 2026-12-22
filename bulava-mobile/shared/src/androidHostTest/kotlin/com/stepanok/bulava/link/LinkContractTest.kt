@@ -54,6 +54,20 @@ class LinkContractTest {
         assertTrue(same(original, again), "the week the widgets read must say exactly what the Mac sent")
     }
 
+    /** Busy Chat on what the Mac really sends: a `say` answer with its screenshot survives the wire and the filter. */
+    @Test
+    fun aSaidAnswerWithItsScreenshotReachesTheBusyFace() {
+        val chat = LinkJson.decodeFromJsonElement(ChatState.serializer(), read("fixtures/v1/chat.json").jsonObject["data"]!!)
+        val shown = com.stepanok.bulava.ui.chat.busyEntries(chat.entries)
+        val said = shown.single { it.id == "E5" }
+        assertEquals(true, said.said)
+        assertEquals("Aligned the Total column. Here is how it looks:", said.blocks.first { it.kind == "markdown" }.text)
+        assertEquals(listOf("said-1.png"), said.blocks.first { it.kind == "gallery" }.files.map { it.name }, "the screenshot comes with it")
+        assertEquals(1790000090000, chat.entries.single { it.id == "E2" }.endedAtMs)
+        assertEquals("read", chat.entries.single { it.id == "E1" }.busy?.code)
+        assertEquals(listOf("markdown"), shown.single { it.id == "E2" }.blocks.map { it.kind }, "a turn's steps are not shown")
+    }
+
     @Test
     fun theVersionAndCapabilitiesAreTheOnesInTheContract() {
         val contract = read("contract.json").jsonObject

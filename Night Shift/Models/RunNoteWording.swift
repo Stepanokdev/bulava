@@ -187,6 +187,13 @@ nonisolated enum RunNoteWording {
             String(localized: "Piece \(g[0] ?? "") “\(g[1] ?? "")” accepted — next: “\(g[2] ?? "")”", bundle: b)
         },
         Template("Прийнято") { _, b in String(localized: "Accepted", bundle: b) },
+        Template("Прийнято, візуально не перевірено") { _, b in String(localized: "Accepted, not checked visually", bundle: b) },
+        Template("Рецензентові нема на що подивитися — попросив показати кадри") { _, b in
+            String(localized: "The reviewer has nothing to look at — asked for frames", bundle: b)
+        },
+        Template("Рецензент не бачив, як це виглядає — попросив показати кадри") { _, b in
+            String(localized: "The reviewer did not see how it looks — asked for frames", bundle: b)
+        },
         Template("Прийнято із зауваженнями рецензента: ліміт кіл рев'ю звіту \\((.+?)\\) вичерпано") { g, b in
             String(localized: "Accepted with the reviewer’s notes: the report’s review limit (\(g[0] ?? "")) was reached", bundle: b)
         },
@@ -233,6 +240,18 @@ nonisolated enum RunNoteWording {
         Template("Фінальні перевірки не дали результату, який можна прочитати — роботу не прийнято, потрібна людина") { _, b in
             String(localized: "The final checks gave no result that can be read — the work was not accepted, a person is needed", bundle: b)
         },
+        Template("Фінальні перевірки не вмістилися в час воріт \\((.+) хв\\) — повертаю хід, перевірю на наступній зупинці") { g, b in
+            String(localized: "The final checks did not fit in the gate’s time (\(g[0] ?? "") min) — handed the turn back, will check at the next stop", bundle: b)
+        },
+        Template("Перевірки раунду не вмістилися в час воріт \\((.+) хв\\) — повертаю хід, перевірю на наступній зупинці") { g, b in
+            String(localized: "The round’s checks did not fit in the gate’s time (\(g[0] ?? "") min) — handed the turn back, will check at the next stop", bundle: b)
+        },
+        Template("Перевірки двічі поспіль не вмістилися в час воріт — потрібна людина") { _, b in
+            String(localized: "Twice in a row the checks did not fit in the gate’s time — a person is needed", bundle: b)
+        },
+        Template("Перевірки двічі поспіль не вмістилися в час воріт — роботу не прийнято й не відхилено: скороти перевірки \\(важкі — у --final, зайві — прибрати\\) або виріши, як бути") { _, b in
+            String(localized: "Twice in a row the checks did not fit in the gate’s time — the work was neither accepted nor rejected: shorten the checks (heavy ones as --final, needless ones removed) or decide what to do", bundle: b)
+        },
         Template("Фінальні перевірки не пройшли — роботу повернуто") { _, b in
             String(localized: "The final checks did not pass — the work was sent back", bundle: b)
         },
@@ -269,6 +288,9 @@ nonisolated enum RunNoteWording {
         Template("потрібне твоє рішення") { _, b in String(localized: "your decision is needed", bundle: b) },
         Template("Передав агентові твоє уточнення — рев'ю після того, як він його врахує") { _, b in
             String(localized: "Passed your clarification to the agent — the review comes once it has taken it in", bundle: b)
+        },
+        Template("Передав агентові твоє повідомлення з Busy Chat — рев'ю після його відповіді") { _, b in
+            String(localized: "Passed your Busy Chat message to the agent — the review comes after its answer", bundle: b)
         },
         Template("Агент чекає на своїх фонових помічників — перевірки почнуться після них") { _, b in
             String(localized: "The agent is waiting for its background helpers — the checks start after them", bundle: b)

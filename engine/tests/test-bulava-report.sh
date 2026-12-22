@@ -165,6 +165,18 @@ OUT="$TMP/week"
 check "the Monday message of a chat updated after the week is there" 'grep -q "понеділкове повідомлення" "$OUT"/*__AAAAAAAA.md'
 check "a message after the week is not"        '! grep -rq "уже після тижня" "$OUT"'
 check "a chat with nothing in the week has no file" '[ ! -e "$OUT/Tenders_automation__BBBBBBBB.md" ] && [ "$(jq ".chats | length" "$OUT/index.json")" = 1 ]'
+# The same history as the app keeps it since 20 Dec: one file per chat in conversations/, the
+# single file set aside (a stale copy of it must not be what is read).
+SPLIT="$TMP/appdata-split"; mkdir -p "$SPLIT/conversations"
+cp "$DATA/chats.json" "$DATA/products.json" "$SPLIT/"
+jq '[.[] | select(.chatID == "AAAAAAAA-0000-0000-0000-000000000001")]' "$DATA/conversations.json" > "$SPLIT/conversations/AAAAAAAA-0000-0000-0000-000000000001.json"
+jq '[.[] | select(.chatID == "BBBBBBBB-0000-0000-0000-000000000002")]' "$DATA/conversations.json" > "$SPLIT/conversations/BBBBBBBB-0000-0000-0000-000000000002.json"
+: > "$SPLIT/conversations/.complete"
+printf '[{"chatID":"AAAAAAAA-0000-0000-0000-000000000001","productID":"P1","kind":"user","text":"застаріла копія","at":"2026-11-09T09:00:00Z"}]' > "$SPLIT/conversations.json.before-split"
+OUT2="$TMP/week-split"
+"$B" chats --out "$OUT2" --data-dir "$SPLIT" --from 2026-11-03T00:00:00+02:00 --to 2026-11-10T00:00:00+02:00 >/dev/null
+check "one file per chat reads as the same week"  'grep -q "понеділкове повідомлення" "$OUT2"/*__AAAAAAAA.md && [ "$(jq ".chats | length" "$OUT2/index.json")" = 1 ]'
+check "the set-aside old file is not read"         '! grep -rq "застаріла копія" "$OUT2"'
 win="$(python3 -c 'import sys,datetime as d; sys.path.insert(0,sys.argv[1]); import chat_export as c
 s,e=c.default_window(d.datetime(2026,11,10,9,0,tzinfo=c.KYIV)); print(s.isoformat(), e.isoformat())' "$ROOT/bin/lib")"
 check "on Tuesday 09:00 the default week ends that Tuesday 00:00 Kyiv" '[ "$win" = "2026-11-03T00:00:00+02:00 2026-11-10T00:00:00+02:00" ]'

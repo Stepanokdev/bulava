@@ -309,7 +309,8 @@ nonisolated final class LinkContractTests: XCTestCase {
                  actions: [ActionDTO(id: "takeBack:E1", label: "Edit", style: "secondary", kind: "takeBack", target: "E1"),
                            ActionDTO(id: "commit:E1", label: "Commit as me…", style: "secondary", kind: "invoke",
                                      input: ActionInputDTO(placeholder: "Commit message", required: true, value: "WIP"))],
-                 question: nil, card: nil, finished: nil),
+                 question: nil, card: nil, finished: nil,
+                 busy: DeliveryDTO(code: "read", label: "Read 3:41 AM")),
         EntryDTO(id: "E2", kind: "agent", atMs: 1_790_000_030_000, author: "Night Shift", text: "It waits for the transcript.",
                  blocks: [BlockDTO(id: "t1", kind: "activity", text: "",
                                    activity: ActivityDTO(sentence: "Reading ExportController.swift", status: "done", detail: nil),
@@ -324,7 +325,8 @@ nonisolated final class LinkContractTests: XCTestCase {
                  explanation: ExplanationDTO(brief: "It waits for the transcript, so the button stays grey.",
                                              stepByStep: nil, running: false, stale: false, failure: nil,
                                              actions: [ActionDTO(id: "explain.steps:E2", label: "Go through it step by step",
-                                                                 style: "secondary", kind: "invoke")])),
+                                                                 style: "secondary", kind: "invoke")]),
+                 endedAtMs: 1_790_000_090_000),
         EntryDTO(id: "E3", kind: "question", atMs: 1_790_000_040_000, author: "Night Shift", text: "Which build number?",
                  blocks: [], attachments: [], tone: "neutral", delivery: nil, asks: [], actions: [],
                  question: QuestionDTO(eyebrow: "Needs your answer", headline: "Which build number?", situation: "41 is taken.",
@@ -343,5 +345,13 @@ nonisolated final class LinkContractTests: XCTestCase {
                                          ActionDTO(id: "card.changes:T1", label: "Ask for changes", style: "secondary",
                                                    kind: "compose", input: ActionInputDTO(placeholder: "Ask for changes", required: true))]),
                  finished: nil),
+        // Busy Chat: what the agent said with `say` while it worked, with the screenshot it showed.
+        EntryDTO(id: "E5", kind: "agent", atMs: 1_790_000_060_000, author: "Night Shift", text: "Aligned the Total column. Here is how it looks:",
+                 blocks: [BlockDTO(id: "said", kind: "markdown", text: "Aligned the Total column. Here is how it looks:",
+                                   activity: nil, files: []),
+                          BlockDTO(id: "said-pictures", kind: "gallery", text: "", activity: nil,
+                                   files: [FileDTO(ref: "art:busy-ledger/said-1.png", name: "said-1.png", kind: "image", size: 2048, url: nil)])],
+                 attachments: [], tone: "neutral", delivery: nil, asks: [], actions: [], question: nil, card: nil, finished: true,
+                 said: true),
     ]
 }

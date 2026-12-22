@@ -511,6 +511,10 @@ final class MobileLink {
                 attachments.append(attachment)
             }
             let text = args?["text"]?.string ?? ""
+            // Busy Chat: the phone says which face it was written in; its own switch is the consent.
+            // A phone that says nothing (one older than Busy Chat) wrote it in its console: never
+            // the Mac window's choice, which he did not make for this message.
+            model.busyChatOverride[entryID] = args?["busy"]?.bool ?? false
             switch model.sendDirectMessage(text, attachments: attachments, productID: productID,
                                            chatID: chatID, entryID: entryID) {
             case .sent(let id):

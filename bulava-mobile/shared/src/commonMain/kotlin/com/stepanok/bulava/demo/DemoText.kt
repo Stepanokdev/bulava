@@ -26,6 +26,8 @@ internal data class DemoText(
     val notInDemo: String,
     val alreadyHandled: String,
     val untitled: String,
+    /** Busy Chat: under a message written there, until the demo's agent "reads" it. */
+    val busyWaiting: String = "Will read after its next step",
     // Composer and readiness
     val automatic: String,
     val automaticAt: String,
@@ -403,6 +405,7 @@ private val UK = EN.copy(
     notInDemo = "Цього в демо немає. З Bulava на вашому Mac кнопка робить те, що на ній написано.",
     alreadyHandled = "Це вже зроблено.",
     untitled = "Новий чат",
+    busyWaiting = "Прочитає після наступного кроку",
     automatic = "Автоматично",
     automaticAt = "Автоматично · %s",
     newestOfEach = "Найновіші",
@@ -579,6 +582,7 @@ private val RU = EN.copy(
     notInDemo = "Этого в демо нет. С Bulava на вашем Mac кнопка делает то, что на ней написано.",
     alreadyHandled = "Это уже сделано.",
     untitled = "Новый чат",
+    busyWaiting = "Прочитает после следующего шага",
     automatic = "Автоматически",
     automaticAt = "Автоматически · %s",
     newestOfEach = "Новейшие",

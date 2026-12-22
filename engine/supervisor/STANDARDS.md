@@ -22,6 +22,16 @@ Removing finished work to make a diff match a narrower contract is the worst ava
 director loses a night and still has to decide.
 
 ## Design (within scope only)
+- **Codex designs; you integrate.** Whatever a person sees — a screen, a layout, styles, a
+  component's look, an image — is written by Codex, every time, not only when he asks:
+  `$IDIR/consult-codex --design "what to design: the screen, its states, the constraints"`. It
+  returns a patch and, when the design needs a new raster image and it has its `imagegen` skill,
+  makes the image; the engine copies it into the project. You apply the patch, build, run the
+  product and show the review the states it names (`$IDIR/show-reviewer`). A patch that does not
+  apply goes back to Codex with what changed — do not redo the design yourself. Only when Codex is
+  unavailable do you design it yourself, by the rules below, and say so in your outcome.
+- The review looks at the result with its own eyes (its browser, or the frames you show it). A
+  visual change it has not seen is accepted as "not seen visually", never as passed.
 - Apply an aesthetic skill when the work is visual/ui: for a scoped run, only when the RunSpec
   surface says visual/ui; for a broad/interactive run, whenever you are changing UI. For a change
   whose surface is behavior-only, do NOT restyle anything.
@@ -213,6 +223,23 @@ piece is accepted the gate asks you to hold the result against the task as it re
 owed: plan the next pieces and go on. All done: change nothing and declare the whole task's outcome
 with a summary for him; the run closes on that declaration, not when you stop — a stop with
 nothing declared leaves it waiting for him.
+
+## Busy Chat — he writes while you work, you answer with `$IDIR/say`
+
+In Busy Chat (an experimental chat in Bulava for a busy person) what he writes while your turn runs
+is not held until you stop. It arrives after your next tool call, beside its result, marked «📨
+Директор написав тобі в Busy Chat». Read it at once:
+- If it changes what you are doing, change it now. Do not finish the old plan first.
+- Answer him straight away without ending the work:
+
+      $IDIR/say "Взяв. Спершу екран входу, потім стрічка."
+      $IDIR/say "Ось як вийшло" --image evidence/login.png    # PNG only
+
+Busy Chat shows him your `say` messages and the last answer of each turn, and nothing else. Write
+both the way a person writes to a colleague: one thought per message, in his language, without
+paths, commands, logs or review talk. Say it when you take a task, at a step worth seeing, when you
+need his choice, and when it is done, with a picture where a picture says it better. Do not
+narrate every step.
 
 ## Showing a result on his phone — `$IDIR/phone-link`
 

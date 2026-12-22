@@ -228,7 +228,7 @@ task_message_record() {   # $1=task id $2=message id $3=text $4=dispatch id
 # the same way the main one keeps `base_sha`: a later attempt is measured from it (`record_extra_repos`).
 task_attempt_begin() {   # $1=task id $2=instance dir $3=dispatch id $4=kind (initial|continue)
   local tid="$1" idir="$2" did="$3" kind="${4:-initial}" rid base xb
-  rid="$(tr -d '[:space:]' < "$idir/run-id" 2>/dev/null || true)"
+  rid="$(tr -d '[:space:]' 2>/dev/null < "$idir/run-id" || true)"
   base="$(read_base_sha "$idir")"
   xb="$(cut -d$'\037' -f1,2 "$idir/extra-repos" 2>/dev/null \
         | jq -Rn '[inputs | split("\u001f") | select(length == 2 and .[0] != "" and .[1] != "") | {(.[0]): .[1]}] | add // {}' 2>/dev/null)"
@@ -357,7 +357,7 @@ task_on_terminal() {   # $1=instance dir $2=disposition → 3 when the verdict w
   # The ids the caller took when it started (the review gate: TASK_RUN_ID / TASK_DISPATCH_ID), else
   # the folder's. A gate that ran for an hour must not read them now: a /continue may have given this
   # folder to the next attempt meanwhile.
-  rid="${TASK_RUN_ID:-$(tr -d '[:space:]' < "$idir/run-id" 2>/dev/null || true)}"
+  rid="${TASK_RUN_ID:-$(tr -d '[:space:]' 2>/dev/null < "$idir/run-id" || true)}"
   did="${TASK_DISPATCH_ID:-$(jq -r '.id // empty' "$idir/dispatch.json" 2>/dev/null || true)}"
   # Checked where it counts: under the task's lock, in the same step as the write below.
   result="$(jq -r '.result // empty' "$idir/outcome.json" 2>/dev/null)"
@@ -425,7 +425,7 @@ task_on_stop() {   # $1=instance dir
   local idir="$1" tid rid did repos
   tid="$(cat "$idir/task-id" 2>/dev/null || true)"
   [ -n "$tid" ] && task_exists "$tid" || return 0
-  rid="$(tr -d '[:space:]' < "$idir/run-id" 2>/dev/null || true)"
+  rid="$(tr -d '[:space:]' 2>/dev/null < "$idir/run-id" || true)"
   did="$(jq -r '.id // empty' "$idir/dispatch.json" 2>/dev/null || true)"
   [ -z "$(task_get "$tid" '.attempts[-1].ended_at')" ] || return 0
   repos="$(repos_state_json "$idir" "$(cat "$idir/project" 2>/dev/null)" 2>/dev/null || echo '[]')"
@@ -494,7 +494,7 @@ task_busy() {   # $1=task id
   idir="$(task_get "$tid" '.attempts[-1].instance')"
   rid="$(task_get "$tid" '.attempts[-1].run_id')"
   [ -n "$idir" ] && [ -d "$idir" ] || return 1
-  [ -z "$rid" ] || [ "$(tr -d '[:space:]' < "$idir/run-id" 2>/dev/null)" = "$rid" ] || return 1
+  [ -z "$rid" ] || [ "$(tr -d '[:space:]' 2>/dev/null < "$idir/run-id")" = "$rid" ] || return 1
   tmux has-session -t "$(cat "$idir/session" 2>/dev/null || echo none)" 2>/dev/null
 }
 

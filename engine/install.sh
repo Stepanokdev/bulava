@@ -153,7 +153,8 @@ hooks["PreToolUse"] = [e for e in hooks.get("PreToolUse", [])
                        and "control-guard.sh" not in json.dumps(e)
                        and "command-time.sh" not in json.dumps(e)]
 hooks["PostToolUse"] = [e for e in hooks.get("PostToolUse", [])
-                        if "control-guard.sh" not in json.dumps(e)]
+                        if "control-guard.sh" not in json.dumps(e)
+                        and "busy-inbox.sh" not in json.dumps(e)]
 hooks["Stop"] = [e for e in hooks.get("Stop", []) if "review-gate.sh" not in json.dumps(e)]
 hooks["SessionStart"] = [e for e in hooks.get("SessionStart", []) if "safety-check.sh" not in json.dumps(e)]
 for k in ("PreToolUse", "PostToolUse", "Stop", "SessionStart"):
@@ -206,6 +207,10 @@ worker = {"hooks": {
     "PostToolUse": [
         {"matcher": "Bash", "hooks": [
             {"type": "command", "command": cmd("hooks/control-guard.sh"), "timeout": 30}]},
+        # Busy Chat: what the director wrote while the turn runs reaches the worker after any tool
+        # call, not when the work ends (hooks/busy-inbox.sh; a no-op while nothing waits).
+        {"matcher": "", "hooks": [
+            {"type": "command", "command": cmd("hooks/busy-inbox.sh"), "timeout": 15}]},
     ],
     # Where Claude Code would ask for permission. Chats approve ordinary commands here, with a
     # removal guard; automations allow their own browser and decline other permission requests.

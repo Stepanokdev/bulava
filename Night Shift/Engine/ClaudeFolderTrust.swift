@@ -109,7 +109,7 @@ nonisolated enum ClaudeFolderTrust {
     /// still exists is never forgotten.
     @discardableResult
     static func forget(forProjectPath path: String, configURL: URL = configURL) -> Bool {
-        let keys = Set([path, Slug.canonicalPath(path), Self.realPath(path)])
+        let keys = Set([path, Slug.canonicalPath(path), Self.realPath(path)] + Self.spellings(of: path))
         guard !keys.contains(where: { FileManager.default.fileExists(atPath: $0) }),
               let data = try? Data(contentsOf: configURL),
               var root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
@@ -128,6 +128,18 @@ nonisolated enum ClaudeFolderTrust {
         } catch {
             return false
         }
+    }
+
+    /// The two spellings macOS gives one folder under `/tmp`, `/var` and `/etc` — with and without
+    /// `/private`. A folder that is gone resolves to neither by itself, and Claude and the engine
+    /// may each have written it the other way (`/tmp/…` beside `/private/tmp/…`).
+    static func spellings(of path: String) -> [String] {
+        for short in ["/tmp", "/var", "/etc"] {
+            let long = "/private" + short
+            if path == long || path.hasPrefix(long + "/") { return [String(path.dropFirst("/private".count))] }
+            if path == short || path.hasPrefix(short + "/") { return ["/private" + path] }
+        }
+        return []
     }
 
     /// The path as the kernel spells it — `/private/tmp/…`, not `/tmp/…` — which is how Claude

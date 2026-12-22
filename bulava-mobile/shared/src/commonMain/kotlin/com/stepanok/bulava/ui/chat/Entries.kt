@@ -145,7 +145,7 @@ private fun UserMessage(entry: Entry, ctx: ChatContext) {
                     textDecoration = if (replaced) TextDecoration.LineThrough else null)
             }
         }
-        entry.delivery?.let { d ->
+        for (d in receiptLines(entry)) {
             Spacer(Modifier.height(4.dp))
             Text(d.label, style = Bulava.type.meta, color = if (d.code == "failed") c.red else c.textFaint)
         }

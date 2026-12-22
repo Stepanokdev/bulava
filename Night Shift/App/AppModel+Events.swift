@@ -1421,7 +1421,7 @@ extension AppModel {
             // A relay goes through the plain pipeline, so `.preparing` cannot come back here — but
             // if a relay is ever asked to prepare, it is queued in the only sense that matters:
             // accepted, and not yet read by the worker.
-            case .queued, .preparing:
+            case .queued, .preparing, .busyInbox:
                 note(.decisionSent, .info, "Повідомлення для «\(name)» у черзі живої сесії",
                      projectPath: path, taskID: taskID, link: link)
                 if !quiet {

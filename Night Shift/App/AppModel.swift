@@ -41,19 +41,41 @@ final class AppModel {
                 await client.updatePaths(paths)
                 await client.writeAskUserConfig(enabled: askEnabled, waitSeconds: askWait)
                 // The engine refuses a decision it cannot verify, so the public half has to be
-                // where it looks before the first question is ever asked.
-                DecisionSigner.publishPublicKey(stateDir: paths.stateDir)
+                // where it looks before the first question is ever asked. Off the main thread: it
+                // reads the keychain, and a keychain waiting on a prompt or a lock held the whole
+                // window still — every click lost — for as long as it waited (20 Dec).
+                await Task.detached(priority: .utility) {
+                    DecisionSigner.publishPublicKeyIfIdle(stateDir: paths.stateDir)
+                }.value
             }
         }
     }
     var route: Route = .products {
         didSet {
             guard route != oldValue else { return }
-            if let id = route.productID { products.touch(id) }
+            if let id = route.productID {
+                products.touch(id)
+                if keptConversationProductID != id { keptConversationProductID = id }
+            } else if oldValue.productID != nil {
+                // Now, in the click, not when the window next draws: the conversation kept under the
+                // section gives up the keyboard in its own update too (its composer and find bar),
+                // but that update waits for a frame, and a key pressed before it went into a field
+                // nobody could see. The main window, not the key one: the click may come while
+                // Bulava is not the app in front.
+                if let window = NSApp.windows.first(where: { MainWindow.isMain($0) }) ?? NSApp.keyWindow,
+                   window.firstResponder is NSTextView {
+                    window.makeFirstResponder(nil)
+                }
+            }
 
             composerIntent = .newTask
         }
     }
+
+    /// The product whose conversation stays built while a section — Browser, Pipelines,
+    /// Automations — is on screen. Rebuilding it on the way back cost 0.6 s on his history (20 Dec)
+    /// and lost where he was reading; it is hidden instead, and shown again as it was.
+    private(set) var keptConversationProductID: UUID?
 
     private(set) var backStack: [Route] = []
     private(set) var forwardStack: [Route] = []
@@ -346,6 +368,9 @@ final class AppModel {
     /// Readying a copy for unattended work writes his Claude config and the engine's MCP record.
     /// A test stands in here so it never writes to the real ones.
     @ObservationIgnored var readyCopyOverride: (@MainActor (WorkCopy) async -> Void)?
+    /// The hand-off of a chat message to the engine, with the way it goes (`busy`, the same value
+    /// the worker request carries). The real one starts an engine; a test listens here instead.
+    @ObservationIgnored var engineDeliveryOverride: (@MainActor (_ entryID: UUID, _ chatID: UUID, _ busy: Bool) -> Void)?
     /// The same for a job's plain folder: trusting it writes his Claude config.
     @ObservationIgnored var readyJobOverride: (@MainActor (_ folder: String) async -> Void)?
 
@@ -455,6 +480,7 @@ final class AppModel {
             #endif
         }
         if let drive = TestDrive.make() { testDrive = drive; drive.start(self) }
+        Task { [weak self] in await self?.runBusyChatFeed() }
         // Reports a quit or a lost connection kept from going out last time, and any repair a
         // crash left running in somebody's folder.
         flushIncidentReports()
@@ -573,7 +599,7 @@ final class AppModel {
         // it was granted under, anything minted in that window dies the moment the real key
         // returns. It writes nothing when the bytes already match.
         let stateDir = settings.paths.stateDir
-        Task.detached(priority: .utility) { DecisionSigner.publishPublicKey(stateDir: stateDir) }
+        Task.detached(priority: .utility) { DecisionSigner.publishPublicKeyIfIdle(stateDir: stateDir) }
 
         projects.reconcile(with: snap)
 
@@ -797,6 +823,14 @@ final class AppModel {
     /// Messages the engine said it delivered — a turn confirmed running, or Codex's answer back.
     /// What a repair's verification takes as proof that the message went (AppModel+Repair.swift).
     var confirmedDeliveries: Set<UUID> = []
+
+    /// Busy Chat (AppModel+BusyChat.swift): his messages the engine took while the agent worked,
+    /// until the agent reads them.
+    var busyChatSent: Set<UUID> = []
+    /// Busy Chat: messages whose way was chosen by the device that sent them (the phone's face).
+    @ObservationIgnored var busyChatOverride: [UUID: Bool] = [:]
+    @ObservationIgnored var busyOutboxSizes: [String: Int] = [:]
+    @ObservationIgnored var busyReceiptsRead: Set<String> = []
 
     /// Chats where a message was taken back after the agent had already read it.
     ///

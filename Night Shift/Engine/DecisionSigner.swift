@@ -57,6 +57,34 @@ nonisolated enum DecisionSigner {
         "\(requestID)|\(choice)|\(runID)|\(dispatchID)"
     }
 
+    /// One background publish at a time.
+    ///
+    /// The refresh loop asks for this every few seconds, off the main thread. A keychain that does
+    /// not answer — a build whose signature the keychain asks about, a locked login keychain —
+    /// holds the thread that asked; asking again every four seconds took a new thread each time,
+    /// and within a minute every thread Swift's utility pool has was parked in the keychain
+    /// (21 Dec, a live Busy Chat run): nothing else that runs there ran any more — the run's state
+    /// stopped refreshing and pictures stopped loading, while the main thread looked fine.
+    /// One publish at a time. The app shares one; a test gives its own, since the test host is the
+    /// running app and its refresh loop publishes on the shared one every few seconds.
+    final class InFlight: @unchecked Sendable {
+        private let lock = NSLock()
+        private var busy = false
+        func begin() -> Bool { lock.lock(); defer { lock.unlock() }; if busy { return false }; busy = true; return true }
+        func end() { lock.lock(); busy = false; lock.unlock() }
+    }
+    private static let inFlight = InFlight()
+
+    /// `publishPublicKey` for the background callers that repeat it: skipped, at once, while an
+    /// earlier one is still waiting on the keychain. Returns whether this call did the work.
+    @discardableResult
+    static func publishPublicKeyIfIdle(stateDir: URL, gate: InFlight = inFlight,
+                                       publish: (URL) -> Bool = { publishPublicKey(stateDir: $0) }) -> Bool {
+        guard gate.begin() else { return false }
+        defer { gate.end() }
+        return publish(stateDir)
+    }
+
     /// Make sure the engine can verify us. Called at launch, cheap, and idempotent.
     @discardableResult
     static func publishPublicKey(stateDir: URL) -> Bool {

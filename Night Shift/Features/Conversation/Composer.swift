@@ -4,6 +4,7 @@ import OSLog
 
 struct Composer: View {
     @Environment(AppModel.self) private var model
+    @Environment(\.surfaceShown) private var surfaceShown
     let productID: UUID
 
     @State private var voice = VoiceRecorder()
@@ -65,6 +66,11 @@ struct Composer: View {
                     .allowsHitTesting(false)
             )
             .onChange(of: model.composerFocusRequest) { _, _ in focused = true }
+            // Hidden under a section, the microphone stops and what was said goes into the draft
+            // of the chat it was said in — its indicator and its stop button are not on screen.
+            .onChange(of: surfaceShown) { _, shown in
+                if !shown, voice.isRecording { stopVoice() }
+            }
             .onChange(of: text) { previous, next in
                 commandSelection = 0
                 autocompleteDismissed = false
@@ -118,6 +124,7 @@ struct Composer: View {
                 GrowingMessageEditor(text: textBinding,
                                      height: $editorHeight,
                                      focused: $focused,
+                                     shown: surfaceShown,
                                      onSend: send,
                                      onAutocompleteKey: handleAutocompleteKey,
                                      onPaste: paste)
@@ -378,10 +385,12 @@ struct Composer: View {
         let product = productID
         model.beginDictation(for: product)
         _Concurrency.Task {
-            guard let failure = await voice.start() else { return }
+            // Asked once macOS has answered about the microphone, before anything records: if he
+            // left for a section meanwhile, the recording is not begun at all.
+            guard let failure = await voice.start(stillWanted: { model.route.productID == product }) else { return }
             if failure != .alreadyRecording { model.cancelDictation(for: product) }
             switch failure {
-            case .alreadyRecording:
+            case .alreadyRecording, .noLongerWanted:
                 break
             case .permissionDenied:
                 model.toast = ToastMessage(text: String(localized: "Bulava needs microphone access to take dictation"),
@@ -608,6 +617,10 @@ private struct GrowingMessageEditor: NSViewRepresentable {
     @Binding var text: String
     @Binding var height: CGFloat
     @Binding var focused: Bool
+    /// False while the conversation is kept hidden under a section: the field gives up the
+    /// keyboard and does not take it back, or typing on the Browser screen went into a composer
+    /// nobody could see (20 Dec).
+    let shown: Bool
     let onSend: @MainActor () -> Void
     let onAutocompleteKey: @MainActor (ComposerAutocompleteKey) -> Bool
     let onPaste: @MainActor (NSPasteboard) -> Bool
@@ -672,7 +685,13 @@ private struct GrowingMessageEditor: NSViewRepresentable {
             // one line tall.
             context.coordinator.scheduleHeight(of: textView, in: scrollView)
         }
-        if focused, textView.window?.firstResponder !== textView {
+        if !shown {
+            if textView.window?.firstResponder === textView {
+                DispatchQueue.main.async {
+                    if textView.window?.firstResponder === textView { textView.window?.makeFirstResponder(nil) }
+                }
+            }
+        } else if focused, textView.window?.firstResponder !== textView {
             DispatchQueue.main.async { textView.window?.makeFirstResponder(textView) }
         }
     }

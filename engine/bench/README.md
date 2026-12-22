@@ -49,3 +49,13 @@ criteria. With `LIVE_EVIDENCE=<dir>` both engines read the same verifier evidenc
 checks the worker registered for that task (`add-check`) whose every path is in the repository, the
 project's installed dependencies borrowed and the snapshot's code first on the Python path;
 `LIVE_VERIFY_SKIP_REPOS` lists repositories whose verifier must not run on this Mac. `tests/test-bench-replay.sh` pins the bench on a made-up session.
+
+Design and eyes, live (`live-design-eyes.sh OUT_DIR`, 5–15 min on the real Codex): a one-page site
+served on 127.0.0.1; `consult-codex --design` asks Codex for a hero with a new illustration made by
+his imagegen; the patch is applied and committed; the real gate reviews it with one Codex reviewer
+and its own browser; `codex-screens.py` reads the reviewer's session under `~/.codex/sessions` and
+writes the screenshots it looked at (the pictures its browser calls handed the model, whole — the
+copy inside a logged tool result is cut when long). Exit 0 only when the image is in the project,
+the patch applied, the reviewer opened the page and took screenshots, its answer says what it saw
+and the gate did not mark the work "not checked visually". `tests/test-codex-screens.sh` pins the
+log reader on made-up sessions.

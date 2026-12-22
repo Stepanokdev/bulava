@@ -171,6 +171,9 @@ struct RootView: View {
 
     @ToolbarContentBuilder private var toolbarContent: some ToolbarContent {
         ToolbarItemGroup(placement: .primaryAction) {
+            if model.settings.busyChatEnabled, model.route.productID != nil {
+                BusyChatFaceSwitch()
+            }
             PhoneLinkButton()
 
             Button {
@@ -206,23 +209,104 @@ struct RootView: View {
 
 }
 
+private struct BusyChatFaceSwitch: View {
+    @Environment(AppModel.self) private var model
+    @Environment(\.motionEnabled) private var motionEnabled
+    @State private var hoveredFace: Bool?
+
+    var body: some View {
+        let track = RoundedRectangle(cornerRadius: Metrics.radiusControl, style: .continuous)
+        HStack(spacing: 0) {
+            option("Busy Chat", busy: true)
+            option("Console", busy: false)
+        }
+        .padding(2)
+        .background(track.fill(Palette.field))
+        .overlay(track.strokeBorder(Palette.line, lineWidth: Metrics.hairline))
+        .fixedSize()
+        .help(Text("Busy Chat shows only the conversation; Console shows every step"))
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Chat view")
+        .accessibilityIdentifier("busy.face")
+    }
+
+    private func option(_ title: LocalizedStringKey, busy: Bool) -> some View {
+        let selected = model.busyChatFaceShown == busy
+        let hovering = hoveredFace == busy
+        let shape = RoundedRectangle(cornerRadius: Metrics.radiusBadge, style: .continuous)
+        return Button {
+            model.setBusyChatShown(busy)
+        } label: {
+            Text(title)
+                .font(Typo.control)
+                .foregroundStyle(selected || hovering ? Palette.text : Palette.textSecondary)
+                .padding(.horizontal, 10)
+                .frame(height: Metrics.controlHeight - 4)
+                .background(shape.fill(selected ? Palette.panelRaised : .clear))
+                .overlay(shape.fill(hovering ? Palette.hover : .clear).allowsHitTesting(false))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .animation(motionEnabled ? Motion.hover : nil, value: hovering)
+        .onHover { inside in
+            if inside { hoveredFace = busy }
+            else if hoveredFace == busy { hoveredFace = nil }
+        }
+        .accessibilityAddTraits(selected ? .isSelected : [])
+        .accessibilityIdentifier(busy ? "busy.face.busy" : "busy.face.console")
+    }
+}
+
 // MARK: - Detail routing
 
 private struct DetailSurface: View {
     @Environment(AppModel.self) private var model
     let route: Route
 
+    /// The conversation on screen, or the one kept under a section to come back to.
+    private var conversationID: UUID? {
+        let id = route.productID ?? model.keptConversationProductID
+        return id.flatMap { model.products.product(id: $0) != nil ? $0 : nil }
+    }
+
     var body: some View {
+        let onConversation = route.productID != nil && route.productID == conversationID
+        ZStack {
+            Palette.content.ignoresSafeArea()
+            // Built once and kept while a section is on screen: going Browser → chat used to build
+            // the whole thread again — 0.6 s with the main thread stopped on his history (20 Dec),
+            // clicks in that time lost, and the place he was reading gone. Hidden, it takes no
+            // clicks, no keyboard and is not read out; shown again, it is where he left it.
+            if let id = conversationID {
+                Group {
+                    if model.busyChatFaceShown {
+                        BusyChatView(productID: id)
+                    } else {
+                        ConversationView(productID: id)
+                    }
+                }
+                    .id(id)
+                    .opacity(onConversation ? 1 : 0)
+                    .allowsHitTesting(onConversation)
+                    .accessibilityHidden(!onConversation)
+                    .environment(\.surfaceShown, onConversation)
+                    // Hidden and shown in the same update as the click, never faded: a fade is
+                    // driven frame by frame, and until it ends the conversation under the section
+                    // would still be on screen, holding the keyboard and its find bar.
+                    .transaction { $0.animation = nil }
+            }
+            if !onConversation { section }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    @ViewBuilder private var section: some View {
         ZStack {
             Palette.content.ignoresSafeArea()
             switch route {
-            case .product(let id):
-                if model.products.product(id: id) != nil {
-                    ConversationView(productID: id)
-                        .id(id)
-                } else {
-                    AllProductsView()
-                }
+            case .product:
+                // A product that is gone: the list.
+                AllProductsView()
             case .products:
                 AllProductsView()
             case .skills:

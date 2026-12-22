@@ -74,6 +74,18 @@ struct LinkProjection {
 }
 
 extension LinkProjection {
+    /// Where his message is in Busy Chat, in the words the Mac's Busy face uses.
+    static func busy(_ state: BusyDelivery) -> DeliveryDTO? {
+        switch state {
+        case .waitingForStep:
+            return DeliveryDTO(code: "waiting", label: String(localized: "Will read after its next step"))
+        case .read(let at):
+            return DeliveryDTO(code: "read", label: String(format: String(localized: "Read %@"), Fmt.clock(at)))
+        case .sending, .queued, .sent, .failed:
+            return nil
+        }
+    }
+
     static var staleError: LinkError { Builder.stale }
 
     static func localized(_ key: String) -> String { Builder.localized(key) }
@@ -626,9 +638,12 @@ private struct Builder {
                            tone: e.tone.rawValue, delivery: nil, asks: [], actions: [],
                            question: nil, card: nil, finished: e.turnFinished)
         dto.workedMs = e.workedFor.map { Int64($0 * 1000) }
+        dto.said = e.busySaid
+        dto.endedAtMs = e.turnFinished == true ? e.turnEndedAt.map(LinkCoding.ms) : nil
         switch e.kind {
         case .user:
             dto.delivery = e.delivery.map { delivery($0, chatID: chatID) }
+            dto.busy = LinkProjection.busy(model.busyDelivery(of: e))
             if !readOnly {
                 dto.asks = asks(for: e, chatID: chatID, readOnly: readOnly)
                 dto.actions = userActions(e)

@@ -21,6 +21,7 @@ used=0
 strip_paid_api_env "$LOG" >/dev/null 2>&1 || true   # keep codex on the subscription
 
 input=$(cat)
+GATE_T0="$(date +%s)"   # the gate's own clock (gate_seconds_left)
 session_id=$(echo "$input" | jq -r '.session_id // "unknown"')
 transcript=$(echo "$input" | jq -r '.transcript_path // ""')
 cwd=$(echo "$input" | jq -r '.cwd // "."')
@@ -66,7 +67,7 @@ if [ -n "${IDIR_SCOPE:-}" ]; then _rk="$(cat "$IDIR_SCOPE/run-id" 2>/dev/null ||
 # writes is checked against these (gate_still_ours).
 GATE_RUN_ID=""; GATE_DISPATCH_ID=""
 if [ -n "${IDIR_SCOPE:-}" ]; then
-  GATE_RUN_ID="$(tr -d '[:space:]' < "$IDIR_SCOPE/run-id" 2>/dev/null || true)"
+  GATE_RUN_ID="$(tr -d '[:space:]' 2>/dev/null < "$IDIR_SCOPE/run-id" || true)"
   GATE_DISPATCH_ID="$(jq -r '.id // empty' "$IDIR_SCOPE/dispatch.json" 2>/dev/null || true)"
   # Every event this gate writes is stamped with them, not with whatever the folder holds then: a
   # runner reading the journal counts a line only for the attempt it names.
@@ -143,11 +144,20 @@ gate_event() {  # $1=stage $2=state [$3=note] [$4=extra json]
   run_event "$IDIR_SCOPE" "$1" "$2" "${3:-}" "${4:-}"
 }
 
+# The once-only eyes reminders (nothing to look at; nothing seen) are once per piece of work: the
+# dispatch, and the open piece of a long project — every piece is its own look (review of 22 Dec).
+eyes_marker_key() {
+  local did n
+  did="$(jq -r '.id // empty' "$IDIR_SCOPE/dispatch.json" 2>/dev/null)"
+  n="$(piece_open "$IDIR_SCOPE" 2>/dev/null | jq -r '.n // empty' 2>/dev/null)"
+  printf '%s%s' "${did:-none}" "${n:+#piece-$n}"
+}
+
 # The reviewer's reason in one line, for the person: the first thing it said after its verdict
 # lines, without the list number. Empty when it said nothing more.
 review_reason() {  # $1 = the review text
   printf '%s
-' "${1:-}" | grep -vE '^[[:space:]]*(STATE|VERDICT)[[:space:]]*:'     | sed -E 's/^[[:space:]]*([0-9]+[.)]|[-*•])[[:space:]]*//' | grep -m1 -vE '^[[:space:]]*$' | cut -c1-300
+' "${1:-}" | grep -vE '^[[:space:]]*(STATE|VERDICT|SEEN)[[:space:]]*:'     | sed -E 's/^[[:space:]]*([0-9]+[.)]|[-*•])[[:space:]]*//' | grep -m1 -vE '^[[:space:]]*$' | cut -c1-300
 }
 
 # A verdict already stands, and nothing has moved since.
@@ -160,11 +170,22 @@ review_reason() {  # $1 = the review text
 # Not for a job's run in a plain folder: with no git its tree reads the same before and after
 # anything, so the digest would hold its first verdict forever — a job parked on a question would
 # stay parked after he answered it and it finished. Its verdict costs no review to give again.
+# The run's repositories as they stand now, before anything compares them: a worktree of one of them
+# where the work was committed, a branch opened from upstream (refresh_extra_repos).
+[ -n "${IDIR_SCOPE:-}" ] && refresh_extra_repos "$IDIR_SCOPE" 2>/dev/null
 if [ -n "${IDIR_SCOPE:-}" ] && [ -s "$DONE_FILE" ] && [ -s "$IDIR_SCOPE/done-digest" ] \
    && [ "${SUPERVISOR_REVIEW_REPEAT_UNCHANGED:-0}" != 1 ] && ! plain_folder_run "$IDIR_SCOPE"; then
-  _prev_disp="$(tr -d '[:space:]' < "$DONE_FILE" 2>/dev/null)"
-  _now_digest="$(work_tree_digest "$cwd" 2>/dev/null || true)"
-  if [ -n "$_now_digest" ] && [ "$_now_digest" = "$(tr -d '[:space:]' < "$IDIR_SCOPE/done-digest" 2>/dev/null)" ]; then
+  _prev_disp="$(tr -d '[:space:]' 2>/dev/null < "$DONE_FILE")"
+  _now_digest="$(gate_tree_digest "$cwd" "$IDIR_SCOPE" 2>/dev/null || true)"
+  # A piece of a long project is open and the worker declared after this verdict: that is a hand-in
+  # of the piece, not a wake-up. A piece that needed no change has nothing to move the tree, and the
+  # Vyriy plan sat on its first piece for seven hours on exactly that (19 Dec, br-49854d7c703acd40).
+  _fresh_piece_claim=0
+  if pieces_json "$IDIR_SCOPE" 2>/dev/null | jq -e 'any(.pieces[]?; .state == "open")' >/dev/null 2>&1 \
+     && piece_declared_since_review "$IDIR_SCOPE"; then
+    _fresh_piece_claim=1
+  fi
+  if [ "$_fresh_piece_claim" = 0 ] && [ -n "$_now_digest" ] && [ "$_now_digest" = "$(tr -d '[:space:]' 2>/dev/null < "$IDIR_SCOPE/done-digest")" ]; then
     # `log` is defined further down; this exit happens before it.
     printf '%s [review-gate] [%s] nothing changed since the last verdict (%s): same tree, no new message — not reviewing again\n' \
       "$(date '+%F %T')" "$(basename "$IDIR_SCOPE")" "$_prev_disp" >> "$STATE_DIR/supervisor.log" 2>/dev/null || true
@@ -373,6 +394,11 @@ piece_after_pass() {
   [ -n "${IDIR_SCOPE:-}" ] || return 1
   local r n title next
   r="$(piece_accept_open "$IDIR_SCOPE" "$cwd")"
+  # Accepted without anyone having seen how it looks: said on the review's own line of the run, once,
+  # and only when the piece was in fact accepted (a run that is not a piece says it in mark_done).
+  case "$r" in
+    next*|plan-done) [ "${VISUAL_UNVERIFIED:-0}" = 1 ] && gate_event "$GATE_REVIEW_STAGE" verified "Прийнято, візуально не перевірено" ;;
+  esac
   case "$r" in
     next*) ;;
     plan-done)
@@ -994,6 +1020,87 @@ ledger_open_json() {
 # While they run, a line goes to the run's events every minute, so a runner that measures silence
 # sees a check that is working. A commit or an edit that lands while they run is caught at
 # acceptance (guard_before_accept compares the commits and the working trees the reviewer read).
+# The gate's own clock. Claude Code gives the Stop hook SUPERVISOR_GATE_HOOK_SECONDS (install.sh
+# writes 10800) and then kills it: on 21 Dec a round's verifier took 73 minutes, the final checks
+# after its PASS ran on, and at three hours to the second the gate was gone mid-check — no verdict,
+# no event, the run showing "final checks" with nobody running them. So the gate stops its own
+# long steps SUPERVISOR_GATE_RESERVE_SECONDS before, says why, and hands the turn back: the next
+# stop is checked afresh. Twice in a row is not something another stop fixes: it is parked for a
+# person, with the reason.
+gate_seconds_left() {
+  local lim="${SUPERVISOR_GATE_HOOK_SECONDS:-10800}" res="${SUPERVISOR_GATE_RESERVE_SECONDS:-900}"
+  case "$lim" in ''|*[!0-9]*) lim=10800 ;; esac; case "$res" in ''|*[!0-9]*) res=900 ;; esac
+  echo $(( ${GATE_T0:-$(date +%s)} + lim - res - $(date +%s) ))
+}
+# "In a row" is counted per stage: the round's checks finishing in time say nothing about the final
+# checks after them, which may run out again (gate_overtime_clear when a stage does finish).
+gate_overtime_file() { printf '%s/gate-overtime-%s-%s' "$STATE_DIR" "$RUN_KEY" "$1"; }
+gate_overtime_clear() { rm -f "$(gate_overtime_file "$1")" 2>/dev/null || true; }
+gate_out_of_time() {   # $1 = round | final: which checks were running (a plan's closing verify is the round's) → never returns
+  local what f n mins
+  case "$1" in final) what="фінальні перевірки" ;; *) what="перевірки раунду" ;; esac
+  mins=$(( ( $(date +%s) - ${GATE_T0:-$(date +%s)} ) / 60 ))
+  f="$(gate_overtime_file "$1")"
+  n="$(cat "$f" 2>/dev/null || echo 0)"; case "$n" in ''|*[!0-9]*) n=0 ;; esac
+  n=$((n + 1)); printf '%s\n' "$n" > "$f"
+  log "out of time: $what still running after ${mins} min, the hook's limit is ${SUPERVISOR_GATE_HOOK_SECONDS:-10800}s — stopped ($n in a row)"
+  if [ "$n" -ge 2 ]; then
+    rm -f "$f" 2>/dev/null
+    gate_event gate.verify failed "Перевірки двічі поспіль не вмістилися в час воріт — потрібна людина"
+    emit_review_json COMPLETE FAIL needs-user "${review:-}
+
+[GATE TIME] Twice in a row the checks did not fit in the gate's time (${what}, ${mins} min); nothing is accepted on them."
+    mark_done needs-user "Перевірки двічі поспіль не вмістилися в час воріт — роботу не прийнято й не відхилено: скороти перевірки (важкі — у --final, зайві — прибрати) або виріши, як бути"
+    exit 0
+  fi
+  if [ "$1" = final ]; then
+    gate_event gate.verify failed "Фінальні перевірки не вмістилися в час воріт (${mins} хв) — повертаю хід, перевірю на наступній зупинці"
+  else
+    gate_event gate.verify failed "Перевірки раунду не вмістилися в час воріт (${mins} хв) — повертаю хід, перевірю на наступній зупинці"
+  fi
+  emit_review_json COMPLETE FAIL remediation "[GATE TIME] ${what} did not finish within the gate's time (${mins} min of $(( ${SUPERVISOR_GATE_HOOK_SECONDS:-10800} / 60 ))); nothing was decided."
+  jq -n --arg r "⏱ Перевірки не вмістилися в час, який Claude Code дає воротам ($(( ${SUPERVISOR_GATE_HOOK_SECONDS:-10800} / 60 )) хв): ${what} ще йшли через ${mins} хв, і я їх зупинив, щоб ворота не обірвало посеред перевірки без вердикту. Роботу не прийнято й не відхилено.
+
+Подивись, що забирає час ($IDIR_SCOPE/add-check --list): важке, що не мусить іти щораунду, — з --final; зайве — --remove. Тоді заверши хід знову — ворота перевірять заново. Якщо це повториться й наступного разу, прогін зупиниться для директора." '{decision: "block", reason: $r}'
+  exit 0
+}
+# A step stopped for time goes with everything it started (a verifier's xcodebuild, a suite's tests):
+# killing only its first process left those running on, holding the machine and their logs. The
+# whole tree is read first (a child whose parent is gone is no longer found under it), asked to stop,
+# given SUPERVISOR_GATE_KILL_GRACE seconds, and what is still there — one that ignores TERM — killed.
+gate_tree_pids() {   # $1 = pid → it and all its descendants
+  local c; echo "$1"
+  for c in $(pgrep -P "$1" 2>/dev/null); do gate_tree_pids "$c"; done
+}
+gate_kill_tree() {   # $1 = pid
+  local pids p left i grace="${SUPERVISOR_GATE_KILL_GRACE:-10}"
+  case "$grace" in ''|*[!0-9]*) grace=10 ;; esac
+  pids="$(gate_tree_pids "$1")"
+  for p in $pids; do kill -TERM "$p" 2>/dev/null || true; done
+  for ((i = 0; i < grace; i++)); do
+    left=""; for p in $pids; do kill -0 "$p" 2>/dev/null && left="$left $p"; done
+    [ -n "$left" ] || return 0
+    sleep 1
+  done
+  for p in $pids; do kill -KILL "$p" 2>/dev/null || true; done
+}
+# A step the gate waits on, bounded by its clock: run in the background, polled, killed when the gate
+# would otherwise be. → the step's exit code, 124 when it ran out of time.
+gate_run_bounded() {   # $1 = file for its stdout, then the command
+  local out="$1"; shift
+  ( "$@" >"$out" ) &
+  local pid=$! rc
+  while kill -0 "$pid" 2>/dev/null; do
+    if [ "$(gate_seconds_left)" -le 0 ]; then
+      gate_kill_tree "$pid"; wait "$pid" 2>/dev/null
+      return 124
+    fi
+    sleep "${SUPERVISOR_FINAL_POLL:-2}"
+  done
+  wait "$pid"; rc=$?
+  return "$rc"
+}
+
 FINAL_RAN=""   # this gate run's result of the final checks: "" not run, 0 passed, 1 failed
 run_final_checks() {
   # Once per gate run. A second path to acceptance in the same run (a report that passed, failed its
@@ -1020,6 +1127,12 @@ run_final_checks() {
       rm -f "$_fout"
       abandon_if_not_ours checks
     fi
+    if [ "$(gate_seconds_left)" -le 0 ]; then
+      gate_kill_tree "$_fpid"; wait "$_fpid" 2>/dev/null
+      rm -f "$_fout"
+      abandon_if_not_ours checks
+      gate_out_of_time final
+    fi
     if [ $(( $(date +%s) - _fbeat )) -ge "${SUPERVISOR_FINAL_HEARTBEAT:-60}" ]; then
       _fbeat=$(date +%s)
       gate_event gate.verify running "Фінальні перевірки ще йдуть ($(( (_fbeat - _fstart) / 60 )) хв)" \
@@ -1028,6 +1141,7 @@ run_final_checks() {
   done
   wait "$_fpid" 2>/dev/null || true
   _fev="$(tail -n 1 "$_fout" 2>/dev/null)"; rm -f "$_fout"
+  gate_overtime_clear final   # finished in time
   # An hour may have passed: the folder must still be this attempt's before anything is decided on it.
   abandon_if_not_ours checks
   _fst=""; [ -n "$_fev" ] && [ -f "$_fev" ] && _fst="$(jq -r '.overall_status // empty' "$_fev" 2>/dev/null)"
@@ -1148,7 +1262,7 @@ gate_hold_attempt() {
 gate_still_ours() {
   [ -n "${IDIR_SCOPE:-}" ] || return 0
   local rid did
-  rid="$(tr -d '[:space:]' < "$IDIR_SCOPE/run-id" 2>/dev/null || true)"
+  rid="$(tr -d '[:space:]' 2>/dev/null < "$IDIR_SCOPE/run-id" || true)"
   did="$(jq -r '.id // empty' "$IDIR_SCOPE/dispatch.json" 2>/dev/null || true)"
   [ "$rid" = "$GATE_RUN_ID" ] && [ "$did" = "$GATE_DISPATCH_ID" ] || return 1
   # And the task's record agrees: a stop closes the attempt there (and may leave the folder as it
@@ -1159,7 +1273,7 @@ gate_still_ours() {
 }
 abandon_if_not_ours() {   # $1 = the disposition that was about to be written
   gate_still_ours && return 0
-  log "the folder now belongs to another attempt (run $GATE_RUN_ID → $(tr -d '[:space:]' < "$IDIR_SCOPE/run-id" 2>/dev/null)) — this verdict (${1:-?}) is not written"
+  log "the folder now belongs to another attempt (run $GATE_RUN_ID → $(tr -d '[:space:]' 2>/dev/null < "$IDIR_SCOPE/run-id")) — this verdict (${1:-?}) is not written"
   local _tid; _tid="$(cat "$IDIR_SCOPE/task-id" 2>/dev/null || true)"
   [ -n "$_tid" ] && task_exists "$_tid" \
     && task_event "$_tid" stale-verdict "$(jq -nc --arg d "${1:-?}" --arg did "$GATE_DISPATCH_ID" --arg r "$GATE_RUN_ID" '{disposition:$d, dispatch_id:$did, run_id:$r, source:"gate"}')"
@@ -1400,7 +1514,11 @@ mark_done() {  # $1 = disposition, [$2] = why, in a sentence the person reads
   fi
   if [ -n "${IDIR_SCOPE:-}" ]; then
     if [ "$disposition" = passed ] && [ -n "${review:-}" ]; then
-      gate_event "$GATE_REVIEW_STAGE" verified "Прийнято${_cpn:+ — $_cpn}"
+      if [ "${VISUAL_UNVERIFIED:-0}" = 1 ]; then
+        gate_event "$GATE_REVIEW_STAGE" verified "Прийнято, візуально не перевірено${_cpn:+ — $_cpn}"
+      else
+        gate_event "$GATE_REVIEW_STAGE" verified "Прийнято${_cpn:+ — $_cpn}"
+      fi
     elif [ "${REVIEW_STAGE_OPEN:-0}" = 1 ]; then
       # A review that ended any other way ends on the run view too. It used to be closed only by a
       # pass: a BLOCKED verdict parked the run for the director and left "Codex review · working"
@@ -1436,7 +1554,8 @@ mark_done() {  # $1 = disposition, [$2] = why, in a sentence the person reads
   # the marker away — 256 wake-ups in one week, 182 of them in one chat, each a full Claude turn.
   [ -n "${IDIR_SCOPE:-}" ] && rm -f "$IDIR_SCOPE/review-pending" 2>/dev/null
   # What the tree looked like when this was decided, so an identical stop later is not a new review.
-  [ -n "${IDIR_SCOPE:-}" ] && { work_tree_digest "$cwd" 2>/dev/null || true; } > "$IDIR_SCOPE/done-digest" 2>/dev/null
+  # The run's other repositories are part of that state (gate_tree_digest).
+  [ -n "${IDIR_SCOPE:-}" ] && { gate_tree_digest "$cwd" "$IDIR_SCOPE" 2>/dev/null || true; } > "$IDIR_SCOPE/done-digest" 2>/dev/null
   rm -f "$STATE_DIR/misdeclared-$RUN_KEY" "$STATE_DIR/handoffs-$RUN_KEY" 2>/dev/null || true
   # With the reason, when the gate gave one: "needs-user" alone took a search through chats to explain.
   journal_event "${IDIR_SCOPE:--}" terminal "$disposition" \
@@ -1588,6 +1707,31 @@ if [ "$PLAIN_RUN" = 1 ]; then
   fi
 fi
 
+# His messages that reached this stop, handed over before anything is reviewed: called here, and
+# again on every poll while the stop waits for the worker's background subagents (below), so a
+# message he writes during that wait reaches the worker at once instead of after the subagents.
+# Exits with the worker's next instruction when there is one; returns when nothing was handed over.
+stop_deliver_messages() {
+# Busy Chat: he wrote while the turn ran and no tool call came after it to take the message
+# (hooks/busy-inbox.sh). It is handed over here, before the review, as this stop's reason — never
+# lost to the end of the turn. The declared outcome stands: a question about how it goes changes
+# nothing, and work that changes is read as changed by the review at the next stop anyway.
+if [ -n "${IDIR_SCOPE:-}" ] && busy_chat_waiting "$IDIR_SCOPE"; then
+  # Taken for the run this gate began in: a gate left waiting across a restart must not take the
+  # new run's messages (busy-chat.py take keeps them for their own run).
+  _busy_msgs="$(busy_chat_take "$IDIR_SCOPE" stop "${GATE_RUN_ID:-}")"
+  _busy_said="$(busy_chat_context "$_busy_msgs" "$IDIR_SCOPE" after)"
+  if [ -n "$_busy_said" ]; then
+    busy_chat_record "$IDIR_SCOPE" "$_busy_msgs"
+    log "Busy Chat: $(printf '%s' "$_busy_msgs" | jq 'length') message(s) handed over at the stop — no review this stop"
+    gate_event gate done "Передав агентові твоє повідомлення з Busy Chat — рев'ю після його відповіді"
+    jq -n --arg r "$_busy_said
+
+Якщо воно нічого не змінює в роботі — відповідай і зупинись знову: заява результату лишається в силі. Якщо змінює — зроби і заяви результат ще раз ($IDIR_SCOPE/report-outcome …)." '{decision: "block", reason: $r}'
+    exit 0
+  fi
+fi
+
 # The director wrote while the worker was busy: at this stop his follow-up is handed over, before
 # the work is reviewed against the instruction it had before (`stop_followup_head` says why and
 # which message). It is prepared by the same pipeline as always and handed over as this stop's
@@ -1618,6 +1762,9 @@ $_stop_prompt" '{decision: "block", reason: $r}'
   rm -f "$_stop_out" 2>/dev/null
   log "director's follow-up $_stop_mid could not be prepared at the stop (pipeline rc=$_stop_rc) — left to the pump"
 fi
+return 0
+}
+stop_deliver_messages
 
 # The end of a long project's plan (lib/pieces.sh): every piece is accepted and the worker was asked
 # to hold the result against the task. The run closes when it declares the whole task's outcome with
@@ -1673,7 +1820,13 @@ if [ -n "${IDIR_SCOPE:-}" ] && [ "${PLAIN_RUN:-0}" = 0 ] && [ -n "$(pieces_closi
     [ "${SUPERVISOR_VERIFIER_ENABLED:-1}" = 1 ] && [ -x "$BIN_DIR/verify.sh" ] || return 0
     local ev logs
     gate_event gate.verify running
-    ev="$("$BIN_DIR/verify.sh" "$cwd" "$session_id" "$IDIR_SCOPE" "$BASE_SHA" 2>>"$CODEX_LOG")"
+    # Bounded by the gate's clock like the round's verifier: a long project's whole tree is the
+    # biggest one it ever checks.
+    local pout prc; pout="$(mktemp "${TMPDIR:-/tmp}/verify-plan.XXXXXX")"
+    gate_run_bounded "$pout" "$BIN_DIR/verify.sh" "$cwd" "$session_id" "$IDIR_SCOPE" "$BASE_SHA" 2>>"$CODEX_LOG"
+    prc=$?; ev="$(cat "$pout" 2>/dev/null)"; rm -f "$pout"
+    if [ "$prc" = 124 ]; then abandon_if_not_ours checks; gate_out_of_time round; fi
+    gate_overtime_clear round
     local unproven
     if [ -n "$ev" ] && [ -f "$ev" ]; then
       verify_json="$(cat "$ev")"
@@ -1810,6 +1963,7 @@ $(pieces_followups_lines "$IDIR_SCOPE")"
   esac
 fi
 
+NOCHANGE_PIECE=0
 if [ "${SUPERVISOR_OUTCOME_PROTOCOL:-1}" = 1 ] && [ -n "${IDIR_SCOPE:-}" ] && [ -s "$IDIR_SCOPE/outcome.json" ]; then
   oc_result="$(jq -r '.result // empty' "$IDIR_SCOPE/outcome.json" 2>/dev/null)"
   oc_rid="$(jq -r '.run_id // empty' "$IDIR_SCOPE/outcome.json" 2>/dev/null)"
@@ -1881,6 +2035,14 @@ if [ "${SUPERVISOR_OUTCOME_PROTOCOL:-1}" = 1 ] && [ -n "${IDIR_SCOPE:-}" ] && [ 
             # ticket gets — against criteria that ask what was changed and how it was checked.
             REPORT_REVIEW=1; SERVER_RESEARCH=1
             log "outcome: succeeded_research on a server — Codex reviews the report"
+          elif [ "$oc_mode" = broad ] && [ -n "$(piece_open "$IDIR_SCOPE" 2>/dev/null)" ]; then
+            # A piece of a long project that needed no change: its criteria are what is judged, with
+            # the registered checks as the evidence, and a pass accepts it like any piece. Settled
+            # as the run's `debt` below, it was never accepted and the next piece could not start:
+            # a Vyriy plan of eight pieces stood on its first for seven hours (19 Dec,
+            # br-74a708a3f07c5179).
+            NOCHANGE_PIECE=1
+            log "outcome: $oc_result with an empty diff on an open piece — reviewing the piece's criteria"
           elif [ "$oc_mode" = broad ]; then
             # Settled here, by the gate: Codex never sees it. The record says so — review.json named
             # Codex as the reviewer and the task record said he took full part, while on the factory
@@ -1939,6 +2101,12 @@ from datetime import datetime
 path, idle = sys.argv[1], int(sys.argv[2])
 declared, idle_declared, quiet_file = int(sys.argv[3] or 0), int(sys.argv[4]), sys.argv[5]
 launched, settled, launched_at = [], set(), {}
+# A launch is the result of the worker's own Agent call that went to the background — matched by its
+# tool_use_id to an `Agent` (or the older `Task`) call that asked for the background or was answered
+# "Async agent launched". Any other text that names an agentId (a shell printing a transcript, a
+# synchronous agent's finished report) launched nothing: read as a launch, it held a Mac stop up to
+# ninety minutes for an agent that never existed.
+agent_calls, background_calls = set(), set()
 done = re.compile(r"<task-id>([^<]+)</task-id>.*?<status>(completed|failed|killed|stopped|cancelled|canceled|error)</status>", re.S)
 for line in open(path, errors="replace"):
     try:
@@ -1946,6 +2114,13 @@ for line in open(path, errors="replace"):
     except ValueError:
         continue
     kind = r.get("type")
+    if kind == "assistant":
+        for c in (r.get("message") or {}).get("content") or []:
+            if isinstance(c, dict) and c.get("type") == "tool_use" and c.get("name") in ("Agent", "Task"):
+                agent_calls.add(c.get("id"))
+                if (c.get("input") or {}).get("run_in_background") is True:
+                    background_calls.add(c.get("id"))
+        continue
     if kind == "queue-operation":
         text = r.get("content") or ""
     elif kind == "user":
@@ -1954,8 +2129,17 @@ for line in open(path, errors="replace"):
         continue
     for tid, _ in done.findall(text.replace("\\n", "\n")):
         settled.add(tid)
-    if kind == "user":
-        for aid in re.findall(r"agentId: (a[0-9a-f]{8,})", text):
+    if kind != "user":
+        continue
+    content = (r.get("message") or {}).get("content")
+    for c in content if isinstance(content, list) else []:
+        if not (isinstance(c, dict) and c.get("type") == "tool_result" and c.get("tool_use_id") in agent_calls):
+            continue
+        body = c.get("content")
+        body = body if isinstance(body, str) else " ".join(x.get("text", "") for x in body or [] if isinstance(x, dict))
+        if c.get("tool_use_id") not in background_calls and "Async agent launched" not in body:
+            continue
+        for aid in re.findall(r"agentId: (a[0-9a-f]{8,})", body):
             if aid not in launched:
                 launched.append(aid)
                 try:
@@ -1985,7 +2169,13 @@ if quiet:
 PY
 }
 
-if [ "${SUPERVISOR_PROFILE:-}" = server ] && [ -n "${IDIR_SCOPE:-}" ] && [ "${PLAIN_RUN:-0}" = 0 ] \
+# The same on the Mac (21 Dec): a worker there launched two research subagents, said it would plan
+# once they reported and ended its turn. The gate took that for a hand-in — 39 minutes of the whole
+# verifier on a tree nothing had touched, then Codex's "it handed the turn back" — while the two
+# reports sat finished, unread, and the director watched "checking" with no review to come. Off
+# with SUPERVISOR_BG_WAIT_ON_MAC=0.
+if { [ "${SUPERVISOR_PROFILE:-}" = server ] || [ "${SUPERVISOR_BG_WAIT_ON_MAC:-1}" = 1 ]; } \
+   && [ -n "${IDIR_SCOPE:-}" ] && [ "${PLAIN_RUN:-0}" = 0 ] \
    && [ -n "${transcript:-}" ] && [ -s "$transcript" ]; then
   BG_QUIET_FILE="$STATE_DIR/bg-quiet-$RUN_KEY"; : > "$BG_QUIET_FILE" 2>/dev/null || BG_QUIET_FILE=/dev/null
   _bg_said_quiet() {
@@ -2008,10 +2198,22 @@ if [ "${SUPERVISOR_PROFILE:-}" = server ] && [ -n "${IDIR_SCOPE:-}" ] && [ "${PL
       log "stop with subagents still at work ($_bg_ids) — waiting for them, not reviewing (waited ${_bg_spent}s of ${_bg_max}s)"
       gate_event agent waiting "Агент чекає на своїх фонових помічників — перевірки почнуться після них" \
         "$(jq -nc --arg ids "$_bg_ids" '{subagents:$ids}')"
-      while [ -n "$_bg_live" ] && [ "$_bg_spent" -lt "$_bg_max" ]; do
-        sleep "$_bg_poll"; _bg_spent=$((_bg_spent + _bg_poll)); printf '%s\n' "$_bg_spent" > "$_bg_f"
+      # Nor past the gate's own clock (gate_seconds_left): the hook would be killed mid-wait.
+      while [ -n "$_bg_live" ] && [ "$_bg_spent" -lt "$_bg_max" ] && [ "$(gate_seconds_left)" -gt "$_bg_poll" ]; do
+        sleep "$_bg_poll"; _bg_spent=$((_bg_spent + _bg_poll))
+        # The folder may have passed to another run while this one slept (a restart, a new task):
+        # then nothing here is this gate's any more — no activity to mark, no message to hand over,
+        # nothing to say. It goes quietly; the new run's worker takes its own messages.
+        if [ "$(tr -d '[:space:]' 2>/dev/null < "$IDIR_SCOPE/run-id" || true)" != "${GATE_RUN_ID:-}" ]; then
+          log "the folder passed to another run while waiting for subagents (run ${GATE_RUN_ID:-?}) — this stop ends here"
+          REVIEW_ACTIVE_SET=0
+          exit 0
+        fi
+        printf '%s\n' "$_bg_spent" > "$_bg_f"
         # Waiting here is the run at work: the watchdog's idle teardown reads this file.
         touch "$IDIR_SCOPE/last-activity" 2>/dev/null || true
+        # He wrote while it waited: handed over now (exits), not after the subagents.
+        stop_deliver_messages
         _bg_live="$(background_agents_live "$transcript")"
         _bg_said_quiet
       done
@@ -3087,6 +3289,8 @@ if [ "$PLAIN_REVIEW" = 0 ] && git -C "$cwd" rev-parse --git-dir >/dev/null 2>&1;
         exit 0
       elif [ "$BOUNDED" = 1 ]; then
         : # bounded patch/remediation: fall through to the scope-gate empty-diff guard
+      elif [ "${NOCHANGE_PIECE:-0}" = 1 ]; then
+        : # an open piece that needed no change: its criteria are reviewed (above)
       else
         nudge_or_park_no_outcome
       fi
@@ -3178,6 +3382,13 @@ if [ -n "$BASE_SHA" ] && git -C "$cwd" cat-file -e "$BASE_SHA" 2>/dev/null; then
 else
   diff_summary=$(git -C "$cwd" diff HEAD --stat 2>/dev/null | tail -40)
 fi
+if [ "${NOCHANGE_PIECE:-0}" = 1 ]; then
+  diff_summary="THE WORKER DECLARES THAT THIS PIECE NEEDED NO CHANGE (succeeded_no_change): the diff is empty
+on purpose. Judge the piece's criteria against the evidence — the registered checks, the repositories
+as they are — and whether the claim that nothing had to change is true. An empty diff is not a reason
+to FAIL; a criterion the evidence does not prove is.
+$diff_summary"
+fi
 # Work done in the product's other repositories goes to the reviewer too, labelled as what it is.
 # Without this the review is handed an empty diff and asked to judge a night that wrote code.
 if [ -n "${IDIR_SCOPE:-}" ] && [ -n "$EXTRA_CHANGED" ]; then
@@ -3206,6 +3417,57 @@ $( [ -n "$_pr_patch" ] && head -c "$_pr_max" "$_pr_patch" )
 $diff_summary"
 fi
 
+# What a person sees is Codex's to design (STANDARDS, "Codex designs; you integrate"). A change that
+# touches it with no `consult-codex --design` under this task is sent back once, before anything is
+# spent on verifying or reviewing it: the worker hands the design to Codex, or says why it could not
+# (Codex away). The second time it goes on, and the review is told who wrote the look.
+REVIEW_VISUAL_CHANGE=0; DESIGN_AUTHOR_NOTE=""
+if [ -n "${IDIR_SCOPE:-}" ]; then
+  # Every visual file goes to the authorship check: a list cut at 40 let a 41st of Claude's through
+  # (review of 21 Dec). Only what the worker is shown is cut (head -8 below).
+  _vis_files="$(review_visual_files "$cwd" "$BASE_SHA" "$IDIR_SCOPE" 2>/dev/null)"
+  [ -n "$_vis_files" ] && REVIEW_VISUAL_CHANGE=1
+  export REVIEW_VISUAL_CHANGE
+  if [ -n "$_vis_files" ] && [ "${SUPERVISOR_DESIGN_BY_CODEX:-1}" = 1 ] && ! design_consulted "$IDIR_SCOPE" "$cwd" "$_vis_files" "$BASE_SHA"; then
+    _did="$(jq -r '.id // empty' "$IDIR_SCOPE/dispatch.json" 2>/dev/null)"
+    if [ "${REVIEWER:-codex}" = codex ] && [ "$(cat "$IDIR_SCOPE/design-reminded" 2>/dev/null)" != "${_did:-none}" ]; then
+      printf '%s\n' "${_did:-none}" > "$IDIR_SCOPE/design-reminded" 2>/dev/null || true
+      log "design: the change touches what a person sees ($(printf '%s' "$_vis_files" | head -3 | tr '\n' ' ')) with no design by Codex — sent back once"
+      journal_event "$IDIR_SCOPE" design-not-by-codex "visual change without consult-codex --design" '{"source":"gate","reminded":true}' 2>/dev/null || true
+      jq -n --arg reason "🎨 Ця зміна чіпає те, що бачить людина:
+$(printf '%s' "$_vis_files" | head -8 | sed 's/^/  · /')${DESIGN_NOT_HIS:+
+Не з дизайну Codex: ${DESIGN_NOT_HIS}}
+— а дизайн у цій задачі пише Codex, не ти. Передай йому: $IDIR_SCOPE/consult-codex --design \"що спроєктувати: екран, стани, обмеження\" — він поверне патч (і зображення, якщо треба), ти застосуй, запусти й покажи стани рецензенту ($IDIR_SCOPE/show-reviewer). Якщо Codex недоступний або зміна насправді не про вигляд — скажи це в підсумку й заяви результат ще раз; вдруге я не повертатиму." \
+        '{decision: "block", reason: $reason}'
+      exit 0
+    fi
+    DESIGN_AUTHOR_NOTE="DESIGN AUTHOR: the visual part of this change was written by Claude, not designed by Codex (the worker was asked once to hand it to Codex and went on). Judge the look on its merits, with your own eyes, as you would Codex's."
+    log "design: visual change written without Codex's design — the review is told"
+  fi
+  # Something to look at, before anything is spent on the round (lib/review-eyes.sh): a change to
+  # what a person sees, with no frame of it and no browser of the reviewer's own, would be reviewed
+  # by its code alone. Sent back once to show it; the second time it goes on, and the review says
+  # what it could see (SEEN, below).
+  if [ "$REVIEW_VISUAL_CHANGE" = 1 ] && [ "${SUPERVISOR_REVIEW_EYES_REQUIRED:-1}" = 1 ]; then
+    review_eyes_collect "$IDIR_SCOPE" "$cwd" "$BASE_SHA"
+    _eyes_browser=0
+    [ "${REVIEWER:-codex}" != claude ] && [ -n "$(review_browser_args "$IDIR_SCOPE")" ] && _eyes_browser=1
+    _eyes_key="$(eyes_marker_key)"
+    if [ ! -s "$IDIR_SCOPE/review-eyes/frames.tsv" ] && [ "$_eyes_browser" = 0 ] \
+       && [ "$(cat "$IDIR_SCOPE/eyes-reminded" 2>/dev/null)" != "$_eyes_key" ]; then
+      printf '%s\n' "$_eyes_key" > "$IDIR_SCOPE/eyes-reminded" 2>/dev/null || true
+      log "eyes: a visual change with no frame and no browser for the reviewer — sent back once to show it"
+      journal_event "$IDIR_SCOPE" eyes-nothing-to-see "visual change with no frame and no reviewer browser" '{"source":"gate","reminded":true}' 2>/dev/null || true
+      gate_event agent nudged "Рецензентові нема на що подивитися — попросив показати кадри"
+      jq -n --arg reason "👁 Ця зміна чіпає те, що бачить людина:
+$(printf '%s' "$_vis_files" | head -8 | sed 's/^/  · /')
+— а рецензентові нема на що подивитися: ти не показав жодного кадру, і власного браузера в нього цього разу немає. Запусти продукт, зніми стани, які змінилися (кожен окремим кадром), і покажи: $IDIR_SCOPE/show-reviewer <кадр.png або кліп.mp4> \"що на ньому\". Тоді заяви результат ще раз. Якщо показати нема як — скажи чому в підсумку; вдруге я не повертатиму." \
+        '{decision: "block", reason: $reason}'
+      exit 0
+    fi
+  fi
+fi
+
 verify_json=""; verify_status="skipped"; verify_fail_logs=""
 FINAL_PENDING_BLOCK=""
 if final_checks_registered; then
@@ -3218,7 +3480,11 @@ $(final_checks_names)
 fi
 review_stage verifying
 if [ "${SUPERVISOR_VERIFIER_ENABLED:-1}" = 1 ] && [ -x "$BIN_DIR/verify.sh" ] && [ "${used:-0}" -lt "${SUPERVISOR_VERIFY_GUARD:-100}" ]; then
-  ev="$(VERIFY_ROUND="$((rounds + 1))" "$BIN_DIR/verify.sh" "$cwd" "$session_id" "${IDIR_SCOPE:-}" "${PLAN_RUN_BASE:-$BASE_SHA}" 2>>"$CODEX_LOG")"
+  _vout="$(mktemp "${TMPDIR:-/tmp}/verify-round.XXXXXX")"
+  gate_run_bounded "$_vout" env VERIFY_ROUND="$((rounds + 1))" "$BIN_DIR/verify.sh" "$cwd" "$session_id" "${IDIR_SCOPE:-}" "${PLAN_RUN_BASE:-$BASE_SHA}" 2>>"$CODEX_LOG"
+  _vrc=$?; ev="$(cat "$_vout" 2>/dev/null)"; rm -f "$_vout"
+  if [ "$_vrc" = 124 ]; then abandon_if_not_ours checks; gate_out_of_time round; fi
+  gate_overtime_clear round   # finished in time: "in a row" starts again for the round's checks
   if [ -n "$ev" ] && [ -f "$ev" ]; then
     verify_json="$(cat "$ev")"
     verify_status="$(jq -r '.overall_status // "inconclusive"' "$ev" 2>/dev/null)"
@@ -3425,7 +3691,8 @@ ${verify_json:-(verifier did not run)}
 Truncated logs for FAILING criteria:
 ${verify_fail_logs:-(none)}
 ${FINAL_PENDING_BLOCK}
-${VISUAL_BLOCK}
+${VISUAL_BLOCK}${DESIGN_AUTHOR_NOTE:+
+$DESIGN_AUTHOR_NOTE}
 
 STEP 3 — EVIDENCE GATE (applies when STATE: COMPLETE): a criterion counts as MET only if
 the evidence has an entry with \"status\":\"pass\" and \"exit_code\":0. If Claude's report
@@ -3832,6 +4099,34 @@ if [ "$state" = COMPLETE ] && [ "$verdict" = FAIL ]; then
 [GATE OVERRIDE] Усі зауваження поза межами поточного запиту й не блокують його приймання."
     log "advisory-only FAIL taken as PASS (it still goes through the final checks)"
   fi
+fi
+
+# A PASS on the look by a reviewer who saw none of it is not a pass of the look (lib/review-eyes.sh,
+# SEEN). The worker is asked once to show it; the second time the work is accepted, said to be
+# visually unverified — never as if someone had looked.
+VISUAL_UNVERIFIED=0
+if [ "$state" = COMPLETE ] && [ "$verdict" = PASS ] && [ "${REVIEW_VISUAL_CHANGE:-0}" = 1 ] && [ -n "${IDIR_SCOPE:-}" ] \
+   && [ "${SUPERVISOR_REVIEW_EYES_REQUIRED:-1}" = 1 ] && ! review_saw_something "$review"; then
+  _eyes_key="$(eyes_marker_key)"
+  if [ "$(cat "$IDIR_SCOPE/eyes-unseen" 2>/dev/null)" != "$_eyes_key" ]; then
+    printf '%s\n' "$_eyes_key" > "$IDIR_SCOPE/eyes-unseen" 2>/dev/null || true
+    log "eyes: PASS on a visual change, and no reviewer saw anything of it — the worker is asked to show it"
+    journal_event "$IDIR_SCOPE" eyes-unseen "PASS with nothing seen of a visual change" '{"source":"gate","asked":true}' 2>/dev/null || true
+    gate_event "$GATE_REVIEW_STAGE" retrying "Рецензент не бачив, як це виглядає — попросив показати кадри" \
+      "$(jq -nc --argjson r "$((rounds + 1))" --argjson m "$MAX_ROUNDS" '{round:$r, max:$m, findings:0}')"
+    emit_review_json COMPLETE FAIL remediation "$review
+
+[EYES] The reviewer passed the code but saw nothing of how it looks (SEEN: NOTHING, or no SEEN line); the worker is asked to show it."
+    jq -n --arg reason "👁 Рецензент прийняв код, але не бачив, як це виглядає: жодного кадру чи сторінки, яку він відкрив сам. Зніми стани, які змінилися, і покажи: $IDIR_SCOPE/show-reviewer <кадр.png або кліп.mp4> \"що на ньому\" — тоді заверши знову. Якщо показати нема як — скажи чому в підсумку; тоді роботу буде прийнято з позначкою «Візуально не перевірено»." \
+      '{decision: "block", reason: $reason}'
+    exit 0
+  fi
+  VISUAL_UNVERIFIED=1
+  log "eyes: PASS on a visual change with nothing seen, after the worker was asked — accepted as visually unverified"
+  journal_event "$IDIR_SCOPE" eyes-unverified "accepted visually unverified" '{"source":"gate"}' 2>/dev/null || true
+  review="$review
+
+[EYES] Візуально не перевірено: рецензент не бачив, як це виглядає."
 fi
 
 # The heavy checks (add-check --final) — run_final_checks, defined with the helpers above.

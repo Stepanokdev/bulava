@@ -54,7 +54,18 @@ if [ -n "$PROJ" ]; then
 fi
 
 TMP="$(mktemp -t bulava-trace)" || exit 1
-trap 'rm -f "$TMP" "$TMP.tasks" "$TMP.chats"' EXIT
+trap 'rm -f "$TMP" "$TMP.tasks" "$TMP.chats" "$TMP.history"' EXIT
+
+# The chat history: one file per chat in conversations/ once the app has moved it there (the folder
+# holds a .complete marker), the single conversations.json before that. Read as one array either way.
+HISTORY=""
+if [ -f "$APP_STATE/conversations/.complete" ]; then
+  if ls "$APP_STATE/conversations/"*.json >/dev/null 2>&1; then
+    jq -s 'add // []' "$APP_STATE/conversations/"*.json > "$TMP.history" 2>/dev/null && HISTORY="$TMP.history"
+  fi
+elif [ -f "$APP_STATE/conversations.json" ]; then
+  HISTORY="$APP_STATE/conversations.json"
+fi
 
 : > "$TMP.tasks"; : > "$TMP.chats"
 APP_SCOPED=0
@@ -63,10 +74,10 @@ if [ -n "$PROJ" ] && [ -f "$APP_STATE/backlog.json" ]; then
   jq -r --arg p "$PROJ" --arg praw "$PROJ_RAW" '
      [.[] | select([(.projectPath // ""), (.worktree // "")] | any(. == $p or . == $praw)) | .id] | .[]' \
      "$APP_STATE/backlog.json" 2>/dev/null > "$TMP.tasks" || true
-  if [ -s "$TMP.tasks" ] && [ -f "$APP_STATE/conversations.json" ]; then
+  if [ -s "$TMP.tasks" ] && [ -n "$HISTORY" ]; then
     jq -r --slurpfile ids <(jq -R . "$TMP.tasks" | jq -s .) \
        '[.[] | select((.taskID // "") as $t | ($ids[0] | index($t)) != null) | .chatID // empty] | unique | .[]' \
-       "$APP_STATE/conversations.json" 2>/dev/null > "$TMP.chats" || true
+       "$HISTORY" 2>/dev/null > "$TMP.chats" || true
   fi
 fi
 
@@ -176,7 +187,7 @@ if want decision && [ -f "$SUP_STATE/decisions.jsonl" ]; then
     | @tsv' "$SUP_STATE/decisions.jsonl" 2>/dev/null >> "$TMP" || true
 fi
 
-if want chat && [ -f "$APP_STATE/conversations.json" ] \
+if want chat && [ -n "$HISTORY" ] \
    && { [ "$APP_SCOPED" = 0 ] || [ -s "$TMP.chats" ]; }; then
   jq -r --arg cut "$CUT" --argjson off "$OFF" \
         --slurpfile chats <(jq -R . "$TMP.chats" | jq -s .) '
@@ -193,7 +204,7 @@ if want chat && [ -f "$APP_STATE/conversations.json" ] \
          (if .taskID then "task=" + (.taskID | .[0:8]) else empty end),
          (if (.blocks | length) > 0 then "blocks=" + ((.blocks | length) | tostring) else empty end),
          "«" + ((.text // "") | gsub("\n"; " ") | .[0:100]) + "»"] | join(" "))]
-    | @tsv' "$APP_STATE/conversations.json" 2>/dev/null >> "$TMP" || true
+    | @tsv' "$HISTORY" 2>/dev/null >> "$TMP" || true
 fi
 
 if want note && [ -f "$APP_STATE/events.json" ] \

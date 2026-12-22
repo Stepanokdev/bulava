@@ -103,7 +103,18 @@ if [ -n "$command" ]; then
   # the end of a path or escaped: `/bin/rm` and `\rm` are the same verb.
   _modifies=0
   case "$_probe" in
-    *">"*|*truncate*|*"sed -i"*|*python*|*perl*|*ruby*|*node*) _modifies=1 ;;
+    *">"*|*truncate*|*"sed -i"*) _modifies=1 ;;
+  esac
+  # An interpreter is a write unless what it runs is recognised as a read (lib/interp-writes.py):
+  # Python code shown on the line (`-c`, a here-document) whose every call is a known read and whose
+  # `open` is in mode r/rt/rb. A script by name, code piped in, node/ruby/perl, a call it does not
+  # know — all writes; and so is a classifier that cannot run. Any interpreter at all used to count,
+  # and a Vyriy worker reading its own plan with `python3 -c "json.load(open(…))"` was refused twice
+  # in one afternoon with a reason about Codex (19 Dec).
+  case "$_probe" in
+    *python*|*perl*|*ruby*|*node*)
+      printf '%s' "$_probe" | python3 "$BIN_DIR/lib/interp-writes.py" "$IDIR" "$cwd" >/dev/null 2>&1; _iw=$?
+      [ "$_iw" = 1 ] || _modifies=1 ;;
   esac
   printf '%s' "$_probe" \
     | grep -qE '(^|[[:space:];&|(`/\\])(tee|rm|mv|cp|touch|ln|install|dd|chmod)([[:space:]]|$)' && _modifies=1
@@ -114,7 +125,7 @@ if [ -n "$command" ]; then
   # through their own code, none of which is a redirection or a mutating verb in the command line
   # that invokes them, so they never reach this branch in the first place.
   if [ "$_touches_control" = 1 ] && [ "$_modifies" = 1 ]; then
-    deny "керуючий стан прогону не редагується з Bash — рішення про заміну Codex ухвалює директор у Bulava, а не воркер записом файлу. Читати ці файли можна, писати — через $IDIR/report-finding, report-outcome та інші рукоятки рушія"
+    deny "ця команда може записати керуючий стан прогону, а з Bash його не змінюють. Читати можна: cat, jq, grep або python3 -c без запису. Змінювати — лише через $IDIR/report-outcome, report-finding, piece та інші рукоятки рушія"
   fi
   exit 0     # every other shell command is none of this gate's business
 fi

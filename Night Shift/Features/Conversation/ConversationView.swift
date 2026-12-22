@@ -4,6 +4,7 @@ import os
 
 struct ConversationView: View {
     @Environment(AppModel.self) private var model
+    @Environment(\.surfaceShown) private var surfaceShown
     let productID: UUID
 
     @State private var scroll = ScrollPosition(edge: .bottom)
@@ -193,9 +194,9 @@ struct ConversationView: View {
             .task(id: chatID) { await model.watchChatRun(chatID: chatID) }
 
             // ⌘F, ⌘G and ⇧⌘G come from the menu bar, which cannot see this view's state.
-            .onChange(of: model.findOpenRequest) { _, _ in openFind() }
-            .onChange(of: model.findNextRequest) { _, _ in step(1, proxy) }
-            .onChange(of: model.findPreviousRequest) { _, _ in step(-1, proxy) }
+            .onChange(of: model.findOpenRequest) { _, _ in if surfaceShown { openFind() } }
+            .onChange(of: model.findNextRequest) { _, _ in if surfaceShown { step(1, proxy) } }
+            .onChange(of: model.findPreviousRequest) { _, _ in if surfaceShown { step(-1, proxy) } }
 
             .onChange(of: find.query) { _, _ in
                 refreshFind()
@@ -211,6 +212,14 @@ struct ConversationView: View {
             .onChange(of: explainedProse) { _, _ in refreshFind() }
 
             .onChange(of: findShown) { _, shown in model.findBarOpen = shown }
+            // Hidden under a section, the conversation lets go of what its leaving used to end: a
+            // find bar open there would keep the keyboard and the menu's Find Next for a thread
+            // nobody can see (20 Dec, review of the kept conversation).
+            .onChange(of: surfaceShown) { _, shown in
+                guard !shown else { return }
+                closeFind(focusComposer: false)
+                model.findBarOpen = false
+            }
             .onDisappear {
                 model.findBarOpen = false
                 built.reset()
@@ -311,7 +320,7 @@ struct ConversationView: View {
         // setting a focus flag that is already true changes nothing, so it is put down and taken
         // up again on the next turn of the loop.
         findFocused = false
-        _Concurrency.Task { @MainActor in findFocused = true }
+        _Concurrency.Task { @MainActor in if surfaceShown { findFocused = true } }
     }
 
     private func closeFind(focusComposer: Bool) {
@@ -963,12 +972,23 @@ private struct ChatReadOnlyKey: EnvironmentKey {
     static let defaultValue = false
 }
 
+private struct SurfaceShownKey: EnvironmentKey {
+    static let defaultValue = true
+}
+
 extension EnvironmentValues {
     /// True inside an archived chat opened for reading. Controls that would write to the chat,
     /// answer for it or act on its work read this and stand down.
     var chatReadOnly: Bool {
         get { self[ChatReadOnlyKey.self] }
         set { self[ChatReadOnlyKey.self] = newValue }
+    }
+
+    /// False while the conversation is kept, hidden, under a section (ContentView's DetailSurface):
+    /// what the menu bar sends a conversation — ⌘F, ⌘G — is not for one nobody can see.
+    var surfaceShown: Bool {
+        get { self[SurfaceShownKey.self] }
+        set { self[SurfaceShownKey.self] = newValue }
     }
 }
 

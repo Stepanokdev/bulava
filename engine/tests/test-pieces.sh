@@ -583,6 +583,34 @@ check "reviewed"                          '[ -f "$CALLED" ]'
 check "no piece block"                    '! grep -q "ONE PIECE AT A TIME" "$PROMPT"'
 check "finished on PASS"                  '[ "$(cat "$IDIR/done" 2>/dev/null)" = passed ]'
 
+echo "===== a finished plan does not stand in the way of the one set aside ====="
+# 21 Dec: Busy Chat's plan, every piece accepted and its end closed, stayed in place, and
+# «piece resume» answered "the plan is already here" to the director's request to go back to the
+# plan set aside before it.
+mkcase
+printf '{"id":"D-NOW"}' > "$IDIR/dispatch.json"
+mkdir -p "$IDIR/dispatches"
+jq -nc '{pieces:[{n:1,title:"Дизайн",state:"open",criteria:["x"],base_sha:"HEAD"},{n:2,title:"Реліз",state:"planned",criteria:[]}]}' \
+  > "$IDIR/dispatches/D-OLD.pieces.json"
+jq -nc --arg f "$IDIR/dispatches/D-OLD.pieces.json" '{dispatch_id:"D-MID", file:$f}' > "$IDIR/pieces-set-aside.json"
+jq -nc '{pieces:[{n:1,title:"Busy",state:"accepted",criteria:["y"]},{n:2,title:"Зайве",state:"dropped",criteria:[]}], closing:{done:true}}' \
+  | pieces_write "$IDIR"
+said="$(piece resume 2>&1)"
+check "the plan set aside comes back"     '[ "$(state_of Дизайн)" = open ] && [ "$(state_of Реліз)" = planned ]'
+check "the finished one is kept, out of a resume's way" '[ -s "$IDIR/dispatches/D-NOW.finished-plan.json" ] && [ "$(jq -r ".pieces[0].title" "$IDIR/dispatches/D-NOW.finished-plan.json")" = Busy ]'
+check "and the worker is told"            'printf "%s" "$said" | grep -q "завершений план прибрано" && printf "%s" "$said" | grep -q "план повернуто"'
+# One not finished still holds its place.
+mkcase
+printf '{"id":"D-NOW"}' > "$IDIR/dispatch.json"
+mkdir -p "$IDIR/dispatches"
+jq -nc '{pieces:[{n:1,title:"Дизайн",state:"open",criteria:["x"],base_sha:"HEAD"}]}' > "$IDIR/dispatches/D-OLD.pieces.json"
+jq -nc --arg f "$IDIR/dispatches/D-OLD.pieces.json" '{dispatch_id:"D-MID", file:$f}' > "$IDIR/pieces-set-aside.json"
+jq -nc '{pieces:[{n:1,title:"Busy",state:"accepted",criteria:["y"]},{n:2,title:"Ще",state:"planned",criteria:[]}], closing:null}' \
+  | pieces_write "$IDIR"
+said="$(piece resume 2>&1)"
+check "a plan with work left stays where it is" '[ "$(state_of Ще)" = planned ] && [ -s "$IDIR/dispatches/D-OLD.pieces.json" ] && printf "%s" "$said" | grep -q "план і так на місці"'
+rm -f "$IDIR/dispatch.json"
+
 echo
 echo "pieces: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]

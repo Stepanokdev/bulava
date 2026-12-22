@@ -488,6 +488,16 @@ nonisolated struct AppSettings: Codable, Equatable {
     /// differently, and a stack written here has no business reaching a commit message.
     var learningProfile: String = ""
 
+    // MARK: Experimental
+
+    /// Busy Chat: a second face of every chat for a busy person — his messages, the agent's short
+    /// answers and pictures, the end of each turn, and nothing of the console. What he writes
+    /// there reaches a working agent after its next step instead of when its work ends. Off by
+    /// default: it changes how messages are delivered, so it is his to turn on.
+    var busyChatEnabled: Bool = false
+    /// With Busy Chat on, whether the chat shows its Busy face (true) or the console (false).
+    var busyChatShown: Bool = true
+
     /// The profile as it is actually used: trimmed, on one line, and bounded.
     ///
     /// Whitespace alone is empty — otherwise the button promises a tailored explanation and the
@@ -531,6 +541,8 @@ nonisolated struct AppSettings: Codable, Equatable {
         merged.usageSince = usageSince
         merged.usageReportedWeek = usageReportedWeek
         merged.devLearningEnabled = devLearningEnabled
+        merged.busyChatEnabled = busyChatEnabled
+        merged.busyChatShown = busyChatShown
         return merged
     }
 
@@ -675,5 +687,7 @@ nonisolated extension AppSettings {
         devLearningEnabled = (try? c.decodeIfPresent(Bool.self,
                                                      forKey: .devLearningEnabled)) ?? false
         learningProfile = (try? c.decodeIfPresent(String.self, forKey: .learningProfile)) ?? ""
+        busyChatEnabled = (try? c.decodeIfPresent(Bool.self, forKey: .busyChatEnabled)) ?? false
+        busyChatShown = (try? c.decodeIfPresent(Bool.self, forKey: .busyChatShown)) ?? true
     }
 }

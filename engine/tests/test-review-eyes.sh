@@ -17,6 +17,12 @@ export SUPERVISOR_STATE_DIR="$(mktemp -d)"
 GATE="$ROOT/hooks/review-gate.sh"
 export SUPERVISOR_CODEX_USAGE_CMD="/usr/bin/true"
 export CODEX_SESSIONS_DIR="$(mktemp -d)"
+# Who designed the visual change is test-design-by-codex.sh's question; here the review's eyes are,
+# so the one-time "hand the design to Codex" reminder is off.
+export SUPERVISOR_DESIGN_BY_CODEX=0
+# One reviewer, whatever the shell this runs in says: as a registered check it runs inside a gate whose
+# review is a team, and every member got the frames — "attached twice" failed only there (22 Dec).
+unset SUPERVISOR_REVIEW_TEAM REVIEWER
 RID="eyes-test-run-id"
 
 pass=0; fail=0
@@ -104,6 +110,7 @@ check "a frame shown is not attached twice" '[ "$(after -i | grep -c "/evidence/
 echo "===== visual work gets a browser of the reviewer's own ====="
 check "the browser server is configured" 'after -c | grep -q "^mcp_servers.review_browser.command="'
 check "headless and isolated"            'after -c | grep "^mcp_servers.review_browser.args=" | grep -q "\"--headless\",\"--isolated\""'
+check "it sends Google no usage statistics" 'after -c | grep "^mcp_servers.review_browser.args=" | grep -q "\"--no-usage-statistics\",\"--no-performance-crux\""'
 check "only look-only tools are offered" 'after -c | grep "^mcp_servers.review_browser.enabled_tools=" | grep -q "take_screenshot"'
 check "no script evaluation among them"  '! after -c | grep "^mcp_servers.review_browser.enabled_tools=" | grep -q "evaluate_script"'
 check "each offered tool is approved"    'after -c | grep -q "^mcp_servers.review_browser.tools.click.approval_mode=\"approve\"$"'
@@ -174,6 +181,205 @@ rm -f "$EYES/pieces.json"
 check "without a plan, no piece clause"  '! review_eyes_block "$EYES" 0 | grep -q "one piece of a long project"'
 check "but still look past the criteria" 'review_eyes_block "$EYES" 0 | grep -q "LOOK PAST THE CRITERIA FIRST"'
 check "own screenshots too"              'review_eyes_block "$EYES" 1 | grep -q "looking past the criteria in them too"'
+
+echo "===== P1–P5: something to look at, SEEN, «visually unverified», the eyes reviewer ====="
+# The fake reviewer says SEEN only when told to; every prompt it gets is kept.
+cat > "$FAKE/codex" <<'EOF'
+#!/bin/bash
+if [ "${@: -1}" = - ]; then _p="$(cat)"; set -- "${@:1:$(($# - 1))}" "$_p"; fi
+if [ "${1:-}" = login ]; then echo "Logged in using ChatGPT"; exit 0; fi
+if echo "$*" | grep -q "HANDOFF | BLOCKED"; then
+  : > "$ARGV"; for a in "$@"; do printf '%s\n' "$a" >> "$ARGV"; done
+  printf '%s\n=====\n' "${@: -1}" >> "$ARGV.all"
+  echo "STATE: COMPLETE"; echo "VERDICT: PASS"
+  [ -n "${FAKE_SEEN:-}" ] && echo "SEEN: $FAKE_SEEN"
+  exit 0
+fi
+echo "VERDICT: PASS"
+EOF
+chmod +x "$FAKE/codex"
+export FAKE_SEEN=""
+gateout(){   # like rungate, its answer kept
+  rm -f "$ARGV" "$ARGV.all"
+  printf '{"session_id":"%s","transcript_path":"%s","cwd":"%s","stop_hook_active":false}' "$1" "$TR" "$PROJ" \
+    | ORCHESTRATOR_RUN_ID="$RID" SUPERVISOR_VERIFIER_ENABLED=0 PATH="$FAKE:$PATH" "$GATE" 2>/dev/null
+}
+ui_change(){ printf 'export function App() {\n  return <main className="page">Привіт %s</main>\n}\n' "$RANDOM" > "$PROJ/src/App.tsx"; ( cd "$PROJ" && git add -A && git commit -qm ui ); }
+declare_done(){ jq -nc --arg r "$RID" --arg n "$RANDOM" '{result:"succeeded_changes", summary:("x" + $n), run_id:$r, ts:"2026-12-22 12:00"}' > "$IDIR/$(printf 'outcome').json"; }
+done_is(){ [ "$(cat "$IDIR/done" 2>/dev/null)" = "$1" ]; }
+
+# P1: a visual change, no frame, no browser for the reviewer: back once, before any review.
+mkcase; plain; ui_change; declare_done
+out="$(SUPERVISOR_REVIEW_BROWSER=0 gateout s-p1a)"
+check "P1: nothing to look at — sent back before the review" '[ ! -s "$ARGV" ] && printf "%s" "$out" | jq -r .reason | grep -q "рецензентові нема на що подивитися" && printf "%s" "$out" | jq -r .reason | grep -q "src/App.tsx"'
+check "P1: and the run says so"          'grep -q "Рецензентові нема на що подивитися" "$IDIR/run-events.jsonl"'
+FAKE_SEEN="код і нічого більше" SUPERVISOR_REVIEW_BROWSER=0 gateout s-p1b >/dev/null
+check "P1: the second time it goes on to the review" '[ -s "$ARGV" ]'
+mkcase; plain; ui_change; declare_done
+FAKE_SEEN="http://127.0.0.1:4173 — головна з заголовком" gateout s-p1c >/dev/null
+check "P1: with a browser of the reviewer's own it goes straight on" '[ -s "$ARGV" ] && after -c | grep -q review_browser'
+
+# P2: the reviewer of a visual change is asked to say what it saw.
+check "P2: the prompt asks for SEEN"     'prompt | grep -q "SAY WHAT YOU SAW" && prompt | grep -q "SEEN: NOTHING"'
+
+# P3: PASS with nothing seen — asked once, then accepted marked visually unverified.
+mkcase; plain; mkdir -p "$PROJ/evidence"; png "$PROJ/evidence/page.png"; show evidence/page.png "1. головна" >/dev/null; ui_change; declare_done
+out="$(FAKE_SEEN="NOTHING" gateout s-p3a)"
+check "P3: PASS with SEEN: NOTHING is not accepted" '! done_is passed && printf "%s" "$out" | jq -r .reason | grep -q "не бачив, як це виглядає"'
+check "P3: the run says why"             'grep -q "Рецензент не бачив, як це виглядає" "$IDIR/run-events.jsonl"'
+declare_done
+out="$(FAKE_SEEN="NOTHING" gateout s-p3b)"
+check "P3: the second time accepted"     'done_is passed'
+check "P3: marked «visually unverified» on the run" 'grep -q "Прийнято, візуально не перевірено" "$IDIR/run-events.jsonl"'
+mkcase; plain; mkdir -p "$PROJ/evidence"; png "$PROJ/evidence/page.png"; show evidence/page.png "1. головна" >/dev/null; ui_change; declare_done
+out="$(FAKE_SEEN="" gateout s-p3c)"
+check "P3: no SEEN line at all is nothing seen" '! done_is passed'
+mkcase; plain; mkdir -p "$PROJ/evidence"; png "$PROJ/evidence/page.png"; show evidence/page.png "1. головна" >/dev/null; ui_change; declare_done
+FAKE_SEEN="кадр 1: заголовок «Привіт» по центру" gateout s-p3d >/dev/null
+check "P3: SEEN with what it saw: accepted plainly" 'done_is passed && ! grep -q "візуально не перевірено" "$IDIR/run-events.jsonl"'
+
+# P4: a team reviewing a visual change has a reviewer of the look.
+mkcase; plain; mkdir -p "$PROJ/evidence"; png "$PROJ/evidence/page.png"; show evidence/page.png "1. головна" >/dev/null; ui_change; declare_done
+FAKE_SEEN="кадр 1 — заголовок по центру" SUPERVISOR_REVIEW_TEAM="contract security" gateout s-p4a >/dev/null
+check "P4: the team of a visual change has «What a person sees»" 'grep -q "YOUR FOCUS: Prioritize how it looks" "$ARGV.all" && [ "$(grep -c "^=====$" "$ARGV.all")" = 3 ]'
+check "P4: and the verdict names it"      'jq -r ".members[].role" "$IDIR/review-team.json" | grep -qx eyes'
+
+# P5: a change that is not visual: as before.
+mkcase; plain; declare_done
+out="$(SUPERVISOR_REVIEW_BROWSER=0 FAKE_SEEN="" SUPERVISOR_REVIEW_TEAM="contract security" gateout s-p5)"
+check "P5: not visual — no reminder, reviewed, accepted without SEEN" '[ -s "$ARGV" ] && done_is passed && ! grep -q "SAY WHAT YOU SAW" "$ARGV.all"'
+check "P5: and no reviewer of the look in its team" '! grep -q "Prioritize how it looks" "$ARGV.all" && [ "$(grep -c "^=====$" "$ARGV.all")" = 2 ]'
+
+echo "===== round 1 of the eyes piece: what counts as seen, per piece, the reason, one event ====="
+cat > "$FAKE/codex" <<'EOF'
+#!/bin/bash
+if [ "${@: -1}" = - ]; then _p="$(cat)"; set -- "${@:1:$(($# - 1))}" "$_p"; fi
+if [ "${1:-}" = login ]; then echo "Logged in using ChatGPT"; exit 0; fi
+if echo "$*" | grep -q "HANDOFF | BLOCKED"; then
+  : > "$ARGV"; for a in "$@"; do printf '%s\n' "$a" >> "$ARGV"; done
+  printf '%s\n=====\n' "${@: -1}" >> "$ARGV.all"
+  if [ "${FAKE_STATE:-}" = BLOCKED ]; then
+    echo "STATE: BLOCKED"; echo "SEEN: NOTHING"; echo "Немає доступу до тестового сервера — потрібен ключ від директора"; exit 0
+  fi
+  echo "STATE: COMPLETE"; echo "VERDICT: PASS"
+  [ -n "${FAKE_SEEN:-}" ] && echo "SEEN: $FAKE_SEEN"
+  exit 0
+fi
+echo "VERDICT: PASS"
+EOF
+chmod +x "$FAKE/codex"
+framed_ui(){ mkdir -p "$PROJ/evidence"; png "$PROJ/evidence/page.png"; show evidence/page.png "1. головна" >/dev/null; ui_change; declare_done; }
+
+for said in "NOTHING — no frames attached" "code only" "код і нічого більше"; do
+  mkcase; plain; framed_ui
+  FAKE_SEEN="$said" gateout s-neg >/dev/null
+  check "«SEEN: ${said}» is nothing seen: not accepted" '! done_is passed'
+done
+mkcase; plain; framed_ui
+FAKE_SEEN="NOTHING — browser unavailable" SUPERVISOR_REVIEW_TEAM="contract security" gateout s-neg-team >/dev/null
+check "a team where every SEEN is an explained NOTHING: not accepted" '! done_is passed && [ "$(grep -c "^=====$" "$ARGV.all")" = 3 ]'
+check "sent back as a retry on the review's line"  'grep "\"gate.review\"" "$IDIR/run-events.jsonl" | grep "\"retrying\"" | grep -q "не бачив, як це виглядає"'
+
+# Two visual pieces of one dispatch: the second is asked again, not waved through on the first's marks.
+mkcase; plain
+printf '{"id":"D-EYES","task":"x"}' > "$IDIR/dispatch.json"
+piece(){ ( cd "$PROJ" && ORCHESTRATOR_RUN_ID="$RID" bash "$ROOT/bin/piece.sh" "$@" ); }
+piece plan "Головна" "Профіль" >/dev/null; piece start -- "заголовок" >/dev/null
+framed_ui
+FAKE_SEEN="NOTHING" gateout s-pc1a >/dev/null; declare_done
+FAKE_SEEN="NOTHING" gateout s-pc1b >/dev/null
+check "piece 1: asked once, then accepted visually unverified" '[ "$(pieces_json "$IDIR" | jq -r ".pieces[0].state")" = accepted ] && grep -q "Прийнято, візуально не перевірено" "$IDIR/run-events.jsonl"'
+piece start -- "аватар" >/dev/null
+ui_change; show evidence/page.png "2. профіль" >/dev/null; declare_done
+out="$(FAKE_SEEN="NOTHING" gateout s-pc2a)"
+check "piece 2: its unseen PASS is asked about again" '[ "$(pieces_json "$IDIR" | jq -r ".pieces[1].state")" = open ] && printf "%s" "$out" | jq -r .reason | grep -q "не бачив, як це виглядає"'
+rm -f "$IDIR/dispatch.json"
+
+# A change that is not visual in a project marked visual, with a frame attached: no SEEN asked.
+mkcase; visual; mkdir -p "$PROJ/evidence"; png "$PROJ/evidence/page.png"; show evidence/page.png "1. головна" >/dev/null; declare_done
+FAKE_SEEN="" gateout s-nonvis >/dev/null
+check "not visual by its diff (visual RunSpec, a frame): no SEEN asked, accepted" '! grep -q "SAY WHAT YOU SAW" "$ARGV.all" && done_is passed'
+
+# A visual BLOCKED: the reason the person reads is the blocker, not the SEEN line.
+mkcase; plain; framed_ui
+FAKE_STATE=BLOCKED gateout s-blocked >/dev/null
+check "BLOCKED after SEEN: the person reads the blocker" 'done_is needs-user && grep -q "Немає доступу до тестового сервера" "$IDIR/run-events.jsonl" && ! grep "\"run\"" "$IDIR/run-events.jsonl" | grep -q "SEEN: NOTHING"'
+
+# The unverified acceptance is said once, and only when acceptance happened.
+mkcase; plain; framed_ui
+FAKE_SEEN="NOTHING" gateout s-once-a >/dev/null; declare_done
+FAKE_SEEN="NOTHING" gateout s-once-b >/dev/null
+check "an ordinary run: «visually unverified» said exactly once" 'done_is passed && [ "$(grep -c "Прийнято, візуально не перевірено" "$IDIR/run-events.jsonl")" = 1 ]'
+mkcase; plain
+printf '{"id":"D-DIRTY","task":"x"}' > "$IDIR/dispatch.json"
+piece plan "Головна" >/dev/null; piece start -- "заголовок" >/dev/null
+framed_ui
+FAKE_SEEN="NOTHING" gateout s-dirty-a >/dev/null; declare_done
+echo "uncommitted $RANDOM" >> "$PROJ/src/app.ts"
+out="$(FAKE_SEEN="NOTHING" gateout s-dirty-b)"
+check "a piece not committed: not accepted, and no «accepted» said" 'printf "%s" "$out" | jq -r .reason | grep -q "не закомічена" && ! grep -q "Прийнято, візуально не перевірено" "$IDIR/run-events.jsonl"'
+rm -f "$IDIR/dispatch.json"
+
+echo "===== round 2 of the eyes piece: only a named frame or page is seen; a shown product asset is still the look ====="
+for said in "Browser unavailable, no frames attached" "I could not open the browser" "Кадрів немає, браузер недоступний"; do
+  mkcase; plain; framed_ui
+  FAKE_SEEN="$said" gateout s-neg2 >/dev/null
+  check "«SEEN: ${said}»: nothing seen, not accepted" '! done_is passed'
+  mkcase; plain; framed_ui
+  FAKE_SEEN="$said" SUPERVISOR_REVIEW_TEAM="contract security" gateout s-neg2-team >/dev/null
+  check "…nor by a team saying it" '! done_is passed'
+done
+mkcase; plain; framed_ui
+FAKE_SEEN="frame 1: заголовок «Привіт» по центру" SUPERVISOR_REVIEW_TEAM="contract security" gateout s-pos-team >/dev/null
+check "a team naming frame 1: seen, accepted"     'done_is passed'
+
+# A logo the product ships, replaced and shown to the reviewer: still a change to the look.
+mkcase; plain
+mkdir -p "$PROJ/src/assets"; png "$PROJ/src/assets/logo.png"; ( cd "$PROJ" && git add -A && git commit -qm logo ); git -C "$PROJ" rev-parse HEAD > "$IDIR/base-sha"
+png "$PROJ/src/assets/logo.png"; ( cd "$PROJ" && git add -A && git commit -qm new-logo )
+show src/assets/logo.png "1. новий логотип" >/dev/null; declare_done
+FAKE_SEEN="frame 1: новий логотип" gateout s-logo >/dev/null
+check "a shipped logo replaced and shown: visual (SEEN asked)" 'grep -q "SAY WHAT YOU SAW" "$ARGV.all"'
+# A screenshot made to be shown, in an evidence folder: not the look.
+mkcase; plain; mkdir -p "$PROJ/evidence"; png "$PROJ/evidence/shot.png"; ( cd "$PROJ" && git add -A && git commit -qm shot )
+show evidence/shot.png "1. екран" >/dev/null; declare_done
+FAKE_SEEN="" gateout s-shot >/dev/null
+check "a committed screenshot in evidence/ shown: not visual"   '! grep -q "SAY WHAT YOU SAW" "$ARGV.all" && done_is passed'
+
+echo "===== round 3 of the eyes piece: the form, failures, a product folder named screens ====="
+for said in "Could not open http://localhost:3000 — connection refused" "Frame 1 failed to load" "frame 1"; do
+  mkcase; plain; framed_ui
+  FAKE_SEEN="$said" gateout s-neg3 >/dev/null
+  check "«SEEN: ${said}»: nothing seen, not accepted" '! done_is passed'
+  mkcase; plain; framed_ui
+  FAKE_SEEN="$said" SUPERVISOR_REVIEW_TEAM="contract security" gateout s-neg3-team >/dev/null
+  check "…nor by a team saying it" '! done_is passed'
+done
+mkcase; plain; framed_ui
+FAKE_SEEN="http://127.0.0.1:4173/login — форма входу з помилкою під полем" gateout s-pos3 >/dev/null
+check "a page by its address and a visible error described: seen, accepted" 'done_is passed'
+for said in "frame 1 — the form shows Login failed under the password field" "frame 2 — error toast \"Upload failed\" over the list" "frame 1 — the form shows an error toast “Failed to load data” above the list" "кадр 2 — тост «Не вдалося завантажити дані» над списком" "кадр 1 — порожній список із кнопкою «Додати»" "frame 1 — empty state with a centered Add button" "frame 1 — white card on grey background with the logo"; do
+  mkcase; plain; framed_ui
+  FAKE_SEEN="$said" gateout s-pos-failword >/dev/null
+  check "«SEEN: ${said}»: a visible state described is seen, accepted" 'done_is passed'
+done
+for said in "frame 1 — page is blank" "кадр 1 — сторінка не завантажилась" "кадр 1 — не вдалося переглянути" "http://localhost:4173 — unavailable" "NOTHING — no frames" "код і нічого більше" "кадр 1 — сторінка порожня" "http://localhost:4173" "кадр 1 — не бачив" "кадр 1 — немає доступу" "frame 1 — not available" "frame 1 — blank"; do
+  mkcase; plain; framed_ui
+  out="$(FAKE_SEEN="$said" gateout s-neg-blank)"
+  check "«SEEN: ${said}»: nothing seen, asked for frames (P3)" '! done_is passed && printf "%s" "$out" | jq -r .reason | grep -q "не бачив, як це виглядає"'
+  declare_done
+  FAKE_SEEN="$said" gateout s-neg-blank2 >/dev/null
+  check "…then accepted marked «visually unverified»" 'done_is passed && grep -q "Прийнято, візуально не перевірено" "$IDIR/run-events.jsonl"'
+  mkcase; plain; framed_ui
+  FAKE_SEEN="$said" SUPERVISOR_REVIEW_TEAM="contract security" gateout s-neg-blank-team >/dev/null
+  check "…nor by a team saying it" '! done_is passed'
+done
+mkcase; plain
+mkdir -p "$PROJ/src/screens/Login"; png "$PROJ/src/screens/Login/logo.png"; ( cd "$PROJ" && git add -A && git commit -qm logo ); git -C "$PROJ" rev-parse HEAD > "$IDIR/base-sha"
+png "$PROJ/src/screens/Login/logo.png"; ( cd "$PROJ" && git add -A && git commit -qm new-logo )
+show src/screens/Login/logo.png "1. логотип входу" >/dev/null; declare_done
+FAKE_SEEN="frame 1 — новий логотип" gateout s-screens >/dev/null
+check "a product image under src/screens/, replaced and shown: still visual" 'grep -q "SAY WHAT YOU SAW" "$ARGV.all"'
 
 echo
 echo "review eyes: $pass passed, $fail failed"

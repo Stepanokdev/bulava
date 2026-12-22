@@ -1,6 +1,326 @@
 {
   "sourceLanguage" : "en",
   "strings" : {
+    "Accepted, not checked visually" : {
+      "localizations" : {
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Принято, визуально не проверено"
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Прийнято, візуально не перевірено"
+          }
+        }
+      }
+    },
+    "The reviewer has nothing to look at — asked for frames" : {
+      "localizations" : {
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Рецензенту не на что посмотреть — попросил показать кадры"
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Рецензентові нема на що подивитися — попросив показати кадри"
+          }
+        }
+      }
+    },
+    "The reviewer did not see how it looks — asked for frames" : {
+      "localizations" : {
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Рецензент не видел, как это выглядит — попросил показать кадры"
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Рецензент не бачив, як це виглядає — попросив показати кадри"
+          }
+        }
+      }
+    },
+    "The final checks did not fit in the gate’s time (%@ min) — handed the turn back, will check at the next stop" : {
+      "localizations" : {
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Финальные проверки не уложились во время ворот (%@ мин) — возвращаю ход, проверю на следующей остановке"
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Фінальні перевірки не вмістилися в час воріт (%@ хв) — повертаю хід, перевірю на наступній зупинці"
+          }
+        }
+      }
+    },
+    "The round’s checks did not fit in the gate’s time (%@ min) — handed the turn back, will check at the next stop" : {
+      "localizations" : {
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Проверки раунда не уложились во время ворот (%@ мин) — возвращаю ход, проверю на следующей остановке"
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Перевірки раунду не вмістилися в час воріт (%@ хв) — повертаю хід, перевірю на наступній зупинці"
+          }
+        }
+      }
+    },
+    "Twice in a row the checks did not fit in the gate’s time — a person is needed" : {
+      "localizations" : {
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Проверки дважды подряд не уложились во время ворот — нужен человек"
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Перевірки двічі поспіль не вмістилися в час воріт — потрібна людина"
+          }
+        }
+      }
+    },
+    "Twice in a row the checks did not fit in the gate’s time — the work was neither accepted nor rejected: shorten the checks (heavy ones as --final, needless ones removed) or decide what to do" : {
+      "localizations" : {
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Проверки дважды подряд не уложились во время ворот — работа не принята и не отклонена: сократи проверки (тяжёлые — в --final, лишние — убрать) или реши, как быть"
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Перевірки двічі поспіль не вмістилися в час воріт — роботу не прийнято й не відхилено: скороти перевірки (важкі — у --final, зайві — прибрати) або виріши, як бути"
+          }
+        }
+      }
+    },
+    "Experimental" : {
+      "localizations" : {
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Экспериментальное"
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Експериментальне"
+          }
+        }
+      }
+    },
+    "Busy Chat" : {
+      "localizations" : {
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Busy Chat"
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Busy Chat"
+          }
+        }
+      }
+    },
+    "A calmer face for every chat: your messages, the agent’s short answers and screenshots, and how each piece of work ended — without the console. What you write there reaches the agent after its next step, while it works, instead of when its work ends. The console stays one click away." : {
+      "localizations" : {
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Более спокойный вид каждого чата: твои сообщения, короткие ответы агента со скриншотами и чем закончилась каждая работа — без консоли. То, что ты там пишешь, доходит до агента после его следующего шага, пока он работает, а не когда работа закончится. Консоль — в один клик."
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Спокійніший вигляд кожного чату: твої повідомлення, короткі відповіді агента зі скріншотами і чим закінчилась кожна робота — без консолі. Те, що ти там пишеш, доходить до агента після його наступного кроку, поки він працює, а не коли робота скінчиться. Консоль — за один клік."
+          }
+        }
+      }
+    },
+    "Chat view" : {
+      "localizations" : {
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Вид чата"
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Вигляд чату"
+          }
+        }
+      }
+    },
+    "Console" : {
+      "localizations" : {
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Консоль"
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Консоль"
+          }
+        }
+      }
+    },
+    "Busy Chat shows only the conversation; Console shows every step" : {
+      "localizations" : {
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Busy Chat показывает только разговор; Консоль — каждый шаг"
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Busy Chat показує лише розмову; Консоль — кожен крок"
+          }
+        }
+      }
+    },
+    "Earlier messages" : {
+      "localizations" : {
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Более ранние сообщения"
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Раніші повідомлення"
+          }
+        }
+      }
+    },
+    "Write as you would to a colleague. While Night Shift works, it reads new messages after its next step and answers here." : {
+      "localizations" : {
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Пиши, как коллеге. Пока Night Shift работает, он читает новые сообщения после следующего шага и отвечает здесь."
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Пиши, як колезі. Поки Night Shift працює, він читає нові повідомлення після наступного кроку й відповідає тут."
+          }
+        }
+      }
+    },
+    "Sending…" : {
+      "localizations" : {
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Отправляю…"
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Надсилаю…"
+          }
+        }
+      }
+    },
+    "Will read after its next step" : {
+      "localizations" : {
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Прочитает после следующего шага"
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Прочитає після наступного кроку"
+          }
+        }
+      }
+    },
+    "In line" : {
+      "localizations" : {
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "В очереди"
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "У черзі"
+          }
+        }
+      }
+    },
+    "Read %@" : {
+      "localizations" : {
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Прочитано в %@"
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Прочитано о %@"
+          }
+        }
+      }
+    },
+    "Claude" : {
+      "localizations" : {
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Claude"
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Claude"
+          }
+        }
+      }
+    },
     "" : {
 
     },
@@ -43998,6 +44318,22 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "У цьому движку ще немає Jev."
+          }
+        }
+      }
+    },
+    "Passed your Busy Chat message to the agent — the review comes after its answer" : {
+      "localizations" : {
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Передал агенту твоё сообщение из Busy Chat — ревью после его ответа"
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Передав агентові твоє повідомлення з Busy Chat — рев'ю після його відповіді"
           }
         }
       }

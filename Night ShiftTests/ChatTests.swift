@@ -466,7 +466,7 @@ nonisolated final class SessionSurvivesWritesTests: XCTestCase {
         let base = FileManager.default.temporaryDirectory
         let convURL = base.appendingPathComponent("conv-\(UUID().uuidString).json")
         let chatsURL = base.appendingPathComponent("chats-\(UUID().uuidString).json")
-        defer { [convURL, chatsURL].forEach { try? FileManager.default.removeItem(at: $0) } }
+        defer { [convURL, chatsURL, ChatHistoryFiles.folder(for: convURL)].forEach { try? FileManager.default.removeItem(at: $0) } }
 
         let product = UUID()
         let first = ConversationStore(fileURL: convURL, chatsURL: chatsURL)
@@ -482,6 +482,8 @@ nonisolated final class SessionSurvivesWritesTests: XCTestCase {
 
         stale.appendUser("І ще одне", productID: product)
 
+        // The list is written in the background now; everything both stores asked for, on disk.
+        CoalescedWrites.shared.flush(chatsURL)
         let onDisk = try JSONDecoder.iso.decode([Chat].self, from: try Data(contentsOf: chatsURL))
         let saved = try XCTUnwrap(onDisk.first { $0.id == chatID })
         XCTAssertEqual(saved.session?.claudeSessionID, "sid-1",
@@ -512,10 +514,124 @@ nonisolated final class SessionSurvivesWritesTests: XCTestCase {
         let restarted = ConversationStore(fileURL: convURL, chatsURL: chatsURL)
         XCTAssertNil(restarted.chat(id: empty.id), "an empty chat is not history")
 
+        CoalescedWrites.shared.flush(chatsURL)
         let onDisk = try JSONDecoder.iso.decode([Chat].self, from: try Data(contentsOf: chatsURL))
         XCTAssertNil(onDisk.first { $0.id == empty.id })
         let saved = try XCTUnwrap(onDisk.first { $0.id == chatID })
         XCTAssertEqual(saved.session?.claudeSessionID, "sid-keep")
         XCTAssertEqual(saved.session?.reportPaths, ["/tmp/keep.html"])
+    }
+}
+
+/// The sidebar's lists are kept between changes of the chats (ConversationStore.list), and the
+/// conversation is kept under a section (AppModel.keptConversationProductID). 20 Dec: a click on
+/// Browser or back to a chat redrew every product's lists and built the thread again.
+nonisolated final class NavigationKeepTests: XCTestCase {
+
+    @MainActor private func store() -> (ConversationStore, [URL]) {
+        let base = FileManager.default.temporaryDirectory
+        let a = base.appendingPathComponent("conv-\(UUID().uuidString).json")
+        let b = base.appendingPathComponent("chats-\(UUID().uuidString).json")
+        return (ConversationStore(fileURL: a, chatsURL: b), [a, b])
+    }
+
+    @MainActor
+    func testTheListsFollowEveryChangeOfTheChats() {
+        let (s, urls) = store(); defer { urls.forEach { try? FileManager.default.removeItem(at: $0) } }
+        let product = UUID(), other = UUID()
+        s.appendUser("перший", productID: product)
+        let first = s.currentChat(for: product)
+        XCTAssertEqual(s.chats(for: product).map(\.id), [first.id])
+        XCTAssertTrue(s.chats(for: other).isEmpty)
+
+        let second = s.newChat(for: product)
+        s.appendUser("другий", productID: product)
+        XCTAssertEqual(Set(s.chats(for: product).map(\.id)), [first.id, second.id], "a new chat is listed")
+
+        s.togglePinned(first.id)
+        XCTAssertEqual(s.chats(for: product).first?.id, first.id, "a pinned chat comes first")
+
+        s.setArchived(second.id, true)
+        XCTAssertEqual(s.chats(for: product).map(\.id), [first.id], "an archived chat leaves the list")
+        XCTAssertEqual(s.archivedChats(for: product).map(\.id), [second.id], "…and is in the archive")
+
+        s.rename(first.id, to: "Нова назва")
+        XCTAssertEqual(s.chats(for: product).first?.title, "Нова назва", "a renamed chat is listed by its new name")
+        XCTAssertTrue(s.chats(for: other).isEmpty, "another product's list is its own")
+    }
+
+    @MainActor
+    func testASectionKeepsTheConversationAndOneClickBringsItBack() {
+        let m = AppModel()
+        let product = m.products.add(name: "Keep \(UUID().uuidString.prefix(6))")
+        defer { m.products.remove(product.id) }
+        let chat = m.conversations.newChat(for: product.id)
+        m.openChat(chat)
+        XCTAssertEqual(m.route, .product(product.id))
+
+        let steps: [(() -> Void, Route)] = [({ m.openBrowser() }, .browser), ({ m.openPipelines() }, .pipelines),
+                                            ({ m.openAutomations() }, .automations)]
+        for (go, want) in steps {
+            go()
+            XCTAssertEqual(m.route, want)
+            XCTAssertEqual(m.keptConversationProductID, product.id, "the conversation stays built under \(want)")
+        }
+        m.openChat(chat)
+        XCTAssertEqual(m.route, .product(product.id), "one click on the chat brings it back")
+        XCTAssertEqual(m.conversations.displayedChatID(for: product.id), chat.id)
+
+        m.goBack()
+        XCTAssertEqual(m.route, .automations, "Back goes where he was")
+        m.goForward()
+        XCTAssertEqual(m.route, .product(product.id))
+    }
+}
+
+/// Dictation and a section (20 Dec): a recording never begins for a screen he has left, and what
+/// was said before he left goes into the draft of the chat it was said in.
+nonisolated final class DictationAcrossSectionsTests: XCTestCase {
+
+    @MainActor
+    func testARecordingAnsweredAfterHeLeftNeverBegins() async throws {
+        let recorder = VoiceRecorder()
+        recorder.askForMicrophone = { true }
+        let folder = VoiceRecorder.recordingsFolder
+        let before = (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []
+        let failure = await recorder.start(stillWanted: { false })
+        XCTAssertEqual(failure, .noLongerWanted)
+        XCTAssertFalse(recorder.isRecording, "nothing records")
+        let after = (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []
+        XCTAssertEqual(Set(after), Set(before), "and no recording file is made")
+    }
+
+    @MainActor
+    func testADeniedMicrophoneIsNotAskedWhetherItIsStillWanted() async {
+        let recorder = VoiceRecorder()
+        recorder.askForMicrophone = { false }
+        var asked = false
+        let failure = await recorder.start(stillWanted: { asked = true; return true })
+        XCTAssertEqual(failure, .permissionDenied)
+        XCTAssertFalse(asked)
+        XCTAssertFalse(recorder.isRecording)
+    }
+
+    @MainActor
+    func testWhatWasSaidGoesToTheChatItWasSaidInAfterASection() {
+        let m = AppModel()
+        let product = m.products.add(name: "Dictation \(UUID().uuidString.prefix(6))")
+        defer { m.products.remove(product.id) }
+        let first = m.conversations.newChat(for: product.id)
+        m.openChat(first)
+        m.beginDictation(for: product.id)          // he pressed the mic in the first chat
+        m.openBrowser()                            // and went to the browser while talking
+        let second = m.conversations.newChat(for: product.id)
+        m.conversations.open(second.id, for: product.id)
+        let slot = m.takeDictationSlot(for: product.id)
+        m.appendToDraft("сказане до переходу", slot: slot)
+        XCTAssertEqual(m.draftText(slot: m.draftSlot(for: product.id)), "",
+                       "not into the chat open now")
+        m.conversations.open(first.id, for: product.id)
+        XCTAssertTrue(m.draftText(slot: m.draftSlot(for: product.id)).contains("сказане до переходу"),
+                      "into the chat it was said in")
     }
 }

@@ -42,6 +42,32 @@ final class TestDrive {
 
     func stop() { timer?.cancel(); timer = nil }
 
+    /// The folder this test drive's state lives in (the parent of BULAVA_STATE_DIR): the one place
+    /// its commands may touch his real Claude config for.
+    static var sandbox: String? {
+        guard let state = ProcessInfo.processInfo.environment["BULAVA_STATE_DIR"], !state.isEmpty else { return nil }
+        return URL(fileURLWithPath: state).deletingLastPathComponent().standardizedFileURL.path
+    }
+
+    /// The kernel's spelling of a path that may be gone: its nearest existing folder resolved, the
+    /// rest as given — so `/tmp/run/gone` reads as `/private/tmp/run/gone` once `run` exists.
+    static func resolved(_ path: String) -> String {
+        var head = path, tail: [String] = []
+        while !head.isEmpty, head != "/", !FileManager.default.fileExists(atPath: head) {
+            tail.insert((head as NSString).lastPathComponent, at: 0)
+            head = (head as NSString).deletingLastPathComponent
+        }
+        let base = ClaudeFolderTrust.realPath(head)
+        return tail.isEmpty ? base : (base as NSString).appendingPathComponent(tail.joined(separator: "/"))
+    }
+
+    /// Whether `path` is inside `root`, compared as the kernel spells both (no `..`, no links out).
+    static func inside(_ path: String, _ root: String) -> Bool {
+        let p = resolved(URL(fileURLWithPath: path).standardizedFileURL.path)
+        let r = ClaudeFolderTrust.realPath(root)
+        return !r.isEmpty && r != "/" && (p.hasPrefix(r.hasSuffix("/") ? r : r + "/"))
+    }
+
     // MARK: - Reading
 
     private func drain(_ model: AppModel) {
@@ -207,6 +233,42 @@ final class TestDrive {
             guard let path = obj["path"] as? String else { note("chat-report: needs path"); return }
             model.openChatReport(path: path, title: (obj["title"] as? String) ?? "Report")
             note("chat-report: \(path)")
+
+        case "chat-send":
+            // {"do":"chat-send","product":"…","text":"…","new":true} — typed into the product's chat
+            // and sent, the way the composer sends (Busy or console, as the face is now).
+            guard let product = resolveProduct(productName, model),
+                  let text = obj["text"] as? String, !text.isEmpty else { note("chat-send: needs product + text"); return }
+            model.open(product: product.id)
+            let chat = (obj["new"] as? Bool) == true ? model.conversations.newChat(for: product.id)
+                                                      : model.conversations.currentChat(for: product.id)
+            if (obj["new"] as? Bool) == true { model.conversations.open(chat.id, for: product.id) }
+            model.sendDirectMessage(text, productID: product.id, chatID: chat.id)
+            note("chat-send to \(product.name) chat \(chat.id.uuidString.prefix(8)): \(text.prefix(90))")
+
+        case "trust", "forget-trust":
+            // {"do":"trust","path":"…"} — what "Trust and send" does for a folder Claude Code has not
+            // seen; "forget-trust" takes it back once the folder is gone (`ClaudeFolderTrust.forget`).
+            // Both write his real Claude config, so only for a folder inside this test drive's own
+            // sandbox — the folder its BULAVA_STATE_DIR lives in — never anywhere else on the Mac.
+            guard let path = obj["path"] as? String, !path.isEmpty else { note("\(verb): needs path"); return }
+            guard let sandbox = Self.sandbox, Self.inside(path, sandbox) else {
+                note("\(verb): refused — \(path) is outside this test drive's own folder"); return
+            }
+            if verb == "trust" {
+                model.trustFolder(path, thenRetry: nil, in: nil)
+                note("trust: \(path)")
+            } else {
+                note("forget-trust: \(path) \(ClaudeFolderTrust.forget(forProjectPath: path) ? "forgotten" : "kept (the folder still exists, or the config could not be written)")")
+            }
+
+        case "busy-chat":
+            // {"do":"busy-chat","on":true,"shown":true} — the experiment and the face, as the
+            // Settings switch and the toolbar's control set them.
+            if let on = obj["on"] as? Bool { model.settings.busyChatEnabled = on }
+            if let shown = obj["shown"] as? Bool { model.setBusyChatShown(shown) }
+            model.ingestBusyChat()
+            note("busy-chat: on=\(model.settings.busyChatEnabled) shown=\(model.settings.busyChatShown)")
 
         case "settings":
             // The Settings scene has no model action of its own: the app menu's "Settings…" opens
@@ -513,7 +575,18 @@ final class TestDrive {
         window.displayIfNeeded()
         let rect = view.bounds
         guard let rep = view.bitmapImageRepForCachingDisplay(in: rect) else { return "shot: could not draw the window" }
+        // `cacheDisplay` draws a view whatever its opacity, so a conversation kept transparent under
+        // a section (ContentView's DetailSurface) came out over the section really on screen. What
+        // cannot be seen is hidden for the drawing, and shown again after it.
+        var unseen: [NSView] = []
+        func collect(_ v: NSView) {
+            if !v.isHidden, v.alphaValue < 0.01 || (v.layer?.opacity ?? 1) < 0.01 { unseen.append(v); return }
+            v.subviews.forEach(collect)
+        }
+        collect(view)
+        unseen.forEach { $0.isHidden = true }
         view.cacheDisplay(in: rect, to: rep)
+        unseen.forEach { $0.isHidden = false }
         guard let png = rep.representation(using: .png, properties: [:]) else { return "shot: could not encode the window" }
         do {
             try png.write(to: URL(fileURLWithPath: path))

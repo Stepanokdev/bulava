@@ -85,7 +85,11 @@ fun ChatPane(
     val link by controller.link.state.collectAsState()
     val view = chats[chatID]
     val mine = outbox.filter { it.chatID == chatID }
-    val entries = view?.entries.orEmpty()
+    // Busy Chat (Settings › Experimental, on a Mac that offers it): only the conversation.
+    val busyOn by controller.busyChat.collectAsState()
+    val busyFace = busyOn && controller.can("chat.busy")
+    val all = view?.entries.orEmpty()
+    val entries = remember(all, busyFace) { if (busyFace) busyEntries(all) else consoleEntries(all) }
     val ctx = remember(chatID, product.id, view?.state?.archived, link) {
         ChatContext(controller, product.id, chatID, writable = view?.state?.archived != true,
             onCompose = onCompose, onOpenReport = onOpenReport, onOpenImage = onOpenImage)
@@ -118,7 +122,7 @@ fun ChatPane(
         contentPadding = PaddingValues(top = 12.dp, bottom = 8.dp),
     ) {
         view?.state?.let { state ->
-            item(key = "status") { StatusRow(state, ctx) }
+            item(key = "status") { StatusRow(if (busyFace) busyStatus(state) else state, ctx) }
         }
         items(mine.reversed(), key = { "out-" + it.entryID }) { OutgoingMessage(it, ctx) }
         items(entries.asReversed(), key = { it.id }) { EntryView(it, ctx) }
@@ -228,7 +232,10 @@ fun FindBar(
 ) {
     val c = Bulava.colors
     val chats by controller.chats.collectAsState()
-    val entries = chatID?.let { chats[it]?.entries }.orEmpty()
+    val busyOn by controller.busyChat.collectAsState()
+    val all = chatID?.let { chats[it]?.entries }.orEmpty()
+    // The same list the thread shows, so the count matches what Find walks through.
+    val entries = remember(all, busyOn) { if (busyOn && controller.can("chat.busy")) busyEntries(all) else consoleEntries(all) }
     val count = remember(entries, query) { findMatches(entries, query).size }
     val focus = remember { androidx.compose.ui.focus.FocusRequester() }
     val label = stringResource(Res.string.find_hint)

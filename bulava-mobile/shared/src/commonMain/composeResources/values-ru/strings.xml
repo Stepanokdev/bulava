@@ -308,4 +308,7 @@
         <item quantity="many">%1$d развёртываний</item>
         <item quantity="other">%1$d развёртывания</item>
     </plurals>
+    <string name="settings_experimental">Экспериментальное</string>
+    <string name="settings_busy_chat">Busy Chat</string>
+    <string name="settings_busy_chat_body">Только разговор: твои сообщения, короткие ответы агента со скриншотами и чем закончилась каждая работа. То, что ты там пишешь, доходит до агента после его следующего шага, пока он работает.</string>
 </resources>

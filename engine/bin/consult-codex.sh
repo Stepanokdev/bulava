@@ -8,10 +8,21 @@ BIN_DIR="$(cd -P "$(dirname "$SELF")" && pwd)"
 # is a patch Claude applies. Codex stays read-only, as in every consultation: it writes the change
 # as a diff, this script checks the diff applies, and Claude applies it, inside its own scope gate,
 # and answers for it in the review.
+#
+# `--design`: the same, for what a person sees — a screen, a layout, styles, the look of a component.
+# Design is Codex's to write, every time, not only when the director asks (20 Dec): Codex writes the
+# visual change as a patch, and when it needs a new raster image it makes one with its own `imagegen`
+# skill. Codex stays read-only, so an image cannot travel in the diff: it names each one it made
+# (`===ASSET=== <generated file> -> <path in the repo>`) and this script copies those — only files
+# made during this call, in Codex's own folder of generated images — into the project, never over a
+# file that is already there.
 MODE=question
-[ "${1:-}" = "--patch" ] && { MODE=patch; shift; }
+case "${1:-}" in
+  --patch)  MODE=patch;  shift ;;
+  --design) MODE=design; shift ;;
+esac
 QUESTION="$*"
-[ -n "$QUESTION" ] || { echo 'usage: consult-codex [--patch] "precise engineering question | the change to write"' >&2; exit 2; }
+[ -n "$QUESTION" ] || { echo 'usage: consult-codex [--patch|--design] "precise engineering question | the change to write"' >&2; exit 2; }
 ASK_DIR="$(canon_path "$PWD")"
 LOG="$SUP_STATE/supervisor.log"
 
@@ -158,7 +169,49 @@ $f: $IDIR/$f"; done
 # now, and anything the director has said since that the worker has not been given yet. Built
 # fresh from live state on every call — it is a view, not a store.
 brief="$(thread_brief "$IDIR" "$PROJ" "" 2>/dev/null || true)"
-if [ "$MODE" = patch ]; then
+CODEX_HOME_DIR="${CODEX_HOME:-$HOME/.codex}"
+IMAGEGEN=0
+for f in "$CODEX_HOME_DIR/skills/.system/imagegen/SKILL.md" "$CODEX_HOME_DIR/skills/imagegen/SKILL.md"; do
+  [ -f "$f" ] && IMAGEGEN=1
+done
+if [ "$MODE" = design ]; then
+prompt="You are the designer of this change. Claude is implementing a task in this repository and the
+visual part of it — what a person sees — is yours: the layout, the styles, the components' look, the
+images. Claude applies your patch, builds it, runs the product and shows the result to the review,
+and the review looks at it with its own eyes. You are read-only: you write the change as a diff, you
+do not edit files.
+
+TASK CLAUDE IS WORKING ON (context)
+$task
+
+${brief:+WHERE THE WORK STANDS NOW
+$brief
+}
+THE REPOSITORY
+You start in $ASK_DIR. Read the product's own look first: its design tokens, components, the screens
+next to the one you change, its CLAUDE.md / AGENTS.md / design docs.
+
+WHAT CLAUDE ASKS YOU TO DESIGN
+$QUESTION
+
+HOW TO DESIGN IT
+- A product that already has a look keeps it: its tokens, type, spacing, components. Do not restyle
+  what you were not asked to. Only a product with no visual identity yet gets one, and then exactly
+  one coherent aesthetic, not a mix.
+- No placeholder text or images, no lorem ipsum, nothing that reads as templated. Every state the task
+  names is designed: empty, loading, error, long text, narrow window.
+- Images: $( if [ "$IMAGEGEN" = 1 ]; then printf '%s' "when the design needs a NEW raster image (an illustration, a photo, a texture, a hero, a sprite) use your imagegen skill (the built-in image_gen tool) to make it — transparent background where it sits on the UI. Icons, shapes and diagrams stay vector or code (SVG, CSS). For every image you make and want in the project, write a line
+    ===ASSET=== <absolute path of the generated file> -> <path relative to the repository root>
+  outside the patch, and reference that repository path in your code. The image is copied there for
+  you. If image generation fails, write '===ASSETS-UNAVAILABLE=== <why> — used instead: <what you used in its place>' and design without it."; else printf '%s' "you have no image generation skill here. Use what exists in the repository, or vector/code (SVG, CSS) — and if the design would have wanted a new raster image, write '===ASSETS-UNAVAILABLE=== no imagegen skill — used instead: <what you used in its place>'."; fi )
+
+WHAT TO ANSWER
+The change as ONE unified diff against the current working tree of $ASK_DIR, the kind \`git apply\`
+accepts: 'diff --git a/PATH b/PATH' headers, paths relative to that folder's repository root, enough
+context lines, new text files as '--- /dev/null'. Images are never in the diff. Put the diff between a
+line '===PATCH===' and a line '===END===', the ===ASSET=== lines after it, and then a short note: what
+it does, file by file, and which states Claude must show the review (the screens and how to reach them)."
+elif [ "$MODE" = patch ]; then
 prompt="You are a peer engineer writing one piece of a change for Claude, who is implementing a
 task in this repository. Claude asked you to write it; Claude applies your patch, builds on it and
 answers for it. You are read-only: you write the change as a diff, you do not edit files.
@@ -212,6 +265,8 @@ PROOF, CONFIDENCE. Name uncertainty honestly and make checks concrete."
 fi
 
 TIMEOUT="${SUPERVISOR_CONSULT_TIMEOUT:-900}"
+# A design that also makes its images takes longer than a question: an image is a minute or two.
+[ "$MODE" = design ] && TIMEOUT="${SUPERVISOR_DESIGN_TIMEOUT:-1800}"
 
 # Before the call. `codex exec` refuses the whole invocation when an argument is not valid UTF-8,
 # in its argument parser, and the usage block it prints afterwards is what used to reach the
@@ -228,6 +283,45 @@ if ! printf '%s' "$prompt" | text_is_utf8; then
   run_still_ours "$IDIR" && codex_gap "$IDIR" consultation "$reason"
   exit 5
 fi
+
+# The images Codex named for the project (`===ASSET=== <generated> -> <repo path>`), checked and
+# copied by lib/design-assets.py: only files in THIS call's own folder of generated images (named by
+# the thread id Codex reports), only real images, only inside the repository and the run's fence,
+# never over a file that is there.
+design_assets() {   # $1=Codex's answer -> sets assets_note, assets_json, images_status
+  local thread root out wp mode
+  thread="$(jq -r 'select(.type == "thread.started") | .thread_id // empty' "$CALL_DIR/events.jsonl" 2>/dev/null | head -1)"
+  root="$(git -C "$ASK_DIR" rev-parse --show-toplevel 2>/dev/null || printf '%s' "$ASK_DIR")"
+  wp="$(runspec_write_paths "$IDIR" 2>/dev/null | jq -R . | jq -sc 'map(select(length > 0))' 2>/dev/null)"
+  mode="$(runspec_mode "$IDIR" 2>/dev/null)"
+  out="$(python3 "$BIN_DIR/lib/design-assets.py" --answer "$1" \
+           --generated-root "$CODEX_HOME_DIR/generated_images" --thread "$thread" \
+           --repo-root "$root" --project "$PROJ" --writable-dirs "$IDIR/writable-dirs" \
+           --write-paths "${wp:-[]}" --mode "${mode:-broad}" 2>/dev/null)"
+  images_status="$(printf '%s' "$out" | jq -r '.status // "none"' 2>/dev/null)"; images_status="${images_status:-none}"
+  assets_json="$(printf '%s' "$out" | jq -c '.images // []' 2>/dev/null)"; assets_json="${assets_json:-[]}"
+  assets_note="$(printf '%s' "$out" | jq -r '.notes[]?' 2>/dev/null)"
+  # The helper always answers; no answer at all is said, never passed over as "no images".
+  [ -n "$out" ] || assets_note="Не вдалося перенести зображення Codex: помічник не відповів (запис: $CALL_DIR)."
+  DESIGN_ROOT="$root"
+  return 0
+}
+
+# What the design calls were, for the gate (it asks whether a change to what a person sees went
+# through Codex) and for the record: the call, its files, its images, whether the patch applied.
+design_record() {   # $1=applies true/false
+  local files
+  files="$(grep -E '^diff --git ' "$patch" 2>/dev/null | sed -E 's|^diff --git a/(.*) b/.*$|\1|' | sort -u | jq -R . | jq -sc .)"
+  jq -nc --argjson n "$n" --arg did "$DISPATCH_ID" --arg run "$RUN_ID" --argjson at "$(date +%s)" \
+     --argjson files "${files:-[]}" --argjson images "$assets_json" --arg imgs "$images_status" \
+     --argjson imagegen "$IMAGEGEN" --argjson applies "$1" --arg patch "$patch" \
+     --arg root "${DESIGN_ROOT:-$ASK_DIR}" \
+     '{call:$n, dispatch_id:$did, run_id:$run, at:$at, files:$files, images:$images,
+       images_status:$imgs, imagegen_installed:($imagegen == 1), applies:$applies, patch:$patch, root:$root}' \
+     >> "$IDIR/design-consults.jsonl" 2>/dev/null || true
+  run_still_ours "$IDIR" && journal_event "$IDIR" design-by-codex "design $n: $(printf '%s' "$files" | jq -r 'join(", ")' 2>/dev/null | clip_utf8 200)" \
+    "$(jq -nc --argjson n "$n" --arg s "$images_status" --argjson a "$1" '{source:"codex",call:$n,images:$s,applies:$a}')" 2>/dev/null || true
+}
 
 started="$(date +%s)"
 # The question on stdin: an argument is capped at 128 KiB on Linux.
@@ -297,7 +391,7 @@ if [ "$status" = ok ]; then
   # touch with him and can ask the rest itself.
   run_still_ours "$IDIR" && codex_consultations_settled "$IDIR"
   run_still_ours "$IDIR" && journal_event "$IDIR" peer-consultation "consultation $n completed" "$(jq -nc --argjson n "$n" --arg q "$(printf '%s' "$QUESTION" | clip_utf8 180)" --arg m "$MODE" '{source:"worker",call:$n,question:$q,mode:$m}')"
-  if [ "$MODE" = patch ]; then
+  if [ "$MODE" = patch ] || [ "$MODE" = design ]; then
     patch="$CALL_DIR/change.patch"
     awk '/^===PATCH===[[:space:]]*$/ {on=1; next} /^===END===[[:space:]]*$/ {on=0} on' "$CALL_DIR/final.md" > "$patch"
     if [ ! -s "$patch" ]; then
@@ -306,15 +400,46 @@ if [ "$status" = ok ]; then
       printf '\nCodex відповів без патча між ===PATCH=== і ===END===. Запис: %s\n' "$CALL_DIR" >&2
       exit 3
     fi
-    sed -n '/^===END===[[:space:]]*$/,$p' "$CALL_DIR/final.md" | sed '1d'
+    sed -n '/^===END===[[:space:]]*$/,$p' "$CALL_DIR/final.md" | sed '1d' | grep -v -E '^===ASSET(S-UNAVAILABLE)?===' || true
     printf '\nПатч Codex: %s\nФайли: %s\n' "$patch" \
       "$(grep -E '^diff --git ' "$patch" | sed -E 's|^diff --git a/(.*) b/.*$|\1|' | sort -u | tr '\n' ' ')"
-    if check="$(git -C "$ASK_DIR" apply --check --recount "$patch" 2>&1)"; then
+    assets_note=""; assets_json="[]"; images_status=none
+    if [ "$MODE" = design ]; then
+      design_assets "$CALL_DIR/final.md"
+      # An image laid beside a file of that name: his patch is made to name the file it got, so the
+      # patch applied is the one the gate later checks (review of 22 Dec: "fix the reference" made
+      # the worker's line differ from his).
+      printf '%s' "$assets_json" | jq -r '.[] | select(.dest and .rel and .dest != .rel) | [.dest, .rel] | @tsv' 2>/dev/null \
+        | while IFS=$'\t' read -r _from _to; do
+            # Only the lines his patch adds: a line already in the file that names the old picture is
+            # context, and changing it there would make the patch apply nowhere (22 Dec).
+            python3 -c 'import sys; p, a, b = sys.argv[1:4]; ls = open(p, encoding="utf-8").read().split("\n"); open(p, "w", encoding="utf-8").write("\n".join(l.replace(a, b) if l.startswith("+") and not l.startswith("+++") else l for l in ls))' \
+              "$patch" "$_from" "$_to"
+          done
+    fi
+    applies=false
+    if check="$(git -C "$ASK_DIR" apply --check --recount "$patch" 2>&1)"; then applies=true; fi
+    if [ "$MODE" = design ] && [ "$applies" = false ] && [ "$assets_json" != "[]" ]; then
+      # A design that does not apply leaves nothing in the project: its images go with it, so a
+      # retry lays its own under the same names (review of 22 Dec).
+      printf '%s' "$assets_json" | jq -r '.[].file // empty' 2>/dev/null | while IFS= read -r _img; do
+        [ -f "$_img" ] && [ ! -L "$_img" ] && rm -f "$_img"
+      done
+      assets_note="$(printf '%s\n' "$assets_note" | grep -v '^Зображення Codex: ')
+Зображення цього дизайну прибрано з проєкту, бо патч не накладається."
+      assets_json="[]"; images_status=none
+    fi
+    [ "$MODE" = design ] && design_record "$applies"
+    if [ "$applies" = true ]; then
       printf 'Накладається чисто. Застосуй: git -C %s apply --recount %s — і перевір: за результат відповідаєш ти.\n' "$(printf '%q' "$ASK_DIR")" "$(printf '%q' "$patch")"
+      [ -n "$assets_note" ] && printf '%s\n' "$assets_note"
+      [ "$MODE" = design ] && printf 'Потім запусти продукт і покажи рецензенту стани, які Codex назвав: %s/show-reviewer <кадр> "що на ньому".\n' "$IDIR"
       exit 0
     fi
-    printf 'НЕ накладається на поточну теку: %s\nПрочитай його як чернетку й зроби зміну сам або попроси Codex ще раз.\n' \
-      "$(printf '%s' "$check" | head -3 | tr '\n' ' ')"
+    [ -n "$assets_note" ] && printf '%s\n' "$assets_note"
+    printf 'НЕ накладається на поточну теку: %s\nПопроси Codex ще раз з тим, що змінилось%s.\n' \
+      "$(printf '%s' "$check" | head -3 | tr '\n' ' ')" \
+      "$([ "$MODE" = design ] && printf ' — дизайн пише він, тож переробляти його вручну не треба' || printf ' або зроби зміну сам')"
     exit 3
   fi
   cat "$CALL_DIR/final.md"

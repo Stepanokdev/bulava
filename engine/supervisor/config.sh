@@ -41,6 +41,8 @@ export SUPERVISOR_REVIEW_TEAM
 : "${SUPERVISOR_PLAN_COVERAGE:=1}"       # at a long project's end the reviewer is asked whether the accepted pieces cover the task (0 = the worker's declaration alone)
 : "${SUPERVISOR_ROUNDS_AFTER_MESSAGE:=2}" # rounds a kept review list has, at least, after the director writes at its ceiling
 : "${SUPERVISOR_MAX_ROUNDS_HARD:=20}"    # absolute ceiling per session (0 = none; the stall limit still stops a loop)
+: "${SUPERVISOR_GATE_HOOK_SECONDS:=10800}" # the Stop hook's timeout install.sh writes for review-gate.sh: Claude Code kills the gate at it, mid-check, with no verdict
+: "${SUPERVISOR_GATE_RESERVE_SECONDS:=900}" # what the gate keeps of it for itself: it stops its own checks this long before, and says so
 : "${SUPERVISOR_REPORT_REVIEW_ROUNDS:=5}" # rounds a research report gets when its task or pipeline names none (0 = none)
 : "${SUPERVISOR_STALL_LIMIT:=2}"         # consecutive no-progress FAIL rounds → park as genuinely stuck
 # Fix checks after the first reading. What is still open after them goes to the director with the
@@ -190,7 +192,7 @@ if [ "${SUPERVISOR_PROFILE:-}" = server ]; then
   export SUPERVISOR_PROFILE SUPERVISOR_CODEX_UNAVAILABLE SUPERVISOR_CODEX_UNAVAILABLE_AFTER_HOURS
 fi
 
-export SUPERVISOR_ROUNDS_AFTER_MESSAGE SUPERVISOR_PLAN_COVERAGE SUPERVISOR_FIX_CHECKS SUPERVISOR_FIX_CHECKS_AFTER_MESSAGE
+export SUPERVISOR_GATE_HOOK_SECONDS SUPERVISOR_GATE_RESERVE_SECONDS SUPERVISOR_ROUNDS_AFTER_MESSAGE SUPERVISOR_PLAN_COVERAGE SUPERVISOR_FIX_CHECKS SUPERVISOR_FIX_CHECKS_AFTER_MESSAGE
 export SUPERVISOR_MAX_ROUNDS SUPERVISOR_MAX_ROUNDS_HARD SUPERVISOR_REPORT_REVIEW_ROUNDS SUPERVISOR_STALL_LIMIT \
        SUPERVISOR_MAX_RUN_SECONDS \
   SUPERVISOR_USAGE_GUARD SUPERVISOR_USAGE_WEEK_GUARD \

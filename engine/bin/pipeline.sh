@@ -148,7 +148,7 @@ withdrawn() {
     plog "message $SEQ cancelled by the director"
     return 0
   fi
-  local have; have="$(tr -d '[:space:]' < "$IDIR/run-id" 2>/dev/null || true)"
+  local have; have="$(tr -d '[:space:]' 2>/dev/null < "$IDIR/run-id" || true)"
   if [ -n "$WANT_RID" ] && [ -n "$have" ] && [ "$WANT_RID" != "$have" ]; then
     plog "message $SEQ abandoned — run changed ($WANT_RID → $have)"
     return 0

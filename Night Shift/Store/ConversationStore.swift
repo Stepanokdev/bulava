@@ -5,13 +5,33 @@ import Observation
 @Observable
 final class ConversationStore {
     private(set) var entries: [ConversationEntry] = [] {
-        didSet { invalidateChats(changedFrom: oldValue) }
+        didSet { noteChange(from: oldValue) }
     }
     /// `entries(inChat:)` is asked for by every row that wants to know where it stands — whether
     /// it is the last thing he said, whether it can be taken back — and each time it filtered and
     /// sorted the whole history of every chat. Kept until the next change.
     @ObservationIgnored private var inChatCache: [UUID: [ConversationEntry]] = [:]
-    private(set) var chats: [Chat] = []
+    private(set) var chats: [Chat] = [] {
+        didSet { listCache.removeAll(keepingCapacity: true) }
+    }
+    /// A product's chats as the lists show them, until `chats` changes. The sidebar asks for every
+    /// product's three lists each time it is drawn, and each asking filtered and sorted all of his
+    /// thousands of chats: every click on Browser, Pipelines or a chat redrew the sidebar that way
+    /// and held the main thread for a tenth of a second (20 Dec).
+    private enum ListKind: Hashable { case open(runs: Bool), archived, runs }
+    private struct ListKey: Hashable { let product: UUID; let kind: ListKind }
+    @ObservationIgnored private var listCache: [ListKey: [Chat]] = [:]
+
+    private func list(_ product: UUID, _ kind: ListKind, _ make: ([Chat]) -> [Chat]) -> [Chat] {
+        // Read through the observed property every time, so a view that asks still depends on
+        // `chats` and is redrawn when it changes, whether or not the answer came from the cache.
+        let all = chats
+        let key = ListKey(product: product, kind: kind)
+        if let hit = listCache[key] { return hit }
+        let made = make(all)
+        listCache[key] = made
+        return made
+    }
 
     /// Where each entry and each chat stands in its array, by id. A row asking for its chat, the
     /// sidebar asking for each chat's phase, the feed updating each turn of a chat it opens: every
@@ -21,9 +41,32 @@ final class ConversationStore {
     @ObservationIgnored private var entryAt: [UUID: Int] = [:]
     @ObservationIgnored private var chatAt: [UUID: Int] = [:]
 
+    /// Which entry the next change of `entries` is, when it is one entry changed in place.
+    @ObservationIgnored private var changedIndexHint: Int?
+
+    /// One entry changed in place, compared alone (`noteChange`). Nothing is written when the
+    /// change leaves it as it was.
+    private func mutate(at i: Int, _ change: (inout ConversationEntry) -> Void) {
+        var entry = entries[i]
+        change(&entry)
+        guard entry != entries[i] else { return }
+        changedIndexHint = i
+        entries[i] = entry
+    }
+
+    /// Set when the entries' ids moved — one added, removed or put elsewhere — and cleared by the
+    /// rebuild. The map used to be rebuilt whenever an id was NOT in it, and the chat feed asks for
+    /// ids that are not there on purpose, three past every turn, to find stale segments: every such
+    /// miss rebuilt a map of ten thousand entries, and the window stood still for seconds (20 Dec).
+    @ObservationIgnored private var entryAtStale = true
+
     private func entryIndex(_ id: UUID) -> Int? {
-        if let i = entryAt[id], i < entries.count, entries[i].id == id { return i }
+        if !entryAtStale {
+            guard let i = entryAt[id] else { return nil }
+            if i < entries.count, entries[i].id == id { return i }
+        }
         entryAt = Dictionary(entries.enumerated().map { ($1.id, $0) }, uniquingKeysWith: { first, _ in first })
+        entryAtStale = false
         return entryAt[id]
     }
 
@@ -34,13 +77,25 @@ final class ConversationStore {
     }
 
     private let file: JSONFile<[ConversationEntry]>
+    private let history: ChatHistoryFiles
+    private let historyMode: ChatHistoryFiles.Mode
     private let chatFile: JSONFile<[Chat]>
+    /// The chats whose entries changed since the history was last written (nil: entries with no
+    /// chat). Only their files are written (ChatHistoryFiles).
+    @ObservationIgnored private var unsavedChats: Set<UUID?> = []
+    /// Chats removed from the list for good in this run. The list is written in the background and
+    /// merged with the file on disk there; a chat removed here and still on disk must not come back.
+    @ObservationIgnored private var removedChatIDs: Set<UUID> = []
 
     init(fileURL: URL = AppSupport.file("conversations.json"),
          chatsURL: URL = AppSupport.file("chats.json")) {
         file = JSONFile<[ConversationEntry]>(url: fileURL)
+        history = ChatHistoryFiles(legacy: fileURL)
         chatFile = JSONFile<[Chat]>(url: chatsURL)
-        entries = file.load() ?? []
+        let loaded = history.load()
+        historyMode = loaded.mode
+        entries = loaded.entries
+        unsavedChats = []
         chats = chatFile.load() ?? []
         adoptFinishedTurns()
         heal()
@@ -52,31 +107,84 @@ final class ConversationStore {
     /// held before and the one it holds now, so an insert or a removal in the middle, which shifts
     /// everything after it, still drops every chat it touched. Unchanged entries share their
     /// storage, so comparing them is cheap.
-    private func invalidateChats(changedFrom old: [ConversationEntry]) {
-        guard !inChatCache.isEmpty else { return }
+    ///
+    /// The same walk says which chats' files the next save writes, and whether the ids moved (the
+    /// position map is then rebuilt once, at the next lookup).
+    private func noteChange(from old: [ConversationEntry]) {
         let new = entries
+        // One entry changed in place (`mutate(at:)`): only it is compared. Walking both arrays for
+        // each of these was most of what a streaming answer cost the main thread — the feed sets
+        // every turn of a long chat on each fold (20 Dec).
+        if let i = changedIndexHint {
+            changedIndexHint = nil
+            if old.count == new.count, i < new.count {
+                if old[i].id != new[i].id { entryAtStale = true }
+                for entry in [old[i], new[i]] {
+                    if let id = entry.chatID { unsavedChats.insert(id); inChatCache[id] = nil } else {
+                        unsavedChats.insert(nil); inChatCache.removeAll(keepingCapacity: true)
+                    }
+                }
+                return
+            }
+        }
         var touched: Set<UUID> = []
         var loose = false
-        let common = min(old.count, new.count)
-        for i in 0..<common where old[i] != new[i] {
-            if let id = old[i].chatID { touched.insert(id) } else { loose = true }
-            if let id = new[i].chatID { touched.insert(id) } else { loose = true }
+        // What is the same at the start and at the end is not a change, however it moved: an entry
+        // taken from the middle shifts everything after it by one, and compared position by position
+        // every chat after it read as changed and had its file written again (review, 20 Dec).
+        var head = 0
+        let shortest = min(old.count, new.count)
+        while head < shortest, old[head] == new[head] { head += 1 }
+        var tail = 0
+        while tail < shortest - head, old[old.count - 1 - tail] == new[new.count - 1 - tail] { tail += 1 }
+        let gone = old[head..<(old.count - tail)]
+        let came = new[head..<(new.count - tail)]
+        // Within what differs, the same entry on both sides, unchanged, is still not a change.
+        let cameByID = Dictionary(came.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let goneByID = Dictionary(gone.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        for entry in gone where cameByID[entry.id] != entry {
+            if let id = entry.chatID { touched.insert(id) } else { loose = true }
         }
-        for entry in old.dropFirst(common) { if let id = entry.chatID { touched.insert(id) } else { loose = true } }
-        for entry in new.dropFirst(common) { if let id = entry.chatID { touched.insert(id) } else { loose = true } }
+        for entry in came where goneByID[entry.id] != entry {
+            if let id = entry.chatID { touched.insert(id) } else { loose = true }
+        }
+        let idsMoved = old.count != new.count || zip(gone, came).contains { $0.id != $1.id }
+        if idsMoved { entryAtStale = true }
+        for id in touched { unsavedChats.insert(id) }
+        if loose { unsavedChats.insert(nil) }
+        guard !inChatCache.isEmpty else { return }
         if loose { inChatCache.removeAll(keepingCapacity: true); return }
         for id in touched { inChatCache[id] = nil }
     }
 
-    /// The history is tens of megabytes and is written whole: while a run streams its answer,
-    /// writing it within 0.4 s of every line rewrote it several times a minute — 2 GB an hour by
-    /// macOS's own count. A couple of seconds still loses nothing a person would miss, and the app
-    /// writes whatever is pending when it quits.
-    private func persist() { file.saveSoon(entries, delay: 2) }
+    /// Writes the files of the chats that changed, in the background, a couple of seconds after
+    /// the last change (several changes inside that become one write per file); the app writes
+    /// whatever is pending when it quits. A store whose history could not be moved to one file per
+    /// chat writes its single file as before.
+    private func persist() {
+        switch historyMode {
+        case .split:
+            history.saveSoon(entries, chats: unsavedChats, delay: 2)
+            unsavedChats.removeAll(keepingCapacity: true)
+        case .single:
+            file.saveSoon(entries, delay: 2)
+        case .readOnly:
+            break
+        }
+    }
 
+    /// The chat list, written in the background: read, merged with what is on disk and written
+    /// there, never on the main thread. It used to be all three, synchronously, on every new
+    /// message and every touched chat — two megabytes each way on his Mac.
     private func persistChats() {
-        chats = Self.merge(memory: chats, stored: chatFile.load() ?? [])
-        chatFile.save(chats)
+        let snapshot = chats
+        let removed = removedChatIDs
+        let url = chatFile.url
+        CoalescedWrites.shared.scheduleUpdate(url, delay: 0.3) { current in
+            let stored = current.flatMap { try? JSONDecoder.iso.decode([Chat].self, from: $0) } ?? []
+            let merged = ConversationStore.merge(memory: snapshot, stored: stored.filter { !removed.contains($0.id) })
+            return (try? JSONEncoder.iso.encode(merged)) ?? current
+        }
     }
 
     nonisolated static func merge(memory: [Chat], stored: [Chat],
@@ -127,9 +235,10 @@ final class ConversationStore {
         }
         guard !empty.isEmpty else { return }
 
-        chats = Self.merge(memory: chats, stored: chatFile.load() ?? [],
-                           removing: Set(empty.map(\.id)))
-        chatFile.save(chats)
+        let doomed = Set(empty.map(\.id))
+        removedChatIDs.formUnion(doomed)
+        chats.removeAll { doomed.contains($0.id) }
+        persistChats()
     }
 
     // MARK: - Chats
@@ -141,26 +250,32 @@ final class ConversationStore {
     }
 
     func chats(for productID: UUID, includingAutomationRuns: Bool) -> [Chat] {
-        chats.filter { $0.productID == productID && !$0.archived
-                       && (includingAutomationRuns || !$0.isAutomationRun) }
-            .sorted { a, b in
-                if a.pinned != b.pinned { return a.pinned }
-                return a.createdAt > b.createdAt
-            }
+        list(productID, .open(runs: includingAutomationRuns)) { all in
+            all.filter { $0.productID == productID && !$0.archived
+                         && (includingAutomationRuns || !$0.isAutomationRun) }
+                .sorted { a, b in
+                    if a.pinned != b.pinned { return a.pinned }
+                    return a.createdAt > b.createdAt
+                }
+        }
     }
 
     /// His archived conversations, and any automation run he archived himself — from the phone,
     /// say: kept with the rest of the archive rather than gone from every list.
     func archivedChats(for productID: UUID) -> [Chat] {
-        chats.filter { $0.productID == productID && $0.archived }
-            .sorted { $0.updatedAt > $1.updatedAt }
+        list(productID, .archived) { all in
+            all.filter { $0.productID == productID && $0.archived }
+                .sorted { $0.updatedAt > $1.updatedAt }
+        }
     }
 
     /// The product's automation runs, as conversations: newest first. Kept apart from his own chats
     /// — an hourly watch alone would bury them — and shown under them, folded, in the product's list.
     func automationChats(for productID: UUID) -> [Chat] {
-        chats.filter { $0.productID == productID && $0.isAutomationRun && !$0.archived }
-            .sorted { $0.createdAt > $1.createdAt }
+        list(productID, .runs) { all in
+            all.filter { $0.productID == productID && $0.isAutomationRun && !$0.archived }
+                .sorted { $0.createdAt > $1.createdAt }
+        }
     }
 
     /// A new conversation for one automation run. Unlike `newChat` it does not become the chat the
@@ -491,9 +606,10 @@ final class ConversationStore {
                       persist shouldPersist: Bool) {
         guard let i = entryIndex(entryID) else { return }
         guard entries[i].blocks != blocks || (text != nil && entries[i].text != text) else { return }
-        entries[i].blocks = blocks
-
-        if let text { entries[i].text = text }
+        mutate(at: i) { entry in
+            entry.blocks = blocks
+            if let text { entry.text = text }
+        }
         if shouldPersist { persist() }
     }
 
@@ -550,6 +666,23 @@ final class ConversationStore {
         if entries.count != before { persist() }
     }
 
+    /// Busy Chat: the way his message was sent, kept with it (`ConversationEntry.sentBusy`).
+    func setSentBusy(entryID: UUID, _ busy: Bool) {
+        guard let i = entryIndex(entryID), entries[i].sentBusy != busy else { return }
+        mutate(at: i) { $0.sentBusy = busy }
+        persist()
+    }
+
+    /// Busy Chat: the agent read this message (the engine's receipt). It is no longer waiting.
+    func markRead(entryID: UUID, at: Date) {
+        guard let i = entryIndex(entryID), entries[i].readAt == nil else { return }
+        mutate(at: i) { entry in
+            entry.readAt = at
+            if entry.delivery == .queued { entry.delivery = nil }
+        }
+        persist()
+    }
+
     func updateDelivery(entryID: UUID, _ delivery: ConversationEntry.Delivery?) {
         guard let i = entryIndex(entryID),
               entries[i].delivery != delivery else { return }
@@ -600,8 +733,10 @@ final class ConversationStore {
         guard let i = entryIndex(entryID) else { return }
         let ended = finished ? (endedAt ?? entries[i].turnEndedAt) : nil
         guard entries[i].turnFinished != finished || entries[i].turnEndedAt != ended else { return }
-        entries[i].turnFinished = finished
-        entries[i].turnEndedAt = ended
+        mutate(at: i) { entry in
+            entry.turnFinished = finished
+            entry.turnEndedAt = ended
+        }
         persist()
     }
 
@@ -778,9 +913,9 @@ final class ConversationStore {
         entries.removeAll { $0.productID == productID }
         // Named as removed, or merging with the file on disk would bring them straight back.
         let doomed = Set(chats.filter { $0.productID == productID }.map(\.id))
-        chats = Self.merge(memory: chats.filter { !doomed.contains($0.id) },
-                           stored: chatFile.load() ?? [], removing: doomed)
-        chatFile.save(chats)
+        removedChatIDs.formUnion(doomed)
+        chats.removeAll { doomed.contains($0.id) }
+        persistChats()
         openChatID[productID] = nil
         viewingArchivedID[productID] = nil
         persist()

@@ -70,6 +70,7 @@ nonisolated final class CoalescedWrites: @unchecked Sendable {
 
     private let lock = NSLock()
     private var pending: [URL: @Sendable () -> Data?] = [:]
+    private var pendingUpdates: [URL: @Sendable (Data?) -> Data?] = [:]
     private var fileLocks: [URL: NSLock] = [:]
     /// How many times the write waiting for a file has already failed.
     private var retries: [URL: Int] = [:]
@@ -81,6 +82,29 @@ nonisolated final class CoalescedWrites: @unchecked Sendable {
         let made = NSLock()
         fileLocks[url] = made
         return made
+    }
+
+    /// A change to what is on disk rather than a whole new value: each one is applied, in order, to
+    /// the file as it is when the write happens. A second change while the first waits is added to
+    /// it, not put in its place — two stores of the same list (an old one and a new one) each
+    /// writing their own view, the first one's binding of a session must survive the second (20 Dec).
+    func scheduleUpdate(_ url: URL, delay: TimeInterval, update: @escaping @Sendable (Data?) -> Data?) {
+        lock.lock()
+        let scheduled = pending[url] != nil
+        if let earlier = pendingUpdates[url] {
+            pendingUpdates[url] = { data in update(earlier(data)) }
+        } else {
+            pendingUpdates[url] = update
+        }
+        // The job reads the file under its lock and applies every update waiting at that moment.
+        pending[url] = { [self] in
+            lock.lock(); let apply = pendingUpdates.removeValue(forKey: url); lock.unlock()
+            let current = try? Data(contentsOf: url)
+            return apply.map { $0(current) } ?? current
+        }
+        lock.unlock()
+        guard !scheduled else { return }
+        queue.asyncAfter(deadline: .now() + delay) { [self] in flush(url) }
     }
 
     func schedule(_ url: URL, delay: TimeInterval, encode: @escaping @Sendable () -> Data?) {
@@ -117,6 +141,16 @@ nonisolated final class CoalescedWrites: @unchecked Sendable {
             Log.lifecycle.error("could not save \(url.lastPathComponent, privacy: .public): \(error.localizedDescription, privacy: .public)")
             return false
         }
+    }
+
+    /// Everything waiting or being written for the files in one folder: a reader of the folder must
+    /// see a file a write is about to create, not only the ones already there (ChatHistoryFiles).
+    func flushAll(in folder: URL) {
+        let prefix = folder.standardizedFileURL.path + "/"
+        lock.lock()
+        let urls = Set(pending.keys).union(fileLocks.keys).filter { $0.standardizedFileURL.path.hasPrefix(prefix) }
+        lock.unlock()
+        for url in urls { flush(url) }
     }
 
     /// Everything still waiting, and everything being written — called when the app quits.

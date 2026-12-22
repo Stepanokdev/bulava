@@ -317,6 +317,9 @@ extension AppModel {
                                     chatID: chat.id, entryID: entryID)
         let userEntry = conversations.appendUser(text, productID: productID, chatID: chat.id,
                                                  attachments: attachments, id: entryID)
+        // Busy or console is decided now, as he pressed Send: switching the face while it is on its
+        // way changes neither how it is delivered nor what the agent is told.
+        captureBusyChatMode(for: userEntry.id)
         if isDirectChatBusy(chat.id) {
             conversations.updateDelivery(entryID: userEntry.id, .queued)
         }
@@ -396,6 +399,8 @@ extension AppModel {
 
             conversations.updateBlocks(entryID: answerID, blocks: outcome.blocks,
                                        text: Self.proseOf(outcome.blocks), persist: true)
+            // Codex's answer has ended: what Busy Chat and "explain" read a turn's end by.
+            conversations.setTurnFinished(entryID: answerID, true, endedAt: Date())
 
             if let id = outcome.threadID, !id.isEmpty {
                 // Told once the turn that carried it went through; a failed one tells it again next time.
@@ -825,6 +830,10 @@ extension AppModel {
     }
 
     private func deliver(message: String, entryID: UUID, chat: Chat, product: Product) {
+        if let listening = engineDeliveryOverride {
+            listening(entryID, chat.id, busyChatSend(entryID: entryID, chatID: chat.id))
+            return
+        }
         // Between stopping the old folder's session and binding the new folder there is a moment
         // when this chat belongs to neither. A message sent into it then — from the phone, say —
         // would start a session in the folder he is leaving.
@@ -915,7 +924,8 @@ extension AppModel {
             if runPlain { startJobEnv["SUPERVISOR_PLAIN_FOLDER"] = "1" }
 
             guard let files = writeSessionContext(chatID: chat.id, product: product,
-                                                  primary: primary) else {
+                                                  primary: primary,
+                                                  busyChat: busyChatSend(entryID: entryID, chatID: chat.id)) else {
                 conversations.updateDelivery(entryID: entryID, .failed)
                 failChat(chat.id, String(localized: "Could not prepare the project context."), .unexpected("chat.context_failed"))
                 return
@@ -1189,7 +1199,8 @@ extension AppModel {
                                                                             unattended: conversations.chat(id: chat.id)?.isAutomationRun == true)
                                                      .merging(jobEnv(forChat: chat.id)) { _, job in job },
                                                  contextFile: files.context.path,
-                                                 extraDirsFile: files.directories.path)
+                                                 extraDirsFile: files.directories.path,
+                                                 busy: busyChatSend(entryID: entryID, chatID: chat.id))
             switch result.tier {
             case .live, .resumed:
                 conversations.updateDelivery(entryID: entryID,
@@ -1228,6 +1239,13 @@ extension AppModel {
                 chatErrors[chat.id] = nil
                 folderMoveHandoffDelivered(chatID: chat.id, entryID: entryID)
                 await refresh(codex: false)
+            case .busyInbox:
+                // Busy Chat: the agent is working and reads it after its next step. Waiting, not
+                // lost; the engine's receipt clears this and says when it was read.
+                busyChatSent.insert(entryID)
+                conversations.updateDelivery(entryID: entryID, .queued)
+                chatErrors[chat.id] = nil
+                folderMoveHandoffDelivered(chatID: chat.id, entryID: entryID)
             case .conflict:
                 conversations.updateDelivery(entryID: entryID, .failed)
 
@@ -1519,8 +1537,24 @@ extension AppModel {
 
     /// What every turn of a chat is started with, beside the engine's rules: what Bulava is and
     /// which of its tools the run has, the product, its folders and their policy. Internal for tests.
+    /// What the agent is told while he reads the chat through Busy Chat: he sees only what it says
+    /// with `say` and the last words of each turn, and he may write while it works.
+    nonisolated static let busyChatContext = """
+
+    ## Busy Chat
+    Он читает этот чат через Busy Chat — чат для занятого человека. Там видно только то, что ты
+    говоришь ему через `$IDIR/say`, и последние слова каждого хода; шаги, команды и ревью — нет.
+    - Взял задачу — скажи коротко через `$IDIR/say`, что делаешь и примерно сколько это займёт.
+    - На заметном шаге — одно сообщение; если результат видно, со скриншотом (`--image файл.png`).
+    - Его новые сообщения приходят посреди работы («📨 …»): отвечай сразу через say, не заканчивая
+      работу, и учитывай их сейчас, а не после.
+    - Последние слова хода пиши как человеку: что сделано, что дальше, что нужно от него. Без путей,
+      команд, хэшей и слов ревью — подробности остаются в консоли.
+    """
+
     func writeSessionContext(chatID: UUID, product: Product,
-                                     primary: Project) -> (context: URL, directories: URL)? {
+                                     primary: Project,
+                                     busyChat: Bool = false) -> (context: URL, directories: URL)? {
         let folder = AppSupport.root.appendingPathComponent("chats/\(chatID.uuidString)", isDirectory: true)
         let context = folder.appendingPathComponent("context.md")
         let directories = folder.appendingPathComponent("additional-directories.txt")
@@ -1548,9 +1582,14 @@ extension AppModel {
         - `$IDIR/capture` — снимок экрана; `$IDIR/ui` — нажать в интерфейсе другого приложения;
         - браузеры `browser` и `accounts` (им пользуются несколько чатов сразу, каждый в своих вкладках); `$IDIR/browser` — твои вкладки там, и вход на сайт;
         - `$IDIR/history` — что он уже говорил в прошлых разговорах;
-        - `$IDIR/consult-codex --patch "что написать"` — когда он просит, чтобы часть сделал Codex
-          (дизайн, вёрстку): Codex пишет её патчем, ты применяешь, проверяешь и отвечаешь за результат.
+        - `$IDIR/consult-codex --design "что спроектировать"` — дизайн пишет Codex, всегда, а не только когда
+          он просит: экран, вёрстку, стили, вид компонента, картинки (новые растровые он делает своим скилом
+          imagegen, и Bulava кладёт их в проект). Ты применяешь патч, собираешь, запускаешь и показываешь
+          рецензенту состояния (`$IDIR/show-reviewer`); рецензент смотрит на результат сам, а не только на код;
+        - `$IDIR/consult-codex --patch "что написать"` — когда он просит, чтобы другую часть сделал Codex:
+          Codex пишет её патчем, ты применяешь, проверяешь и отвечаешь за результат.
         \(Self.notMadeUp)
+        \(busyChat ? Self.busyChatContext : "")
 
         \(productSection(product: product, primary: primary, folders: resourceLines))
 

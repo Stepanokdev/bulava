@@ -54,7 +54,7 @@ case "$REPORT_AT_LIMIT_ARG" in ''|accept|ask) ;;
 # task reviewed by the default criteria instead of the ones it was sent with would pass or fail on
 # the wrong question.
 if [ -n "$REPORT_CRITERIA_ARG" ] && ! { [ -f "$REPORT_CRITERIA_ARG" ] && [ -r "$REPORT_CRITERIA_ARG" ] \
-     && [ -n "$(tr -d '[:space:]' < "$REPORT_CRITERIA_ARG" 2>/dev/null | head -c 1)" ]; }; then
+     && [ -n "$(tr -d '[:space:]' 2>/dev/null < "$REPORT_CRITERIA_ARG" | head -c 1)" ]; }; then
   echo "❌ --report-criteria: «${REPORT_CRITERIA_ARG}» не читається або порожній — без нього не запускаю" >&2; exit 2
 fi
 

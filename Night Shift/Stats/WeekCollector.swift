@@ -497,8 +497,14 @@ actor WeekCollector {
     // MARK: The person's messages
 
     private func tallyConversations(into raw: inout WeekRaw, from start: Date, to end: Date) {
-        guard let data = try? Data(contentsOf: sources.conversations),
-              let list = (try? JSONSerialization.jsonObject(with: data)) as? [[String: Any]] else { return }
+        // One file per chat since 20 Dec, the single old file before it (ChatHistoryFiles).
+        var list: [[String: Any]] = []
+        for url in ChatHistoryFiles.readableFiles(legacy: sources.conversations) {
+            guard let data = try? Data(contentsOf: url),
+                  let part = (try? JSONSerialization.jsonObject(with: data)) as? [[String: Any]] else { continue }
+            list.append(contentsOf: part)
+        }
+        guard !list.isEmpty else { return }
         let iso = ISO8601DateFormatter()
         for m in list where m["kind"] as? String == "user" {
             guard let s = m["at"] as? String, let at = iso.date(from: s), at < end,

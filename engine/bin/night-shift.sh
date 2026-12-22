@@ -900,6 +900,8 @@ $gone}"
       || cp -f "$BIN_DIR/worker-ui.sh" "$IDIR/ui" 2>/dev/null || true
     ln -sf "$BIN_DIR/worker-share.sh" "$IDIR/phone-link" 2>/dev/null \
       || cp -f "$BIN_DIR/worker-share.sh" "$IDIR/phone-link" 2>/dev/null || true
+    ln -sf "$BIN_DIR/worker-say.sh" "$IDIR/say" 2>/dev/null \
+      || cp -f "$BIN_DIR/worker-say.sh" "$IDIR/say" 2>/dev/null || true
     ln -sf "$BIN_DIR/worker-decide.sh" "$IDIR/decide" 2>/dev/null \
       || cp -f "$BIN_DIR/worker-decide.sh" "$IDIR/decide" 2>/dev/null || true
     ln -sf "$BIN_DIR/worker-browser.sh" "$IDIR/browser" 2>/dev/null \
@@ -1066,7 +1068,7 @@ $gone}"
     # The run this check is for: the one named, or — when the caller names none — the one holding
     # the folder now. Either way it is held fixed for the whole check and compared again after it,
     # so a check started under one run is never filed under another (or under none, once stopped).
-    _now_rid="$(tr -d '[:space:]' < "$_idir/run-id" 2>/dev/null)"
+    _now_rid="$(tr -d '[:space:]' 2>/dev/null < "$_idir/run-id")"
     _rid="${3:-$_now_rid}"
     if [ "$_now_rid" != "$_rid" ]; then
       echo '{"error":"run-ended"}'; exit 1
@@ -1085,7 +1087,7 @@ $gone}"
     # A suite can take an hour, and the run can be stopped, or the folder handed to another run, while
     # it goes. Then what it wrote is not this run's to report — its folder may already be the other
     # run's — so it is dropped and the refusal said, rather than filed where somebody else reads it.
-    if [ ! -s "$_idir/extra-repos" ] || [ "$(tr -d '[:space:]' < "$_idir/run-id" 2>/dev/null)" != "$_rid" ]; then
+    if [ ! -s "$_idir/extra-repos" ] || [ "$(tr -d '[:space:]' 2>/dev/null < "$_idir/run-id")" != "$_rid" ]; then
       [ -n "$_ev" ] && rm -f "$_ev" 2>/dev/null
       echo '{"error":"run-ended"}'; exit 1
     fi
@@ -1474,6 +1476,8 @@ $gone}"
       || cp -f "$BIN_DIR/worker-ui.sh" "$IDIR/ui" 2>/dev/null || true
     ln -sf "$BIN_DIR/worker-share.sh" "$IDIR/phone-link" 2>/dev/null \
       || cp -f "$BIN_DIR/worker-share.sh" "$IDIR/phone-link" 2>/dev/null || true
+    ln -sf "$BIN_DIR/worker-say.sh" "$IDIR/say" 2>/dev/null \
+      || cp -f "$BIN_DIR/worker-say.sh" "$IDIR/say" 2>/dev/null || true
     ln -sf "$BIN_DIR/worker-decide.sh" "$IDIR/decide" 2>/dev/null \
       || cp -f "$BIN_DIR/worker-decide.sh" "$IDIR/decide" 2>/dev/null || true
     ln -sf "$BIN_DIR/worker-browser.sh" "$IDIR/browser" 2>/dev/null \

@@ -635,7 +635,7 @@ nonisolated final class AutomationJobTests: XCTestCase {
         m.conversations.open(try XCTUnwrap(opened), for: product.id)
         m.navigate(to: .product(product.id))
         for scheme in [ColorScheme.light, .dark] {
-            let view = VStack(spacing: 0) { ProductGroup(product: product) }
+            let view = VStack(spacing: 0) { ProductGroup(product: product, here: m.route.productID == product.id) }
                 .padding(8)
                 .frame(width: 280)
                 .background(Palette.chrome)

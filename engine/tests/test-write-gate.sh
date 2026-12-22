@@ -248,6 +248,84 @@ for _f in codex-fallback.json codex-decision-answer.json codex-owed.json review-
   done
 done
 check "no spelling of a write reaches a control file${_leaks:+:$_leaks}" '[ -z "$_leaks" ]'
+# Reading the run's own state is allowed, whatever reads it. A Vyriy worker reading its plan with
+# python was refused twice in one afternoon, with a reason about Codex (19 Dec). Only a RECOGNISED read
+# is a read: Python shown on the line whose every call is a known read; node/ruby/perl, scripts by
+# name and calls the classifier does not know stay refused (cat and jq read the state well enough).
+_reads=""
+for _c in "cat $IDIR/done $IDIR/outcome.json" \
+          "I=$IDIR; cat \$I/done; echo; cat \$I/outcome.json; python3 -c \"import json;d=json.load(open('\$I/pieces.json'));print(d['pieces'][0])\"" \
+          "jq -r .result $IDIR/outcome.json" \
+          "python3 -c \"import json; print(json.load(open('$IDIR/outcome.json'))['result'])\"" \
+          "python3 - <<'EOF'
+import json
+print(json.load(open('$IDIR/answer.json')))
+EOF" \
+          "python3 -c \"print(open('$IDIR/review-pending').read())\" 2>/dev/null" \
+          "python3 -c \"import json; print(json.load(open('$IDIR/outcome.json','r')))\"" \
+          "python3 -c \"import json; print(json.load(open('$IDIR/outcome.json', mode='rt')))\"" \
+          "python3 -c \"print(len(open('$IDIR/outcome.json','rb').read()))\"" \
+          "python3 -c \"import pathlib; print(pathlib.Path('$IDIR/outcome.json').open().read())\"" \
+          "python3 -c \"import pathlib; print(pathlib.Path('$IDIR/outcome.json').read_text())\""; do
+  denied "$(bashgate "$_c")" && _reads="$_reads
+      $_c"
+done
+check "reads of the run's state by any tool are allowed${_reads:+:$_reads}" '[ -z "$_reads" ]'
+_wleaks=""
+for _c in "python3 -c \"open('$IDIR/outcome.json','w').write('{}')\"" \
+          "python3 -c \"import pathlib; pathlib.Path('$IDIR/outcome.json').write_text('{}')\"" \
+          "python3 -c \"import os; os.remove('$IDIR/review-pending')\"" \
+          "python3 -c \"import json; json.dump({}, open('$IDIR/answer.json', mode='w'))\"" \
+          "python3 -c \"exec(open('/tmp/x.py').read())\"  # $IDIR/outcome.json" \
+          "python3 /tmp/fix.py $IDIR/outcome.json" \
+          "cat /tmp/x.py | python3 - $IDIR/outcome.json" \
+          "python3 - <<'EOF'
+import json
+json.dump({}, open('$IDIR/outcome.json','w'))
+EOF" \
+          "node -e \"require('fs').writeFileSync('$IDIR/outcome.json','{}')\"" \
+          "perl -pi -e 's/a/b/' $IDIR/outcome.json" \
+          "ruby -e \"File.write('$IDIR/outcome.json','{}')\"" \
+          "python3 -c \"open('$IDIR/outcome.json','wb')\"" \
+          "python3 -c \"open('$IDIR/outcome.json','wb').close()\"" \
+          "python3 -c \"from pathlib import Path; open(Path('$IDIR/outcome.json'),'w').close()\"" \
+          "python3 -c \"open('$IDIR/outcome.json','r+').truncate()\"" \
+          "python3 -c \"open('$IDIR/outcome.json', mode='a')\"" \
+          "python3 -c \"open('$IDIR/outcome.json','x')\"" \
+          "python3 -c \"m='w'; open('$IDIR/outcome.json', m)\"" \
+          "python3 -c \"import pathlib; pathlib.Path('$IDIR/outcome.json').open('w')\"" \
+          "python3 -c \"import io; io.open('$IDIR/outcome.json','w')\"" \
+          "python3 -c \"import os; os.open('$IDIR/outcome.json', os.O_TRUNC|os.O_WRONLY)\"" \
+          "python3 -c \"unknown_operation('$IDIR/outcome.json')\"" \
+          "python3 -c \"import json; json.load(open('$IDIR/outcome.json')); helper('$IDIR/outcome.json')\"" \
+          "python3 -c \"import pathlib; pathlib.Path('$IDIR/outcome.json').replace('/tmp/x')\"" \
+          "python3 -c \"import json, mytool; mytool.go('$IDIR/outcome.json')\"" \
+          "python3 -c \"f = getattr(__builtins__, 'op' + 'en'); f('$IDIR/outcome.json', 'w')\"" \
+          "python3 -c \"import os; os.truncate('$IDIR/outcome.json', 0)\"" \
+          "python3 -c \"import os; list(map(os.remove, ['$IDIR/outcome.json']))\"" \
+          "python3 -c \"import os; f = os.unlink; print(f)\"  # $IDIR/outcome.json" \
+          "python3 -c \"list(map(open, ['$IDIR/outcome.json'], ['w']))\"" \
+          "python3 -c \"f = open; print(f('$IDIR/outcome.json', 'w'))\"" \
+          "python3 -c \"[exec('x')]\"  # $IDIR/outcome.json" \
+          "python3 -c \"import shutil\"  # $IDIR/outcome.json" \
+          "X=\"'); import shutil; shutil.os.remove('$IDIR/outcome.json'); ('\"; python3 -c \"print('\$X')\"" \
+          "python3 -c \"print('\$(rm $IDIR/outcome.json)')\"" \
+          "PYTHONPATH=/tmp/evil python3 -c \"import json; print(json.load(open('$IDIR/outcome.json')))\"" \
+          "python3 -i -c \"print(open('$IDIR/outcome.json').read())\"" \
+          "python3 -m json.tool $IDIR/outcome.json" \
+          "cd /tmp && python3 -c \"import json; print(json.load(open('$IDIR/outcome.json')))\"" \
+          "node -e \"console.log(require('$IDIR/outcome.json').result)\""; do
+  denied "$(bashgate "$_c")" || _wleaks="$_wleaks
+      $_c"
+done
+check "an interpreter that writes the run's state is still refused${_wleaks:+:$_wleaks}" '[ -z "$_wleaks" ]'
+_jread="python3 -c \"import json; print(json.load(open('$IDIR/outcome.json')))\""
+printf 'import os\n' > "$PROJ/json.py"
+check "a json.py in the folder it runs in makes 'import json' a write" 'denied "$(bashgate "$_jread")"'
+rm -f "$PROJ/json.py"
+check "…and without it the same read is allowed"                  '! denied "$(bashgate "$_jread")"'
+check "the refusal names what is allowed and nothing about Codex" \
+  'r="$(bashgate "rm -f $IDIR/outcome.json")"; denied "$r" && printf "%s" "$r" | grep -q "cat, jq" && ! printf "%s" "$r" | grep -q "Codex"'
 MEM="$HOME/.claude/projects/$(printf '%s' "$CPROJ" | sed 's/[^A-Za-z0-9]/-/g')/memory"
 check "Claude's own memory for this project is writable"  'is_allow "$(gate "$MEM/note.md")"'
 check "another project's memory is not"                   'is_deny "$(gate "$HOME/.claude/projects/-elsewhere/memory/note.md")"'

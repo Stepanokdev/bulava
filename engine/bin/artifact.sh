@@ -38,14 +38,14 @@ for marker in "$PROJ"/artifacts/*/.report-request; do
   # A link to a report folder (`latest`, or one left where an old path was) is not the folder: the
   # rebuild would replace the link and leave the real folder behind with the old page.
   [ -L "$(dirname "$marker")" ] && continue
-  if [ "$(tr -d '[:space:]' < "$marker" 2>/dev/null)" = "$REQUEST_KEY" ]; then
+  if [ "$(tr -d '[:space:]' 2>/dev/null < "$marker")" = "$REQUEST_KEY" ]; then
     OUT="$(dirname "$marker")"
     break
   fi
 done
 # A dated folder of the same name that belongs to ANOTHER request — built in the same minute, under a
 # title that slugs the same — is that request's page, not ours to replace. The next free name is.
-if [ -d "$OUT" ] && [ "$(tr -d '[:space:]' < "$OUT/.report-request" 2>/dev/null)" != "$REQUEST_KEY" ]; then
+if [ -d "$OUT" ] && [ "$(tr -d '[:space:]' 2>/dev/null < "$OUT/.report-request")" != "$REQUEST_KEY" ]; then
   n=2
   while [ -e "$PROJ/artifacts/$stamp-$slug-$n" ]; do n=$((n + 1)); done
   OUT="$PROJ/artifacts/$stamp-$slug-$n"

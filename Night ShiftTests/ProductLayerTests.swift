@@ -438,6 +438,22 @@ nonisolated final class ProductsStoreTests: XCTestCase {
         XCTAssertEqual(s.sorted.map(\.id), before, "activity moved the list")
     }
 
+    /// Back from a section to the product already open changes nothing anyone reads: written, it
+    /// redrew the whole sidebar on every such click (20 Dec).
+    @MainActor
+    func testComingBackToTheProductAlreadyOpenChangesNothing() {
+        let (s, urls) = store(); defer { urls.forEach { try? FileManager.default.removeItem(at: $0) } }
+        let a = s.add(name: "Alpha"), b = s.add(name: "Bravo")
+        s.touch(a.id)
+        let after = s.products
+        s.touch(a.id)
+        XCTAssertEqual(s.products, after, "the same product again is not a change")
+        s.touch(b.id)
+        XCTAssertEqual(s.lastVisited?.id, b.id, "another product is")
+        s.touch(a.id)
+        XCTAssertEqual(s.lastVisited?.id, a.id, "and so is coming back to the first")
+    }
+
     @MainActor
     func testTheAppReopensWhereHeLastLookedNotWhereHeLastWorked() {
         let (s, urls) = store(); defer { urls.forEach { try? FileManager.default.removeItem(at: $0) } }
@@ -817,6 +833,8 @@ nonisolated final class LocalizationCompletenessTests: XCTestCase {
         "%lld", "%llds", "• %@", "·",
         "~/.claude/supervisor",
         "Bulava", "Night Shift", "Narada",
+        // The experimental chat's name, kept in English in every language like the product's own.
+        "Busy Chat",
         "ultracode",
 
         // Model names are proper nouns. The families replaced the pinned "Opus 5" list when the

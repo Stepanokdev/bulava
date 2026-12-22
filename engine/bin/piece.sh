@@ -124,6 +124,17 @@ drop)
   exit 0 ;;
 
 resume)
+  # A plan that is finished — every piece accepted or dropped, its end closed — holds nothing: it is
+  # kept beside the dispatches (not where a resume looks) and the plan set aside comes back. It held
+  # the place on 21 Dec: Busy Chat's closed plan stood between the director and the plan he asked
+  # to go back to.
+  if pieces_present "$IDIR" && jq -e '([.pieces[] | select(.state != "accepted" and .state != "dropped")] | length) == 0
+        and (.closing.done // false) == true' "$(pieces_file "$IDIR")" >/dev/null 2>&1 \
+     && jq -e '.file // empty' "$IDIR/pieces-set-aside.json" >/dev/null 2>&1; then
+    _done_to="$IDIR/dispatches/$(jq -r '.id // "previous"' "$IDIR/dispatch.json" 2>/dev/null).finished-plan.json"
+    mkdir -p "$IDIR/dispatches" 2>/dev/null
+    mv -f "$(pieces_file "$IDIR")" "$_done_to" && echo "завершений план прибрано ($(basename "$_done_to")) — він нічого не тримає."
+  fi
   if pieces_present "$IDIR"; then echo "план і так на місці:"; pieces_ladder "$IDIR"; exit 0; fi
   from="$(pieces_resume "$IDIR")" || { echo "❌ відкладеного плану немає — нічого повертати" >&2; exit 1; }
   echo "план повернуто (з $(basename "$from")):"

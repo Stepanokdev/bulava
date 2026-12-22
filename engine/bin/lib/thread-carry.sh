@@ -36,7 +36,7 @@ thread_carry_dir() {   # $1=Claude session id — the folder name is derived fro
   printf '%s/c-%s' "$(thread_carry_root)" "$h"
 }
 
-_thread_carry_sid() { tr -d '[:space:]' < "${1:-}/claude-session-id" 2>/dev/null; }
+_thread_carry_sid() { tr -d '[:space:]' 2>/dev/null < "${1:-}/claude-session-id"; }
 
 # One lock per conversation, taken by both save and restore: a save swaps the folder in two renames,
 # and a restore reading in between would find nothing, or one snapshot's record with another's
@@ -81,7 +81,7 @@ thread_carry_save() {   # $1=instance dir
   done
   claude_last_reply "$idir" > "$tmp/last-reply.txt" 2>/dev/null || true
   [ -s "$tmp/last-reply.txt" ] || { [ -s "$idir/carried-last-reply.txt" ] && cp -f "$idir/carried-last-reply.txt" "$tmp/last-reply.txt"; }
-  jq -n --arg sid "$sid" --arg rid "$(tr -d '[:space:]' < "$idir/run-id" 2>/dev/null)" \
+  jq -n --arg sid "$sid" --arg rid "$(tr -d '[:space:]' 2>/dev/null < "$idir/run-id")" \
         --arg proj "$(cat "$idir/project" 2>/dev/null)" --argjson at "$(date +%s)" \
      '{session_id:$sid, run_id:$rid, project:$proj, saved_at:$at}' > "$tmp/meta.json" 2>/dev/null
   rm -rf "$dir.old.$$" 2>/dev/null

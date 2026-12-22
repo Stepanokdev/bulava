@@ -70,6 +70,8 @@ data class Outgoing(
     val atMs: Long,
     val failed: Boolean = false,
     val reason: String? = null,
+    /** Written in Busy Chat: the Mac hands it to a working agent after its next step. */
+    val busy: Boolean = false,
 )
 
 /**
@@ -557,6 +559,20 @@ class AppController(
      * Whether the Mac this phone is talking to offers [capability]. An older Mac lacks some; what
      * it lacks is hidden rather than offered and refused. While offline the last answer holds.
      */
+    // MARK: Busy Chat
+
+    private val _busyChat = MutableStateFlow(platform.prefs.get(BUSY_CHAT) == "on")
+    /** The experimental switch in Settings: the chat shows its Busy face. Off by default. */
+    val busyChat: StateFlow<Boolean> = _busyChat
+
+    fun setBusyChat(on: Boolean) {
+        platform.prefs.put(BUSY_CHAT, if (on) "on" else "off")
+        _busyChat.value = on
+    }
+
+    /** The switch on, and a Mac that offers it. */
+    val busyChatActive: Boolean get() = _busyChat.value && can("chat.busy")
+
     fun can(capability: String): Boolean {
         (link.state.value as? LinkState.Connected)?.let { lastCapabilities = it.capabilities }
         return lastCapabilities?.contains(capability) ?: true
@@ -645,6 +661,8 @@ class AppController(
         val outgoing = Outgoing(
             entryID = Uuid.random().toString().uppercase(), productID = productID, chatID = chatID,
             text = draft.text.trim(), attachments = draft.attachments, atMs = now(),
+            // Fixed as he presses Send: switching the face afterwards changes nothing about it.
+            busy = busyChatActive,
         )
         setDraft(chatID, Draft())
         _outbox.update { it + outgoing }
@@ -677,6 +695,8 @@ class AppController(
             put("entryID", item.entryID)
             put("text", item.text)
             put("attachments", JsonArray(item.attachments.mapNotNull { it.ref }.map { JsonPrimitive(it) }))
+            // Only to a Mac that knows it: an older one would refuse nothing, and read nothing.
+            if (can("chat.busy")) put("busy", item.busy)
         })
         when (result) {
             is CallResult.Ok -> {
@@ -1040,6 +1060,7 @@ class AppController(
         private const val PUSH_ENV_ACTIVITY = "bulava.activity.environment"
         /** "off" when the person turned off staying connected in the background. */
         const val KEEP_ALIVE = "bulava.background"
+        const val BUSY_CHAT = "bulava.busyChat"
         /** "on" while the limits at the foot of the drawer are folded to one line. */
         const val LIMITS_FOLDED = "bulava.limits.folded"
 

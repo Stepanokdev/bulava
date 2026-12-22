@@ -295,7 +295,7 @@ save_relaunch_template() {   # $1=idir $2=launch line carrying @CLAUDE_SESSION@ 
 worker_tail_is_stale() {   # $1=idir $2=generation the exiting worker's tail names (may be empty)
   local idir="${1:-}" g="${2:-}" cur at
   [ -d "$idir" ] || return 1
-  cur="$(tr -d '[:space:]' < "$idir/worker-generation" 2>/dev/null || true)"
+  cur="$(tr -d '[:space:]' 2>/dev/null < "$idir/worker-generation" || true)"
   if [ -n "$g" ]; then
     [ -n "$cur" ] && [ "$cur" != "$g" ]
     return
@@ -952,7 +952,7 @@ compose_task_prompt() {   # stdout = full injected task
     surf_copy="$(runspec_get "$idir" '.surface.user_facing_copy')"
     surf_vis="$(runspec_get "$idir" '.surface.visual')"
     prof="$(runspec_get "$idir" '.verification_profile')"
-    [ "$surf_vis"  = true ] && printf '\n[QUALITY] Це візуальна зміна — застосуй ОДНУ естетичну скіл-систему й наявні design-токени проєкту.\n'
+    [ "$surf_vis"  = true ] && printf '\n[QUALITY] Це візуальна зміна — її дизайн пише Codex (consult-codex --design) у наявних design-токенах проєкту або, якщо їх немає, в ОДНІЙ естетиці.\n'
     [ "$surf_copy" = true ] && printf '\n[QUALITY] Змінюється користувацький текст — прожени фінальну копію через humanizer (тільки user-facing, не внутрішні доки).\n'
     [ -n "$prof" ] && printf '\n[BUDGET] profile=%s — тримайся бюджету RunSpec; Appium/симулятор метровані, роби мінімум щоб довести зміну. Треба більше — report-finding.sh budget_increase "…", не self-grant.\n' "$prof"
   else
@@ -962,7 +962,7 @@ compose_task_prompt() {   # stdout = full injected task
     # A follow-up says so out loud. Without it the same prompt arrives for the second message of a
     # task as for the first, and a model handed the opening ceremony for "commit it and release"
     # reasonably concludes it is meant to start over.
-    if [ "$(tr -d '[:space:]' < "$art/.relation" 2>/dev/null)" = continue ]; then
+    if [ "$(tr -d '[:space:]' 2>/dev/null < "$art/.relation")" = continue ]; then
       printf '\n[ПРОДОВЖЕННЯ] Це наступний крок поточної задачі (ревізія %s), а не нова робота. Твоя сесія триває — історія в тебе вже є. Не починай задачу спочатку, не переплановуй її і не переказуй мету назад; зроби те, що попросили, у контексті вже зробленого.\n' \
         "$(thread_get "$idir" '.revision')"
       printf 'Якщо, прочитавши це, ти бачиш що воно насправді НЕ про поточну задачу, а окрема робота — скажи це рушію: `%s/task-boundary new "що це за задача"`. Тоді бриф для Codex, перевірка і звіт підуть за новою межею, а не за старою метою.\n' "$idir"
@@ -982,7 +982,8 @@ compose_task_prompt() {   # stdout = full injected task
     [ -s "$art/design.md" ] && printf '\n[ДИЗАЙН-ПРЕЦЕДЕНТ] Прочитай ПЕРЕД версткою: %s — патерни названих продуктів та їх acceptance criteria.\n' "$art/design.md"
     if [ -x "$idir/consult-codex" ]; then
       printf '\n[КОНСУЛЬТАЦІЇ З CODEX] Під час роботи викликай `%s "точне інженерне питання"`, коли нові факти відкривають суттєву архітектурну невизначеність, складну для доказу поведінку, lifecycle/concurrency/reachability ризик або неоднозначний edge case. Числового ліміту консультацій НЕМАЄ: став стільки точних follow-up питань, скільки реально покращують результат. Не витрачай їх на механічну роботу чи прохання про схвалення. Прочитай відповідь, перевір її об репозиторій і вирішуй сам — Codex радник, а фінальне рішення за тобою.\n' "$idir/consult-codex"
-      printf 'Коли директор просить, щоб частину зробив Codex (дизайн екрана, верстку, окремий модуль), виклич `%s --patch "що саме написати"`: Codex напише цю зміну патчем, скрипт перевірить, що він накладається, а застосовуєш і перевіряєш його ти.\n' "$idir/consult-codex"
+      printf '[ДИЗАЙН ПИШЕ CODEX] Усе, що людина бачить — екран, верстку, стилі, вигляд компонента, зображення — завжди пише Codex, не ти, і не лише коли директор про це просить: `%s --design "що саме спроєктувати: екран, стани, обмеження"`. Він повертає патч і, якщо потрібні нові растрові зображення, робить їх своїм скілом imagegen — рушій кладе їх у проєкт. Ти застосовуєш патч, збираєш, запускаєш і показуєш рецензенту стани, які він назвав (show-reviewer). Не накладається — попроси Codex ще раз, з тим, що змінилось; не переробляй дизайн сам. Codex недоступний — тоді роби сам і скажи про це в підсумку.\n' "$idir/consult-codex"
+      printf 'Коли директор просить, щоб Codex зробив іншу частину (окремий модуль), виклич `%s --patch "що саме написати"`: Codex напише цю зміну патчем, скрипт перевірить, що він накладається, а застосовуєш і перевіряєш його ти.\n' "$idir/consult-codex"
     fi
   fi
   printf '\n[ДОКАЗ] Якщо твоє твердження не доводиться звичайною збіркою чи тестами (поведінка в UI, стан після скролу, нестандартний проєкт, вкладені репозиторії) — зареєструй перевірку КОМАНДОЮ, і рушій виконає її сам:\n'
@@ -1117,7 +1118,7 @@ clear_composer() {  # $1=session
 worker_transcript() {   # $1=tmux session [$2=instance dir] → path of the worker's transcript
   local session="${1:-}" idir="${2:-}" f sid csid cpath p
   if [ -n "$idir" ] && [ -r "$idir/.transcript-path" ]; then
-    sid="$(tr -d '[:space:]' < "$idir/claude-session-id" 2>/dev/null || true)"
+    sid="$(tr -d '[:space:]' 2>/dev/null < "$idir/claude-session-id" || true)"
     IFS='	' read -r csid cpath < "$idir/.transcript-path" 2>/dev/null || true
     if [ -r "${cpath:-}" ] && { [ -z "$sid" ] || [ "$csid" = "$sid" ]; }; then
       printf '%s' "$cpath"; return 0
@@ -1126,7 +1127,7 @@ worker_transcript() {   # $1=tmux session [$2=instance dir] → path of the work
   f="$(worker_session_file "$session" 2>/dev/null)" || f=""
   sid=""
   [ -n "$f" ] && sid="$(jq -r '.sessionId // empty' "$f" 2>/dev/null)"
-  [ -n "$sid" ] || sid="$(tr -d '[:space:]' < "${idir:-/nonexistent}/claude-session-id" 2>/dev/null || true)"
+  [ -n "$sid" ] || sid="$(tr -d '[:space:]' 2>/dev/null < "${idir:-/nonexistent}/claude-session-id" || true)"
   [ -n "$sid" ] || return 1
   p="$(find "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/projects" -maxdepth 2 -name "$sid.jsonl" -print -quit 2>/dev/null)"
   [ -n "$p" ] || return 1
@@ -1370,7 +1371,7 @@ worker_relaunch() {   # $1=idir $2=session → 0 when a fresh worker has shaken 
   local idir="${1:-}" session="${2:-}" tpl sid gen pane shell_pid old_pid launch i
   local plog="${INJECT_LOG:-$SUP_STATE/supervisor.log}"
   tpl="$(cat "$idir/relaunch-template" 2>/dev/null || true)"
-  sid="$(tr -d '[:space:]' < "$idir/claude-session-id" 2>/dev/null || true)"
+  sid="$(tr -d '[:space:]' 2>/dev/null < "$idir/claude-session-id" || true)"
   [ -n "$tpl" ] && [ -n "$sid" ] || return 3            # no way to start it again as it was
   pane="$(tmux display-message -p -t "$session" '#{pane_id}' 2>/dev/null || true)"
   [ -n "$pane" ] || return 1
@@ -1452,7 +1453,7 @@ instance_owes_work() {   # $1=idir
 # The watchdog in watchdog.pid, if it is this instance's: a live pid is not enough, pids are reused.
 instance_watchdog_alive() {   # $1=idir $2=slug
   local p cmd
-  p="$(tr -d '[:space:]' < "${1:-}/watchdog.pid" 2>/dev/null)"
+  p="$(tr -d '[:space:]' 2>/dev/null < "${1:-}/watchdog.pid")"
   case "$p" in ''|*[!0-9]*) return 1 ;; esac
   kill -0 "$p" 2>/dev/null || return 1
   cmd="$(ps -ww -p "$p" -o command= 2>/dev/null)"
@@ -1464,7 +1465,7 @@ instance_watchdog_alive() {   # $1=idir $2=slug
 # Two of them on one transcript is the thing a revival must never cause.
 instance_worker_alive() {   # $1=idir → the first such pid
   local d="${1:-}" sid
-  sid="$(tr -d '[:space:]' < "$d/claude-session-id" 2>/dev/null)"
+  sid="$(tr -d '[:space:]' 2>/dev/null < "$d/claude-session-id")"
   ps -ax -ww -o pid=,command= 2>/dev/null | awk -v own="$$" -v prompt="$d/standards.md" -v sid="${sid:-@no-session@}" '
     $1 == own { next }
     /tmux new-session|[ \/]awk / { next }
@@ -1517,8 +1518,8 @@ instance_revive() {
   [ -d "$idir" ] || return 3
   [ -e "$idir/director-stopped" ] && return 4
   tpl="$(cat "$idir/relaunch-template" 2>/dev/null)"
-  sid="$(tr -d '[:space:]' < "$idir/claude-session-id" 2>/dev/null)"
-  rid="$(tr -d '[:space:]' < "$idir/run-id" 2>/dev/null)"
+  sid="$(tr -d '[:space:]' 2>/dev/null < "$idir/claude-session-id")"
+  rid="$(tr -d '[:space:]' 2>/dev/null < "$idir/run-id")"
   proj="$(cat "$idir/project" 2>/dev/null)"
   [ -n "$tpl" ] && [ -n "$sid" ] && [ -n "$rid" ] && [ -d "$proj" ] || return 3
   # The conversation's lock first, the folder's second — the order `resume` takes them in.
@@ -1542,7 +1543,7 @@ _instance_revive_locked() {   # $1=slug $2=mode $3=launch template $4=session id
   idir="$(instance_dir "$slug")"; session="$(session_name "$slug")"
   # Looked at again under the lock: the run may have been stopped or replaced while it was taken.
   if [ ! -d "$idir" ] || [ -e "$idir/director-stopped" ] \
-     || [ "$(tr -d '[:space:]' < "$idir/run-id" 2>/dev/null)" != "$rid" ]; then
+     || [ "$(tr -d '[:space:]' 2>/dev/null < "$idir/run-id")" != "$rid" ]; then
     return 4
   fi
   if ! tmux has-session -t "$session" 2>/dev/null; then
@@ -1557,7 +1558,7 @@ _instance_revive_locked() {   # $1=slug $2=mode $3=launch template $4=session id
       return 5
     fi
     gen="$(new_worker_generation "$idir")"
-    if [ -z "$gen" ] || [ "$(tr -d '[:space:]' < "$idir/worker-generation" 2>/dev/null)" != "$gen" ]; then
+    if [ -z "$gen" ] || [ "$(tr -d '[:space:]' 2>/dev/null < "$idir/worker-generation")" != "$gen" ]; then
       echo "$(date '+%F %T') [revive] $slug: could not record a new generation — not starting" >> "$plog"
       return 1
     fi
@@ -1631,7 +1632,7 @@ hung_turn_check() {   # $1=idir $2=session $3=seconds the pane has been still $4
   # Past the claim, and therefore past any wait it involved: everything that decided this is asked
   # again, because the worker may have answered, the director may have stopped it, or the run may
   # have been replaced while the claim was being taken.
-  if [ -n "$wd_run" ] && [ "$(tr -d '[:space:]' < "$idir/run-id" 2>/dev/null)" != "$wd_run" ]; then
+  if [ -n "$wd_run" ] && [ "$(tr -d '[:space:]' 2>/dev/null < "$idir/run-id")" != "$wd_run" ]; then
     delivery_release "$idir"; return 0
   fi
   if ! _hung_due "$idir" "$session" "$still" "$tx" "$(date +%s)" || [ "$HUNG_DUE_KIND" != "$kind" ]; then
@@ -2245,7 +2246,7 @@ claude_session_holder() {   # $1=claude session id  $2=slug asking → prints th
     [ -d "$d" ] || continue
     d="${d%/}"; s="$(basename "$d")"
     [ "$s" = "$own" ] && continue
-    [ "$(tr -d '[:space:]' < "$d/claude-session-id" 2>/dev/null)" = "$sid" ] || continue
+    [ "$(tr -d '[:space:]' 2>/dev/null < "$d/claude-session-id")" = "$sid" ] || continue
     tmux has-session -t "$(session_name "$s")" 2>/dev/null || continue
     printf '%s\n' "$s"; return 0
   done
@@ -2295,6 +2296,80 @@ park_undelivered() {  # $1=instance dir  $2=message  $3=optional app message UUI
     '{ts:$ts, message:$m} + (if $id == "" then {} else {id:$id} end)
                           + (if $rid == "" then {} else {run_id:$rid} end)' \
     >> "$(undelivered_file "$idir")" 2>/dev/null || true
+}
+
+# ---------------------------------------------------------------- Busy Chat (lib/busy-chat.py)
+#
+# His message written while the worker works waits here until the worker's next tool call takes it
+# (hooks/busy-inbox.sh), and the worker's answers (`$IDIR/say`) wait here for the app. Kept per
+# project outside the instance, so a run torn down while idle keeps its conversation.
+busy_chat_dir() {  # $1=instance dir (or a bare slug)
+  printf '%s/busy/%s' "$SUP_STATE" "$(basename "${1:-unknown}")"
+}
+busy_chat_waiting() {  # $1=instance dir → 0 when an unread message waits
+  local d; d="$(busy_chat_dir "$1")/inbox"
+  [ -d "$d" ] && [ -n "$(find "$d" -maxdepth 1 -name '*.json' -print -quit 2>/dev/null)" ]
+}
+busy_chat_enqueue() {  # $1=instance dir $2=message $3=app message id → the file written
+  local rid=""
+  [ -r "$1/run-id" ] && rid="$(tr -d '[:space:]' < "$1/run-id")"
+  printf '%s' "$2" | python3 "$BIN_DIR/lib/busy-chat.py" enqueue "$(busy_chat_dir "$1")" "${3:--}" "${rid:--}"
+}
+# Only this run's messages (and unstamped ones): after a restart the new run's worker must not
+# read what was written to the old one as its own instructions.
+busy_chat_take() {  # $1=instance dir $2=who takes it [$3=the run it takes for; default the folder's] → JSON array (empty: [])
+  local rid="${3:-}"
+  [ -z "$rid" ] && [ -r "$1/run-id" ] && rid="$(tr -d '[:space:]' < "$1/run-id")"
+  python3 "$BIN_DIR/lib/busy-chat.py" take "$(busy_chat_dir "$1")" "${2:-hook}" "$rid" 2>/dev/null || echo '[]'
+}
+# What reached the worker is his word for the task's review too: kept beside the follow-ups handed
+# over at a stop, under the conversation's thread, which the review reads (review-gate.sh).
+busy_chat_record() {  # $1=instance dir $2=JSON array from busy_chat_take
+  local tid
+  tid="$(jq -r '.thread_id // empty' "$1/dispatch.json" 2>/dev/null)"
+  printf '%s' "$2" | jq -c --arg t "$tid" '.[] | {thread_id:$t, message_id:.id, text:.text, at:(.seen_at // .at), via:"busy-chat"}' \
+    >> "$(stop_followups_file "$1")" 2>/dev/null || true
+}
+# What the worker is told when his messages reach it mid-work. $1=JSON array from busy_chat_take,
+# $2=instance dir, $3=mid (a tool call took it) | after (the turn had ended). Empty for an empty array.
+busy_chat_context() {
+  local msgs="$1" idir="$2" when="${3:-mid}"
+  [ "$(printf '%s' "$msgs" | jq 'length' 2>/dev/null)" -gt 0 ] 2>/dev/null || return 0
+  printf '%s' "$msgs" | jq -r --arg say "$idir/say" --arg when "$when" '
+    (if length == 1 then "📨 Директор написав тобі в Busy Chat, поки ти працював:"
+     else "📨 Директор написав тобі в Busy Chat, поки ти працював (\(length) повідомлення):" end),
+    "",
+    (.[] | "«\(.text)»" + "\n"),
+    (if $when == "mid" then
+       "Це прийшло посеред роботи — не закінчуй її заради відповіді. Одразу дай йому коротку людську відповідь, без технічних подробиць: \($say) \"…\" (скріншот: --image <файл>). Якщо повідомлення змінює те, що ти робиш, — зміни зараз, а не після того, як доробиш."
+     else
+       "Дай йому коротку людську відповідь, без технічних подробиць: \($say) \"…\" (скріншот: --image <файл>)."
+     end)'
+}
+
+# A Busy Chat message the turn never took (no tool call after it, a stop the gate let through
+# before its own delivery): once no turn runs, it goes into the ordinary retry queue, worded as
+# Busy Chat, which the watchdog flushes into the idle session. → 0 when something was parked.
+# Messages written to an earlier run of this project are nobody's to read now: they go where the
+# ordinary queue puts a message whose run is gone (undelivered-stuck.jsonl), kept and said, not lost.
+busy_chat_park_unread() {  # $1=instance dir $2=tmux session
+  local msgs said rid="" parked=1
+  busy_chat_waiting "$1" || return 1
+  _turn_running "$2" && return 1
+  [ -r "$1/run-id" ] && rid="$(tr -d '[:space:]' < "$1/run-id")"
+  if [ -n "$rid" ]; then
+    python3 "$BIN_DIR/lib/busy-chat.py" foreign "$(busy_chat_dir "$1")" watchdog "$rid" 2>/dev/null \
+      | jq -c '.[] | {ts:(.at // ""), message:.text, id:.id, run_id:.run_id, reason:"run gone before delivery", via:"busy-chat"}' \
+      >> "$(undelivered_stuck_file "$1")" 2>/dev/null
+  fi
+  msgs="$(busy_chat_take "$1" watchdog)"
+  said="$(busy_chat_context "$msgs" "$1" after)"
+  if [ -n "$said" ]; then
+    park_undelivered "$1" "$said" "$(printf '%s' "$msgs" | jq -r '.[-1].id // empty')"
+    busy_chat_record "$1" "$msgs"
+    parked=0
+  fi
+  return "$parked"
 }
 
 # ---------------------------------------------------------------- prepared messages, in order
@@ -2640,7 +2715,7 @@ stop_followup_head() {   # $1=instance dir → the envelope to prepare at this s
   rel="$(jq -r '.relation // empty' "$f" 2>/dev/null)"
   etid="$(jq -r '.thread_id // empty' "$f" 2>/dev/null)"
   rid="$(jq -r '.run_id // empty' "$f" 2>/dev/null)"
-  have="$(tr -d '[:space:]' < "$idir/run-id" 2>/dev/null || true)"
+  have="$(tr -d '[:space:]' 2>/dev/null < "$idir/run-id" || true)"
   [ -n "$mid" ] || return 1
   message_cancelled "$idir" "$mid" && return 1
   [ "$rel" = continue ] && [ "$etid" = "$tid" ] || return 1
@@ -2658,7 +2733,7 @@ stop_followups_file() { printf '%s/stop-followups.jsonl' "${1:-}"; }
 new_task_waiting() {   # $1=instance dir → 0 when the queue holds one for this run
   local idir="${1:-}" f mid rid have
   [ -n "$idir" ] && [ "$(pending_count "$idir")" -gt 0 ] || return 1
-  have="$(tr -d '[:space:]' < "$idir/run-id" 2>/dev/null || true)"
+  have="$(tr -d '[:space:]' 2>/dev/null < "$idir/run-id" || true)"
   for f in "$(pending_dir "$idir")"/[0-9]*.json; do
     [ -f "$f" ] || continue
     [ "$(jq -r '.relation // empty' "$f" 2>/dev/null)" = new ] || continue
@@ -2700,7 +2775,7 @@ reset_review_budget() {  # $1=instance dir [$2=why, for the log]
   # the asking starts again.
   if [ -z "${2:-}" ] && [ -s "$plan" ] \
      && jq -e 'any(.pieces[]?; .state != "accepted" and .state != "dropped") or ((.closing // null) != null and (.closing.done // false) == false)' "$plan" >/dev/null 2>&1; then
-    if jq --argjson s "$(date +%s)" --arg oc "$(cksum < "$idir/outcome.json" 2>/dev/null | awk '{print $1 "-" $2}')" '.director_at_s = $s | .director_outcome = $oc
+    if jq --argjson s "$(date +%s)" --arg oc "$(cksum 2>/dev/null < "$idir/outcome.json" | awk '{print $1 "-" $2}')" '.director_at_s = $s | .director_outcome = $oc
           | if (.closing // null) != null and (.closing.done // false) == false
             then .closing.widened = true | .closing.asked = 1 else . end' "$plan" > "$plan.tmp.$$" 2>/dev/null \
        && jq -e '.pieces | type == "array"' "$plan.tmp.$$" >/dev/null 2>&1; then
@@ -2754,9 +2829,13 @@ reset_review_budget() {  # $1=instance dir [$2=why, for the log]
   # unchanged tree as "nothing new — not reviewing again": a run the clock parked before its review
   # stayed unreviewed after he asked about it, with the chat showing it stopped (10 Dec). An
   # accepted run keeps its verdict: a question about finished work is not a reason to review it again.
-  if [ -z "${2:-}" ] && [ "$(tr -d '[:space:]' < "$idir/done" 2>/dev/null)" = needs-user ]; then
-    rm -f "$idir/done" "$idir/done-digest" 2>/dev/null || true
-  fi
+  # A `debt` is not accepted work either: it is the gate saying a person has to look, and his message
+  # is that look. Kept, it held a Vyriy run at "same tree, no new message" through five messages of
+  # his that came by the pipeline (19 Dec, br-49854d7c703acd40).
+  case "$(tr -d '[:space:]' 2>/dev/null < "$idir/done")" in
+    needs-user|debt)
+      [ -z "${2:-}" ] && rm -f "$idir/done" "$idir/done-digest" 2>/dev/null || true ;;
+  esac
   printf '%s [review-budget] %s — бюджет виправлень і годинник прогону обнулено (%s)%s\n' \
     "$(date '+%F %T')" "$why" "$key" "$([ "$keep" = 1 ] && printf ' — відкритий шматок: список зауважень рев%sю лишається' "'")" >> "$SUP_STATE/supervisor.log" 2>/dev/null || true
   return 0
@@ -4561,7 +4640,7 @@ auth_failure_hint() {   # $1 = whatever the engine printed on its way out
 claude_last_reply() {   # $1=instance dir
   local idir="${1:-}" sid f="" cache csid cpath
   [ -r "$idir/claude-session-id" ] || return 0
-  sid="$(tr -d '[:space:]' < "$idir/claude-session-id" 2>/dev/null)"
+  sid="$(tr -d '[:space:]' 2>/dev/null < "$idir/claude-session-id")"
   [ -n "$sid" ] || return 0
   # Found once, then remembered. The search walks every project folder Claude Code has ever kept —
   # thousands of transcripts already, and it only grows — and this runs on the way to every peer
@@ -4703,7 +4782,7 @@ instance_for_run() {   # $1=run id → slug of the one instance holding it, or n
   for d in "$SUP_INSTANCES"/*/; do
     [ -r "$d/run-id" ] || continue
     [ -s "$d/project" ] || continue      # a folder with no project is a half-built instance
-    [ "$(tr -d '[:space:]' < "$d/run-id" 2>/dev/null)" = "$rid" ] || continue
+    [ "$(tr -d '[:space:]' 2>/dev/null < "$d/run-id")" = "$rid" ] || continue
     hit="$(basename "$d")"; n=$((n + 1))
   done
   # One match or none. Two instances carrying the same token cannot be told apart, and guessing
@@ -4758,7 +4837,7 @@ hook_scope() {   # $1=cwd $2=hook name [$3=once] → instance:<slug> | legacy | 
 run_still_ours() {   # $1=instance dir
   local want="${ORCHESTRATOR_RUN_ID:-}" have
   [ -n "$want" ] || return 0            # no token: the folder-based path already decided
-  have="$(tr -d '[:space:]' < "${1:-}/run-id" 2>/dev/null || true)"
+  have="$(tr -d '[:space:]' 2>/dev/null < "${1:-}/run-id" || true)"
   [ "$have" = "$want" ]
 }
 
@@ -4777,6 +4856,26 @@ work_tree_digest() {  # $1=repo dir
     git -C "$d" diff HEAD 2>/dev/null
     git -C "$d" ls-files --others --exclude-standard 2>/dev/null \
       | while IFS= read -r u; do printf 'U:%s\n' "$u"; cat "$d/$u" 2>/dev/null; done
+  } | shasum 2>/dev/null | cut -c1-40
+}
+
+# What the gate holds a standing verdict against: the primary folder AND every repository of the run
+# (`extra-repos`), sorted by path. The primary alone was the digest once, and a Vyriy run whose work
+# was in its mobile repositories read "same tree, no new message" for five hours after a `debt` while
+# the worker committed and pushed there (19 Dec, br-ecacb6ff9faf7078). A repository that is gone or
+# unreadable is a stable marker, not an empty digest — an empty one would review on every stop.
+# Empty only when the primary itself cannot be read, as before.
+gate_tree_digest() {  # $1=primary dir  $2=instance dir
+  local d="$1" idir="${2:-}" p x
+  p="$(work_tree_digest "$d" 2>/dev/null)"
+  [ -n "$p" ] || return 0
+  { printf 'P:%s\n' "$p"
+    if [ -n "$idir" ] && [ -s "$idir/extra-repos" ]; then
+      cut -d$'\037' -f1 "$idir/extra-repos" | awk 'NF' | LC_ALL=C sort -u | while IFS= read -r x; do
+        if [ -d "$x" ]; then printf 'X:%s:%s\n' "$x" "$(work_tree_digest "$x" 2>/dev/null || true)"
+        else printf 'X:%s:gone\n' "$x"; fi
+      done
+    fi
   } | shasum 2>/dev/null | cut -c1-40
 }
 
@@ -4970,6 +5069,41 @@ record_extra_repos() {   # $1=instance dir
     # the digest as a flag. Nothing here can contain \037.
     printf '%s\037%s\037%s\037%s\037%s\n' "$dir" "$base" "$digest" "$dirty" "$acc" >> "$idir/extra-repos"
   done
+  record_repos_start "$idir"
+}
+
+# What the run's repositories looked like when this list was taken, for `refresh_extra_repos`: the
+# branch each one had checked out (B), and every worktree of them with its HEAD (W). Written with the
+# list itself and nowhere else — a pause moves `started-at`, this does not move.
+record_repos_start() {   # $1=instance dir
+  local idir="$1" proj R w
+  proj="$(cat "$idir/project" 2>/dev/null)"
+  : > "$idir/repos-start.tmp.$$" 2>/dev/null || return 0
+  { [ -n "$proj" ] && [ -d "$proj" ] && canon_path "$proj"
+    [ -s "$idir/extra-repos" ] && cut -d$'\037' -f1 "$idir/extra-repos"; } | awk 'NF && !seen[$0]++' \
+  | while IFS= read -r R; do
+    printf 'B\037%s\037%s\n' "$R" "$(git -C "$R" symbolic-ref --short HEAD 2>/dev/null)"
+    git -C "$R" worktree list --porcelain 2>/dev/null | sed -n 's/^worktree //p' | while IFS= read -r w; do
+      [ -d "$w" ] || continue
+      printf 'W\037%s\037%s\n' "$(canon_path "$w")" "$(git -C "$w" rev-parse --verify --quiet HEAD 2>/dev/null)"
+    done
+  done >> "$idir/repos-start.tmp.$$"
+  mv -f "$idir/repos-start.tmp.$$" "$idir/repos-start"
+}
+
+# Where a branch began: the commit its reflog says it was created at ("branch: Created from …"),
+# when that is still an ancestor of HEAD; pushes and later commits do not move it. Without a reflog,
+# the nearest line it shares and is not part of (`repo_fork_base`).
+branch_start_point() {   # $1=dir $2=branch (may be empty) $3=head → commit
+  local d="$1" br="$2" head="$3" first
+  if [ -n "$br" ]; then
+    first="$(git -C "$d" reflog show --format='%H' "refs/heads/$br" -- 2>/dev/null | tail -1)"
+    if [ -n "$first" ] && git -C "$d" merge-base --is-ancestor "$first" "$head" 2>/dev/null \
+       && git -C "$d" reflog show --format='%gs' "refs/heads/$br" -- 2>/dev/null | tail -1 | grep -qE '^branch: Created from|^worktree|^branch: Reset'; then
+      printf '%s' "$first"; return 0
+    fi
+  fi
+  repo_fork_base "$d" "$head" "$br"
 }
 
 # The repositories inside a folder, two levels down (an app's checkout, or a workspace's group folder
@@ -5012,6 +5146,98 @@ adopt_nested_repos() {   # $1=instance dir
     [ -n "$base" ] || base="$(git -C "$dir" hash-object -t tree /dev/null 2>/dev/null)"
     # "new" is never a digest, so anything the repository holds beyond its base is work.
     printf '%s\037%s\037%s\037%s\037%s\n' "$dir" "$base" new 0 "" >> "$idir/extra-repos"
+  done
+}
+
+# Where a branch was opened from: the commit it shares with the nearest line it is not part of — a
+# remote branch first (upstream/develop, origin/main), a local one only when there is no remote.
+# A ref that already holds HEAD, or that is the branch's own name here or on a remote, is that branch
+# itself and says nothing about where it began. Empty when nothing is shared.
+repo_fork_base() {   # $1=dir $2=head $3=the branch's own name (its copies on remotes are not candidates) → commit
+  local d="$1" head="$2" own="${3:-}" kind r mb n best="" bestn=""
+  for kind in refs/remotes refs/heads; do
+    while IFS= read -r r; do
+      case "$r" in ''|*/HEAD) continue ;; esac
+      # The branch itself, pushed part-way (origin/feat holds its first commit, not its second).
+      if [ -n "$own" ]; then case "$r" in "refs/heads/$own"|refs/remotes/*/"$own") continue ;; esac; fi
+      git -C "$d" merge-base --is-ancestor "$head" "$r" 2>/dev/null && continue
+      mb="$(git -C "$d" merge-base "$head" "$r" 2>/dev/null)" || continue
+      [ -n "$mb" ] || continue
+      n="$(git -C "$d" rev-list --count "$mb..$head" 2>/dev/null)" || continue
+      if [ -z "$bestn" ] || [ "$n" -lt "$bestn" ]; then best="$mb"; bestn="$n"; fi
+    done < <(git -C "$d" for-each-ref --sort=-committerdate --count=300 --format='%(refname)' "$kind" 2>/dev/null)
+    [ -n "$best" ] && break
+  done
+  printf '%s' "$best"
+}
+
+# The run's repositories as they stand now, for the review (Open edX, 20 Dec: br-e48f7814160b3f53,
+# br-b7054353b6637ff3). Two things the list taken at the start cannot know:
+#   • a repository on another branch than the one the run found — the worker opened a new branch
+#     from upstream instead of building on the branch that happened to be checked out — is measured
+#     from where the new branch was opened, not from the old branch: 29 files of the piece, not 58
+#     of two branches;
+#   • a worktree of one of the run's repositories (`git worktree add ../app-offline`), which is a
+#     folder of its own, joins the list when it was made during this run or its HEAD moved since —
+#     the commits there are the run's work. Measured from where its branch was opened. A worktree
+#     as it was at the start (`record_repos_start`) is someone else's and stays out.
+# "Opened" is the branch's own record (`branch_start_point`): a push of its first commit does not
+# move it, and a branch other than the one the run found is measured from there even when the old
+# base is an ancestor (the old develop under a newer upstream/develop).
+refresh_extra_repos() {   # $1=instance dir
+  local idir="${1:-}" proj dir base digest dirty acc head nb tmp R w line br sbr sh
+  [ -n "$idir" ] && [ -d "$idir" ] || return 0
+  command -v git >/dev/null 2>&1 || return 0
+  proj="$(cat "$idir/project" 2>/dev/null)"
+  if [ -s "$idir/extra-repos" ]; then
+    tmp="$idir/extra-repos.tmp.$$"; : > "$tmp" || return 0
+    while IFS=$'\037' read -r dir base digest dirty acc; do
+      line="$dir"$'\037'"$base"$'\037'"$digest"$'\037'"$dirty"$'\037'"$acc"
+      head="$(git -C "$dir" rev-parse --verify --quiet HEAD 2>/dev/null || true)"
+      nb=""
+      if [ -n "$dir" ] && [ -n "$head" ] && [ -n "$base" ] && git -C "$dir" cat-file -e "$base^{commit}" 2>/dev/null; then
+        br="$(git -C "$dir" symbolic-ref --short HEAD 2>/dev/null)"
+        sbr="$(awk -F'\037' -v d="$dir" '$1 == "B" && $2 == d {print $3; exit}' "$idir/repos-start" 2>/dev/null)"
+        if [ -n "$br" ] && [ -n "$sbr" ] && [ "$br" != "$sbr" ]; then
+          # Another branch than the one the run found: where THAT branch began, even when the old
+          # base is an ancestor of it (an old develop under a newer upstream/develop).
+          nb="$(branch_start_point "$dir" "$br" "$head")"
+        elif ! git -C "$dir" merge-base --is-ancestor "$base" "$head" 2>/dev/null; then
+          nb="$(branch_start_point "$dir" "$br" "$head")"
+          [ -n "$nb" ] || nb="$(git -C "$dir" merge-base "$head" "$base" 2>/dev/null || true)"
+        fi
+        if [ -n "$nb" ] && [ "$nb" != "$base" ]; then
+          line="$dir"$'\037'"$nb"$'\037'new$'\037'"$dirty"$'\037'
+          printf '%s [review-gate] %s: on %s, not the branch the run found — measured from where it was opened, %s (was %s)\n' \
+            "$(date '+%F %T')" "$dir" "${br:-a detached HEAD}" "${nb:0:12}" "${base:0:12}" >> "$SUP_STATE/supervisor.log" 2>/dev/null || true
+        fi
+      fi
+      printf '%s\n' "$line" >> "$tmp"
+    done < "$idir/extra-repos"
+    mv -f "$tmp" "$idir/extra-repos"
+  fi
+  # Without the picture taken at the start nothing tells a worktree of the run's from someone's.
+  [ -s "$idir/repos-start" ] || return 0
+  { [ -n "$proj" ] && [ -d "$proj" ] && canon_path "$proj"
+    [ -s "$idir/extra-repos" ] && cut -d$'\037' -f1 "$idir/extra-repos"; } | awk 'NF && !seen[$0]++' \
+  | while IFS= read -r R; do
+    git -C "$R" worktree list --porcelain 2>/dev/null | sed -n 's/^worktree //p' | while IFS= read -r w; do
+      [ -n "$w" ] && [ -d "$w" ] || continue
+      w="$(canon_path "$w")"
+      [ "$w" = "$(canon_path "$R")" ] && continue
+      [ -n "$proj" ] && [ "$w" = "$(canon_path "$proj")" ] && continue
+      case "$w" in "$SUP_STATE"/*) continue ;; esac
+      cut -d$'\037' -f1 "$idir/extra-repos" 2>/dev/null | grep -qxF "$w" && continue
+      # Made during the run, or its HEAD moved since: the run's. As it was at the start: not.
+      sh="$(awk -F'\037' -v d="$w" '$1 == "W" && $2 == d {print $3; exit}' "$idir/repos-start" 2>/dev/null)"
+      [ -n "$sh" ] && [ "$sh" = "$(git -C "$w" rev-parse --verify --quiet HEAD 2>/dev/null)" ] && continue
+      head="$(git -C "$w" rev-parse --verify --quiet HEAD 2>/dev/null)" || continue
+      nb="$(branch_start_point "$w" "$(git -C "$w" symbolic-ref --short HEAD 2>/dev/null)" "$head")"
+      [ -n "$nb" ] || continue
+      printf '%s\037%s\037%s\037%s\037%s\n' "$w" "$nb" new 0 "" >> "$idir/extra-repos"
+      printf '%s [review-gate] worktree %s of %s moved during the run — reviewed from where its branch was opened, %s\n' \
+        "$(date '+%F %T')" "$w" "$R" "${nb:0:12}" >> "$SUP_STATE/supervisor.log" 2>/dev/null || true
+    done
   done
 }
 

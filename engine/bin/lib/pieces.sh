@@ -251,7 +251,7 @@ piece_accept_open() {   # $1=idir $2=project dir
 # as "done" only with a declaration other than that one. (A fingerprint, not a file time: the gate
 # usually starts within the same second the worker declared, and some shells compare whole seconds.)
 piece_review_mark() { printf '%s/piece-reviewed-declaration' "$(pieces_home "$1")"; }
-piece_declaration_print() { cksum < "$1/outcome.json" 2>/dev/null | awk '{print $1 "-" $2}'; }
+piece_declaration_print() { cksum 2>/dev/null < "$1/outcome.json" | awk '{print $1 "-" $2}'; }
 piece_mark_reviewed() { piece_declaration_print "$1" > "$(piece_review_mark "$1")" 2>/dev/null || true; }
 
 piece_declared_since_review() {   # $1=instance dir → 0 when a review of the open piece is due
@@ -435,7 +435,7 @@ pieces_outcome_current() {   # $1=idir
 # What the plan's end was decided on: the messages delivered and the declaration, in one line. Taken
 # when the gate reads them and again when it publishes; a difference is a message that came between.
 pieces_closing_print() {   # $1=idir
-  printf '%s|%s' "$(pieces_json "$1" | jq -r '"\((.followups // []) | length)|\(.director_at_s // 0)"' 2>/dev/null)" "$(cksum < "$1/outcome.json" 2>/dev/null | awk '{print $1 "-" $2}')"
+  printf '%s|%s' "$(pieces_json "$1" | jq -r '"\((.followups // []) | length)|\(.director_at_s // 0)"' 2>/dev/null)" "$(cksum 2>/dev/null < "$1/outcome.json" | awk '{print $1 "-" $2}')"
 }
 # Whether the declaration in place is the one the last piece was reviewed on, not a word about the
 # whole task. 0 when it is.

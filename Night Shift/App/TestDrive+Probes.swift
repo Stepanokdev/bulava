@@ -38,6 +38,16 @@ extension TestDrive {
         case "chat":       openChat(obj, model)
         case "click":      pointer(obj, drag: false)
         case "press":      press(obj)
+        case "type":
+            // What typing would do now: the text goes to the window's first responder, whichever
+            // field that is — without making this window key, which would take his keyboard away.
+            let text = (obj["text"] as? String) ?? ""
+            if let field = window?.firstResponder as? NSTextView {
+                field.insertText(text, replacementRange: field.selectedRange())
+                note("type: \(text.count) characters into \(type(of: field))")
+            } else {
+                note("type: nothing takes the keyboard (\(window?.firstResponder.map { "\(type(of: $0))" } ?? "none"))")
+            }
         case "enter":      enter(obj)
         case "drag":       pointer(obj, drag: true)
         case "key":        key(obj)
@@ -61,6 +71,21 @@ extension TestDrive {
         case "wheel":      wheel(obj)
         case "blankwatch": watchForBlankThread(obj)
         case "perf":       measure(obj, model)
+        case "where":
+            // A window in front gets a frame within 16 ms of a change, and SwiftUI hands its AppKit
+            // views their new state in that frame. The Bulava under test runs behind his windows at
+            // background priority, where that frame can wait seconds: the views read then still
+            // showed the screen before the click. So the frame is asked for — layout and drawing,
+            // as a window in front has them — and the state is read after it, on the next turn.
+            window?.contentView?.layoutSubtreeIfNeeded()
+            window?.displayIfNeeded()
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .milliseconds(120))
+                guard let self else { return }
+                self.window?.contentView?.layoutSubtreeIfNeeded()
+                self.window?.displayIfNeeded()
+                self.note(self.whereNow(model))
+            }
         case "order":      orderWindow(obj)
         case "findnext":
             let phrase = (obj["text"] as? String) ?? ""
@@ -550,9 +575,24 @@ extension TestDrive {
         beat.start()
         let started = Date()
         var wanted: Chat?
+        var wantedRoute: Route?
         switch action {
         case "chat":  wanted = openChat(obj, model)
         case "wheel": wheel(obj)
+        case "section":
+            // What the sidebar's own buttons call, so the cost measured is the cost of a click:
+            // {"action":"section","to":"browser|pipelines|automations"} · {"to":"chat","id":"…"}
+            switch (obj["to"] as? String) ?? "" {
+            case "browser":     model.openBrowser(); wantedRoute = .browser
+            case "pipelines":   model.openPipelines(); wantedRoute = .pipelines
+            case "automations": model.openAutomations(); wantedRoute = .automations
+            case "chat":
+                if let raw = obj["id"] as? String, let id = UUID(uuidString: raw),
+                   let chat = model.conversations.chat(id: id) {
+                    model.openChat(chat); wanted = chat; wantedRoute = .product(chat.productID)
+                }
+            default: break
+            }
         default:      break
         }
         let call = Date().timeIntervalSince(started)
@@ -579,6 +619,18 @@ extension TestDrive {
                     a.flatMap { x in b.map { abs($0 - x) } } }.first : nil) ?? -1
                 did = same && moved >= 1
                 what = same ? "moved \(Int(moved)) pt; " : "the thread was replaced or gone; "
+            case "rest":
+                // Nothing done: the main thread is watched while the app's own work goes on — the
+                // open chat's feed folding its transcript, the polls, the history being written.
+                did = true
+                what = "at rest; "
+            case "section":
+                // The route the click asked for, and — for a chat — its words drawn in the thread.
+                let routed = wantedRoute != nil && model.route == wantedRoute
+                let drawn = wanted.map { self.threadShows(model.visibleEntries(inChat: $0.id)) }
+                did = routed && (drawn ?? true)
+                what = "section \((obj["to"] as? String) ?? "?") routed: \(routed)"
+                     + (drawn.map { ", its text in the thread: \($0)" } ?? "") + "; "
             default:
                 did = false
                 what = "unknown action; "
@@ -622,6 +674,37 @@ extension TestDrive {
         model.conversations.open(chat.id, for: chat.productID)
         note("chat: opened “\(chat.title)” — \(model.visibleEntries(inChat: chat.id).count) messages")
         return chat
+    }
+
+    /// Where a click landed: the route, the conversation on screen and the thread's own words, and
+    /// whether the thread's AppKit views can be seen at all — a conversation kept under a section
+    /// must be invisible through and through, without the keyboard, its find bar or his typing.
+    private func whereNow(_ model: AppModel) -> String {
+        let pid = model.route.productID
+        let chat = pid.flatMap { model.conversations.displayedChatID(for: $0) }
+        let drawn = chat.map { threadShows(model.visibleEntries(inChat: $0)) }
+        var seen = 0, total = 0
+        if let root = window?.contentView {
+            for text in views(ProseNSTextView.self, in: root) where text.window != nil {
+                total += 1
+                var v: NSView? = text, alpha: CGFloat = 1, hidden = false
+                while let cur = v {
+                    if cur.isHidden { hidden = true }
+                    alpha *= cur.alphaValue * CGFloat(cur.layer?.opacity ?? 1)
+                    v = cur.superview
+                }
+                if !hidden && alpha > 0.01 { seen += 1 }
+            }
+        }
+        let responder = window?.firstResponder.map { "\(type(of: $0))" } ?? ""
+        // The text of the field that has the keyboard (a field editor holds the find bar's text).
+        let typing = String(((window?.firstResponder as? NSTextView)?.string ?? "").prefix(40))
+            .replacingOccurrences(of: "\n", with: " ")
+        let draft = (model.keptConversationProductID ?? pid).map { model.draftText(slot: model.draftSlot(for: $0)).count } ?? 0
+        return "where: \(model.route) chat \(chat?.uuidString ?? "-") drawn \(drawn.map { "\($0)" } ?? "-") "
+             + "thread views visible \(seen) of \(total); find open \(model.findBarOpen); "
+             + "keyboard in the thread's composer \(responder.contains("MessageTextView")); "
+             + "draft \(draft) chars; typing into “\(typing)”"
     }
 
     private func productNamed(_ name: String?, _ model: AppModel) -> Product? {

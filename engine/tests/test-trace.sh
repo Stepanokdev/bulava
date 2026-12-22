@@ -57,6 +57,19 @@ for lane in engine watchdog app decision chat note; do
 done
 
 echo
+echo "===== the history as one file per chat ====="
+mkdir -p "$BULAVA_STATE_DIR/conversations"
+mv "$BULAVA_STATE_DIR/conversations.json" "$BULAVA_STATE_DIR/conversations/CHAT0001.json"
+: > "$BULAVA_STATE_DIR/conversations/.complete"
+split_out="$("$BIN_DIR/trace.sh" --since 30m --only chat 2>&1)"
+case "$split_out" in
+  *"Звіт по роботі"*) ok "the chat lane reads conversations/ once the app moved the history there" ;;
+  *) bad "the chat lane is empty with the history in conversations/" ;;
+esac
+mv "$BULAVA_STATE_DIR/conversations/CHAT0001.json" "$BULAVA_STATE_DIR/conversations.json"
+rm -rf "$BULAVA_STATE_DIR/conversations"
+
+echo
 echo "===== and in the order it happened ====="
 # The two UTC lanes must land AFTER the local ones — if the conversion is wrong they land three
 # hours out and this is the assertion that says so.

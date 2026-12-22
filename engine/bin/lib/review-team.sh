@@ -22,6 +22,8 @@
 #   negative  business rules and negative paths             — proposed after the bench, not measured
 #   legacy    old records, missing and invalid data         — proposed after the bench, not measured
 #   outcome   what the person actually gets on screen       — proposed after the bench, not measured
+#   eyes      how it looks, from the frames and its own browser — added by the gate to any team
+#             reviewing a visual change (SUPERVISOR_REVIEW_TEAM_EYES=0 turns that off), not measured
 #
 # Each member is a full review of the same change with the same prompt and the same evidence; the
 # calls run side by side, so a team takes the time of its slowest member, and costs one call each.
@@ -29,7 +31,7 @@
 # checking the team's list and what the fixes broke (review-gate.sh, FIX CHECK; lib/review-ledger.py).
 # Sourced by supervisor-lib.sh.
 
-REVIEW_TEAM_ROLES="contract security state general negative legacy outcome"
+REVIEW_TEAM_ROLES="contract security state general negative legacy outcome eyes"
 
 review_team_title() {   # $1=role
   case "$1" in
@@ -40,6 +42,7 @@ review_team_title() {   # $1=role
     negative) printf 'Business rules and negative paths' ;;
     legacy)   printf 'Old records and invalid data' ;;
     outcome)  printf 'What the person gets' ;;
+    eyes)     printf 'What a person sees' ;;
   esac
 }
 
@@ -51,6 +54,7 @@ review_team_focus() {   # $1=role → the instruction added to the shared prompt
     negative) printf 'Prioritize business rules and negative scenarios: inactive or expired entities, partially completed actions, exceptions to a rule, rejected and repeated requests — what the system must refuse or treat differently.' ;;
     legacy)   printf 'Prioritize compatibility with data that already exists: old records, missing or renamed fields, ids that no longer exist, empty and malformed values — what the change does with data it did not create.' ;;
     outcome)  printf 'Prioritize what the person actually gets: the language and content of what they receive, whether the element they need is there and reachable, and whether the layout holds — judged from the code and the evidence as the user would meet it.' ;;
+    eyes)     printf 'Prioritize how it looks, with your own eyes: open every frame attached and, when you have a browser of your own and the product runs, the pages yourself; judge the look against the task — layout, text, states, nothing broken, nothing placeholder — and say in SEEN what you saw. Code that looks right is not a look that is right.' ;;
     *)        printf '' ;;
   esac
 }
@@ -67,6 +71,11 @@ review_team_members() {
   done
   set -- $out
   [ "$#" -ge 2 ] || return 0
+  # A change to what a person sees gets a reviewer of the look too (review-gate.sh sets
+  # REVIEW_VISUAL_CHANGE before the round), unless the team has one.
+  if [ "${REVIEW_VISUAL_CHANGE:-0}" = 1 ] && [ "${SUPERVISOR_REVIEW_TEAM_EYES:-1}" = 1 ]; then
+    case " $* " in *" eyes "*) ;; *) set -- "$@" eyes ;; esac
+  fi
   printf '%s\n' "$@"
 }
 

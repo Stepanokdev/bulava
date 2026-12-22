@@ -122,8 +122,12 @@ struct SidebarView: View {
             LazyVStack(spacing: 1) {
                 sectionHeader
                 if !productsCollapsed {
+                    // Where the window is, read here once and handed down: a group that read the
+                    // route itself was drawn again on every click anywhere, each of them filtering
+                    // his whole chat list (20 Dec).
+                    let routed = model.route.productID
                     ForEach(model.products.byRecentWork) { product in
-                        ProductGroup(product: product)
+                        ProductGroup(product: product, here: routed == product.id)
                     }
                 }
             }
@@ -471,6 +475,8 @@ private enum Rail {
 struct ProductGroup: View {
     @Environment(AppModel.self) private var model
     let product: Product
+    /// This product's conversation is the one on screen (not a section, not another product).
+    let here: Bool
     @State private var expanded = false
     @State private var archivesOpen = false
     @State private var runsOpen = false
@@ -484,14 +490,13 @@ struct ProductGroup: View {
         let chats = model.conversations.chats(for: product.id)
         let current = model.conversations.currentChatID(for: product.id)
 
-        let here = model.route.productID == product.id
         let open = here ? current : nil
         let reading = here ? model.conversations.viewedArchivedChat(for: product.id)?.id : nil
         let shown = shownChats(chats, current: current)
         let shownIDs = Set(shown.map(\.id))
         let folded = chats.filter { !shownIDs.contains($0.id) }
         VStack(spacing: 1) {
-            ProductRow(product: product, foldedChats: folded)
+            ProductRow(product: product, foldedChats: folded, selected: here)
             ForEach(shown) { chat in
                 ChatRow(chat: chat, selected: reading == nil && chat.id == open)
             }
@@ -646,11 +651,10 @@ private struct ProductRow: View {
     let product: Product
 
     let foldedChats: [Chat]
+    let selected: Bool
 
     @State private var hovering = false
     @State private var choosingIcon = false
-
-    private var selected: Bool { model.route == .product(product.id) }
 
     var body: some View {
         Button { model.open(product: product.id) } label: {

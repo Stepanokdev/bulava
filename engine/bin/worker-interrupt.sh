@@ -19,7 +19,7 @@ slug="$(slug_for "$PROJ")"; idir="$SUP_INSTANCES/$slug"; session="$(session_name
 
 [ -d "$idir" ] || { echo "нема живого інстанса"; exit 3; }
 [ -n "$RID" ] || { echo "нема run-id для безпечної зупинки"; exit 4; }
-inst_rid="$(tr -d '[:space:]' < "$idir/run-id" 2>/dev/null || true)"
+inst_rid="$(tr -d '[:space:]' 2>/dev/null < "$idir/run-id" || true)"
 [ -n "$inst_rid" ] && [ "$inst_rid" = "$RID" ] \
   || { echo "жива сесія належить іншому рану"; exit 4; }
 tmux has-session -t "$session" 2>/dev/null || { echo "сесія вже закрита"; exit 3; }

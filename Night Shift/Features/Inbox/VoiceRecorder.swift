@@ -42,12 +42,22 @@ final class VoiceRecorder {
     enum StartFailure: Equatable {
         case alreadyRecording
         case permissionDenied
+        /// The one who pressed the mic is no longer where the recording would show — he moved to
+        /// a section while macOS asked about the microphone. Nothing was said; nothing recorded.
+        case noLongerWanted
         case recorderFailed(String)
     }
 
-    func start() async -> StartFailure? {
+    /// The microphone question. A seam for the tests: the real one asks macOS.
+    var askForMicrophone: @Sendable () async -> Bool = { await VoiceRecorder.requestMic() }
+
+    /// `stillWanted` is asked after the microphone question and before anything records: the
+    /// answer can take as long as he likes, and a recording begun for a screen he has left would
+    /// run with no meter and no stop button on screen.
+    func start(stillWanted: () -> Bool = { true }) async -> StartFailure? {
         guard phase == .idle else { return .alreadyRecording }
-        guard await Self.requestMic() else { return .permissionDenied }
+        guard await askForMicrophone() else { return .permissionDenied }
+        guard stillWanted() else { return .noLongerWanted }
 
         // Into a folder of Bulava's own, not the temporary one: a recording is the only copy of
         // what he said until its words are in the field, and it has to outlive a crash in between.
@@ -257,7 +267,7 @@ final class VoiceRecorder {
     // app the first time dictation fell back to Apple's recogniser on a Mac that had never been
     // asked. That was the crash after a long recording.
 
-    @concurrent nonisolated private static func requestMic() async -> Bool {
+    @concurrent nonisolated static func requestMic() async -> Bool {
         switch AVCaptureDevice.authorizationStatus(for: .audio) {
         case .authorized: return true
         case .notDetermined:

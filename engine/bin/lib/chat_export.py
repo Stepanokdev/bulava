@@ -62,6 +62,23 @@ def as_list(x, key):
     return []
 
 
+def history_files(data_dir):
+    """The files the chat history is in: one per chat in conversations/ once the app has moved it
+    there (the folder holds a .complete marker), else the single conversations.json."""
+    folder = os.path.join(data_dir, "conversations")
+    if os.path.isfile(os.path.join(folder, ".complete")):
+        return [os.path.join(folder, n) for n in sorted(os.listdir(folder)) if n.endswith(".json")]
+    legacy = os.path.join(data_dir, "conversations.json")
+    return [legacy] if os.path.isfile(legacy) else []
+
+
+def load_history(data_dir):
+    entries = []
+    for path in history_files(data_dir):
+        entries.extend(as_list(load(path, []), "entries"))
+    return entries
+
+
 def safe(name):
     return re.sub(r"[^\w.-]+", "_", name or "?", flags=re.UNICODE).strip("_") or "chat"
 
@@ -70,7 +87,7 @@ def export(data_dir, out, start, end):
     chats = {c.get("id"): c for c in as_list(load(os.path.join(data_dir, "chats.json"), []), "chats") if isinstance(c, dict)}
     products = {p.get("id"): p.get("name", "?") for p in as_list(load(os.path.join(data_dir, "products.json"), []), "products")
                 if isinstance(p, dict)}
-    conv = as_list(load(os.path.join(data_dir, "conversations.json"), []), "entries")
+    conv = load_history(data_dir)
     by_chat = defaultdict(list)
     for m in conv:
         if not isinstance(m, dict) or not m.get("chatID"):
@@ -119,8 +136,8 @@ def main(argv):
     d_start, d_end = default_window()
     start = parse_time(a.start) or d_start
     end = parse_time(a.end) or d_end
-    if not os.path.isfile(os.path.join(a.data_dir, "conversations.json")):
-        print(f"no conversations.json in {a.data_dir}", file=sys.stderr)
+    if not history_files(a.data_dir):
+        print(f"no chat history in {a.data_dir} (neither conversations/ nor conversations.json)", file=sys.stderr)
         return 1
     index = export(a.data_dir, a.out, start, end)
     print(f"{len(index)} chat(s) with messages between {start.isoformat()} and {end.isoformat()} → {a.out}")

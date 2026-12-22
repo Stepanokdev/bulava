@@ -7,6 +7,7 @@
     "attention",
     "audio.transcribe",
     "chat.archive",
+    "chat.busy",
     "chat.create",
     "chat.history",
     "chat.pin",

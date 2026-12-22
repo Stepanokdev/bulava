@@ -316,4 +316,7 @@
         <item quantity="many">%1$d розгортань</item>
         <item quantity="other">%1$d розгортання</item>
     </plurals>
+    <string name="settings_experimental">Експериментальне</string>
+    <string name="settings_busy_chat">Busy Chat</string>
+    <string name="settings_busy_chat_body">Лише розмова: твої повідомлення, короткі відповіді агента зі скріншотами і чим закінчилась кожна робота. Те, що ти там пишеш, доходить до агента після його наступного кроку, поки він працює.</string>
 </resources>

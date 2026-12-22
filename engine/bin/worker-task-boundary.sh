@@ -42,6 +42,26 @@ thread_boundary "$IDIR" "$WANT" "$WHY" || { echo "could not change the task boun
 # A long project's plan kept with the run belongs to the task that made it. Left in place, the gate
 # keeps holding the new task to the old plan's open piece, and the worker cannot get out of it.
 [ "$WANT" = new ] && pieces_set_aside "$IDIR"
+# So do the checks it registered. The engine sets them aside itself when it takes a message for a new
+# task (pipeline.sh); a new task the worker names here came as a continuation, and its predecessor's
+# checks stayed in force: the factory update's (ssh to three servers, the Linux suites) ran before
+# every review round of the Busy Chat that followed it, eleven of them (21 Dec). Kept the same way —
+# under dispatches/, named in add-check --list, brought back with add-check --restore.
+_aside_note=""
+if [ "$WANT" = new ] && [ -s "$IDIR/checks.jsonl" ]; then
+  _cur="$(jq -r '.id // empty' "$IDIR/dispatch.json" 2>/dev/null)"
+  _aside="$IDIR/dispatches/before-${_cur:-task}.checks.jsonl"
+  # Ones the engine already set aside for this same dispatch stay with them, in one file.
+  _had="$(jq -r --arg d "$_cur" 'select(.dispatch_id == $d) | .file // empty' "$IDIR/checks-set-aside.json" 2>/dev/null)"
+  [ -n "$_had" ] && [ -s "$_had" ] && _aside="$_had"
+  mkdir -p "$IDIR/dispatches" 2>/dev/null || true
+  _names="$(jq -r '"«" + .criterion + "»"' "$IDIR/checks.jsonl" 2>/dev/null | paste -sd ',' - | sed 's/,/, /g')"
+  if cat "$IDIR/checks.jsonl" >> "$_aside" 2>/dev/null && rm -f "$IDIR/checks.jsonl"; then
+    jq -nc --arg d "$_cur" --arg f "$_aside" '{dispatch_id:$d, file:$f}' > "$IDIR/checks-set-aside.json.tmp" 2>/dev/null \
+      && mv -f "$IDIR/checks-set-aside.json.tmp" "$IDIR/checks-set-aside.json"
+    _aside_note="Перевірки попередньої задачі відкладено: ${_names}. Якщо якась із них стосується й цієї — поверни: $IDIR/add-check --restore \"назва\" (або --restore-all)."
+  fi
+fi
 # A new task starts its review afresh: its own budget, its own findings, and a full read by the
 # review team rather than a check against the old task's list.
 [ "$WANT" = new ] && reset_review_budget "$IDIR" "нова задача"
@@ -49,7 +69,8 @@ journal_event "$IDIR" task-boundary "$WANT: $(printf '%s' "$WHY" | clip_utf8 160
 echo "$(date '+%F %T') [task-boundary] $WANT — $(printf '%s' "$WHY" | clip_utf8 120)" >> "$SUP_STATE/supervisor.log"
 
 case "$WANT" in
-  new)      echo "Межу задачі оновлено: далі це нова задача — «$(printf '%s' "$WHY" | clip_utf8 120)»." ;;
+  new)      echo "Межу задачі оновлено: далі це нова задача — «$(printf '%s' "$WHY" | clip_utf8 120)»."
+            [ -n "$_aside_note" ] && echo "$_aside_note" ;;
   continue) echo "Межу задачі оновлено: це продовження поточної задачі." ;;
 esac
 exit 0

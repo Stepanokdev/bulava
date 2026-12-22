@@ -98,6 +98,10 @@
         "blocks" : [
 
         ],
+        "busy" : {
+          "code" : "read",
+          "label" : "Read 3:41 AM"
+        },
         "delivery" : {
           "code" : "failed",
           "label" : "Not delivered"
@@ -162,6 +166,7 @@
             "text" : "Before and after"
           }
         ],
+        "endedAtMs" : 1790000090000,
         "explanation" : {
           "actions" : [
             {
@@ -270,6 +275,48 @@
         "id" : "E4",
         "kind" : "report",
         "text" : "",
+        "tone" : "neutral"
+      },
+      {
+        "actions" : [
+
+        ],
+        "asks" : [
+
+        ],
+        "atMs" : 1790000060000,
+        "attachments" : [
+
+        ],
+        "author" : "Night Shift",
+        "blocks" : [
+          {
+            "files" : [
+
+            ],
+            "id" : "said",
+            "kind" : "markdown",
+            "text" : "Aligned the Total column. Here is how it looks:"
+          },
+          {
+            "files" : [
+              {
+                "kind" : "image",
+                "name" : "said-1.png",
+                "ref" : "art:busy-ledger/said-1.png",
+                "size" : 2048
+              }
+            ],
+            "id" : "said-pictures",
+            "kind" : "gallery",
+            "text" : ""
+          }
+        ],
+        "finished" : true,
+        "id" : "E5",
+        "kind" : "agent",
+        "said" : true,
+        "text" : "Aligned the Total column. Here is how it looks:",
         "tone" : "neutral"
       }
     ],

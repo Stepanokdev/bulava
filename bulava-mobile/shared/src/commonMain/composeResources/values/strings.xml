@@ -304,4 +304,7 @@
         <item quantity="one">deployed once</item>
         <item quantity="other">deployed %1$d times</item>
     </plurals>
+    <string name="settings_experimental">Experimental</string>
+    <string name="settings_busy_chat">Busy Chat</string>
+    <string name="settings_busy_chat_body">Only the conversation: your messages, the agent’s short answers and screenshots, and how each piece of work ended. What you write there reaches the agent after its next step, while it works.</string>
 </resources>

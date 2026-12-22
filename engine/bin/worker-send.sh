@@ -17,6 +17,10 @@ PIPELINE="plain"
 # A bridge's own: which task this message belongs to and what it is to it. On a server these are
 # required, and the heuristic that guesses "new or follow-up" from the text is not consulted at all.
 TASK_ID=""; RELATION=""; SOURCE=""; AUTHOR=""; ANSWERS=""
+# Busy Chat (the app's experimental chat for a busy person): a message written while the worker's
+# turn runs is not held until the turn ends — it waits in the project's Busy Chat inbox and the
+# worker's next tool call takes it (hooks/busy-inbox.sh). When no turn runs it goes the usual way.
+BUSY=0
 while [ $# -gt 0 ]; do
   case "${1:-}" in
     --mode) MODE="${2:-conversation}"; shift 2 ;;
@@ -27,6 +31,7 @@ while [ $# -gt 0 ]; do
     --source) SOURCE="${2:-}"; shift 2 ;;
     --author) AUTHOR="${2:-}"; shift 2 ;;
     --answers) ANSWERS="${2:-}"; shift 2 ;;
+    --busy) BUSY=1; shift ;;
     *) break ;;
   esac
 done
@@ -180,9 +185,9 @@ command -v tmux >/dev/null 2>&1 || { echo "start-refused=tool:tmux"
                                      echo "❌ tmux не встановлено (brew install tmux)" >&2; exit 1; }
 
 if tmux has-session -t "$session" 2>/dev/null; then
-  inst_rid="$(tr -d '[:space:]' < "$SUP_INSTANCES/$slug/run-id" 2>/dev/null)"
+  inst_rid="$(tr -d '[:space:]' 2>/dev/null < "$SUP_INSTANCES/$slug/run-id")"
   want_rid="$(printf '%s' "$RID" | tr -d '[:space:]')"
-  inst_branch="$(tr -d '[:space:]' < "$SUP_INSTANCES/$slug/branch" 2>/dev/null)"
+  inst_branch="$(tr -d '[:space:]' 2>/dev/null < "$SUP_INSTANCES/$slug/branch")"
   want_branch="$(printf '%s' "$BR" | tr -d '[:space:]')"
   ok=0; why=""
   if [ -n "$inst_rid" ]; then
@@ -200,6 +205,16 @@ if tmux has-session -t "$session" 2>/dev/null; then
   # Past the run-id and branch check: this session is ours, so the composer's choices may be
   # written down for it.
   adopt_run_env "$SUP_INSTANCES/$slug"
+  #   TIER=busy-inbox / exit 0   Busy Chat: the turn runs, the worker reads it after its next tool call
+  if [ "$BUSY" = 1 ] && [ "$MODE" = "conversation" ] && _turn_running "$session"; then
+    if busy_chat_enqueue "$SUP_INSTANCES/$slug" "$MSG" "$MESSAGE_ID" >/dev/null; then
+      echo "$(date '+%F %T') [worker-send] Busy Chat message ${MESSAGE_ID:-} waits for the worker's next tool call" >> "$SUP_STATE/supervisor.log"
+      echo "TIER=busy-inbox"
+      echo "↳ Агент працює — прочитає після найближчої дії, не чекаючи кінця роботи"
+      exit 0
+    fi
+    echo "$(date '+%F %T') [worker-send] Busy Chat inbox not writable — sent the usual way" >> "$SUP_STATE/supervisor.log"
+  fi
   if [ "$MODE" = "conversation" ] && [ "$PIPELINE" != plain ]; then
     prepared_send "$SUP_INSTANCES/$slug" || true
   fi
@@ -256,8 +271,8 @@ fi
 # Codex lost its review the moment someone wrote to it. Only for this conversation's own run.
 if [ -n "$SID" ] && [ -z "${SUPERVISOR_REVIVED:-}" ] && instance_owes_work "$SUP_INSTANCES/$slug" \
    && [ -s "$SUP_INSTANCES/$slug/relaunch-template" ] \
-   && [ "$(tr -d '[:space:]' < "$SUP_INSTANCES/$slug/claude-session-id" 2>/dev/null)" = "$(printf '%s' "$SID" | tr -d '[:space:]')" ] \
-   && { [ -z "$RID" ] || [ "$(tr -d '[:space:]' < "$SUP_INSTANCES/$slug/run-id" 2>/dev/null)" = "$(printf '%s' "$RID" | tr -d '[:space:]')" ]; }; then
+   && [ "$(tr -d '[:space:]' 2>/dev/null < "$SUP_INSTANCES/$slug/claude-session-id")" = "$(printf '%s' "$SID" | tr -d '[:space:]')" ] \
+   && { [ -z "$RID" ] || [ "$(tr -d '[:space:]' 2>/dev/null < "$SUP_INSTANCES/$slug/run-id")" = "$(printf '%s' "$RID" | tr -d '[:space:]')" ]; }; then
   "${SUPERVISOR_NIGHT_SHIFT_CMD:-$BIN_DIR/night-shift.sh}" revive "$PROJ" >>"$SUP_STATE/supervisor.log" 2>&1; _rv=$?
   if [ "$_rv" = 0 ] && tmux has-session -t "$session" 2>/dev/null; then
     echo "$(date '+%F %T') [worker-send] $slug: the run still owed work — brought back in place, delivering to it" >> "$SUP_STATE/supervisor.log"

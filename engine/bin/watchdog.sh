@@ -25,11 +25,11 @@ case "$last_resume" in ''|*[!0-9]*) last_resume=0 ;; esac
 # Which run this watchdog belongs to. A watchdog outliving its run is not a supervisor of the next
 # one: it would flush that run's queue, press Enter at its pane and tell it to carry on with "the
 # current task" — a task it has never heard of.
-WD_RUN="$(tr -d '[:space:]' < "$IDIR/run-id" 2>/dev/null || true)"
+WD_RUN="$(tr -d '[:space:]' 2>/dev/null < "$IDIR/run-id" || true)"
 
 wrong_run() {
   local now_rid
-  now_rid="$(tr -d '[:space:]' < "$IDIR/run-id" 2>/dev/null || true)"
+  now_rid="$(tr -d '[:space:]' 2>/dev/null < "$IDIR/run-id" || true)"
   [ -n "$WD_RUN" ] && [ -n "$now_rid" ] && [ "$WD_RUN" != "$now_rid" ]
 }
 
@@ -40,7 +40,7 @@ wrong_run() {
 # on the far side of the claim, where nothing else can be typing and nothing else can start.
 owner_changed() {   # $1=expected run id (may be empty)  $2=expected dispatch id (may be empty)
   local want_run="${1:-}" want_disp="${2:-}" now_run now_disp
-  now_run="$(tr -d '[:space:]' < "$IDIR/run-id" 2>/dev/null || true)"
+  now_run="$(tr -d '[:space:]' 2>/dev/null < "$IDIR/run-id" || true)"
   [ -n "$want_run" ] && [ -n "$now_run" ] && [ "$want_run" != "$now_run" ] && return 0
   now_disp="$(jq -r '.id // empty' "$IDIR/dispatch.json" 2>/dev/null || true)"
   [ -n "$want_disp" ] && [ -n "$now_disp" ] && [ "$want_disp" != "$now_disp" ] && return 0
@@ -101,7 +101,7 @@ note_activity() {
 
 while [ -d "$IDIR" ]; do
   if wrong_run; then
-    log "run changed under this watchdog ($WD_RUN → $(tr -d '[:space:]' < "$IDIR/run-id" 2>/dev/null)) — exiting rather than supervising somebody else's work"
+    log "run changed under this watchdog ($WD_RUN → $(tr -d '[:space:]' 2>/dev/null < "$IDIR/run-id")) — exiting rather than supervising somebody else's work"
     exit 0
   fi
   if ! tmux has-session -t "$SESSION" 2>/dev/null; then
@@ -452,6 +452,9 @@ $_owed" "$REVIEW_NEEDLE" \
   # parked message into it is how the prepared task was retyped three times and then written off.
   # A worker restarted since that question was asked owes it nothing, and this is exactly the
   # message that should reach it — the frozen-turn recovery holds its nudge back for it.
+  # Busy Chat: a message that waited for a tool call the turn never made — the worker stopped
+  # first and the gate did not take it. Once nothing runs it joins the ordinary delivery below.
+  busy_chat_park_unread "$IDIR" "$SESSION" && log "Busy Chat: unread message(s) after the turn — queued for delivery"
   if { [ -s "$(undelivered_file "$IDIR")" ] || [ -s "$IDIR/undelivered.jsonl" ]; } \
      && [ ! -f "$PAUSED" ] && [ "$preparing" = 0 ] && ! _turn_running "$SESSION" \
      && ! worker_owes_answer "$SESSION" "$IDIR"; then

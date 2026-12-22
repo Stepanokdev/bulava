@@ -18,6 +18,7 @@ struct SettingsView: View {
                 VStack(alignment: .leading, spacing: Metrics.sectionGap) {
                     appearanceSection
                     learningSection
+                    experimentalSection
                     engineSection
                     jevSection
                     diagnosticsSection
@@ -142,6 +143,18 @@ struct SettingsView: View {
                 }
             }
             .animation(Motion.expand, value: model.settings.devLearningEnabled)
+        }
+    }
+
+    private var experimentalSection: some View {
+        SettingsSection("Experimental") {
+            VStack(spacing: 0) {
+                toggleRow("Busy Chat",
+                          help: "A calmer face for every chat: your messages, the agent’s short answers and screenshots, and how each piece of work ended — without the console. What you write there reaches the agent after its next step, while it works, instead of when its work ends. The console stays one click away.",
+                          isOn: liveBinding(\.busyChatEnabled))
+                    .settingsRow()
+                    .accessibilityIdentifier("experimental.busyChat")
+            }
         }
     }
 

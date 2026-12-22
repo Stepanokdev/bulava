@@ -201,8 +201,13 @@ final class ProductsStore {
         guard let i = products.firstIndex(where: { $0.id == id }) else { return }
 
         let last = products[i].lastOpenedAt
+        let stale = last == nil || Date().timeIntervalSince(last!) >= 3600
+        // Coming back to the product that is already the last one opened changes nothing anyone
+        // reads. Written anyway, it changed the observed list on every click from a section back
+        // to a chat, and the whole sidebar was drawn again for it (20 Dec).
+        if !stale, lastVisited?.id == id { return }
         products[i].lastOpenedAt = Date()
-        guard last == nil || Date().timeIntervalSince(last!) >= 3600 else { return }
+        guard stale else { return }
         persist()
     }
 

@@ -27,6 +27,7 @@ TITLES = {
     "contract": "Contract and business logic",
     "security": "Security and data integrity",
     "state": "State transitions and integrations",
+    "eyes": "What a person sees",
     "general": "General review",
     "negative": "Business rules and negative paths",
     "legacy": "Old records and invalid data",

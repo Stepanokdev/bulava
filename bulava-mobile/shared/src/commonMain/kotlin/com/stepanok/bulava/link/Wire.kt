@@ -27,7 +27,7 @@ object LinkProtocol {
         "home", "chat.read", "chat.history", "chat.send", "chat.create", "chat.rename", "chat.archive",
         "chat.pin", "chat.stop", "entry.retry", "entry.takeBack", "actions", "questions",
         "attachments.upload", "files", "reports", "settings.models", "attention", "products.manage", "commands", "context", "skills", "push",
-        "finished", "liveActivity", "audio.transcribe", "files.open", "reports.decide",
+        "finished", "liveActivity", "audio.transcribe", "files.open", "reports.decide", "chat.busy",
     )
 }
 
@@ -443,6 +443,12 @@ data class Entry(
     /** How long the agent worked on a finished answer. Older Macs send none. */
     val workedMs: Long? = null,
     val explanation: Explanation? = null,
+    /** Busy Chat (`chat.busy`): an answer the agent said with `say` while it worked. */
+    val said: Boolean? = null,
+    /** Busy Chat: when a finished turn ended; its last words are placed and timed by it. */
+    val endedAtMs: Long? = null,
+    /** Busy Chat: his message waiting for the agent's next step (`waiting`) or read (`read`). */
+    val busy: Delivery? = null,
 )
 
 @Serializable

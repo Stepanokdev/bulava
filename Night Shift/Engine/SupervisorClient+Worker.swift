@@ -8,6 +8,9 @@ nonisolated enum RelayTier: String, Sendable {
     /// here would be the app's own version of the bug this exists to fix.
     case preparing
     case queued
+    /// Busy Chat: the agent is working and reads it after its next step (`--busy`), without
+    /// waiting for its work to end. Accepted, not yet read — the engine's receipt says when.
+    case busyInbox
     case conflict
     case none
     case error
@@ -40,6 +43,7 @@ nonisolated struct RelayResult: Sendable {
     static func read(output out: String, exitCode: Int32, launched: Bool,
                      endedBy: CommandEnd) -> RelayResult {
         let marker: RelayTier =
+            out.contains("TIER=busy-inbox") ? .busyInbox :
             out.contains("TIER=live")      ? .live :
             out.contains("TIER=resumed")   ? .resumed :
             out.contains("TIER=preparing") ? .preparing :
@@ -53,6 +57,7 @@ nonisolated struct RelayResult: Sendable {
         case (.live, 0), (.resumed, 0):        confirmed = true
         case (.preparing, 5):                  tier = .preparing
         case (.queued, 2):                     tier = .queued
+        case (.busyInbox, 0):                  tier = .busyInbox
         case (.live, 2), (.resumed, 2):        uncertain = true
         case (.conflict, 4):                   tier = .conflict
         case (.none, 3):                       tier = .none
@@ -93,7 +98,8 @@ extension SupervisorClient {
                     intent: RelayIntent = .conversation,
                     pipeline: String = "plain",
                     runEnv: [String: String] = [:],
-                    contextFile: String? = nil, extraDirsFile: String? = nil) async -> RelayResult {
+                    contextFile: String? = nil, extraDirsFile: String? = nil,
+                    busy: Bool = false) async -> RelayResult {
         guard let home = OrchestratorHome.detect()?.path else {
             var r = RelayResult(tier: .error, confirmed: false, uncertain: false, message: "engine not found")
             r.undelivered = true
@@ -112,7 +118,7 @@ extension SupervisorClient {
         if let extraDirsFile { env["SUPERVISOR_EXTRA_DIRS_FILE"] = extraDirsFile }
         let call = Self.workerSendInvocation(script: script, projectPath: projectPath, sessionID: sessionID,
                                              branch: branch, runID: runID, message: message, messageID: messageID,
-                                             intent: intent, pipeline: pipeline)
+                                             intent: intent, pipeline: pipeline, busy: busy)
         // Longer than the slowest path the engine can take on its defaults: a resume waits up to a
         // minute for a long transcript to load (SUPERVISOR_RESUME_HANDSHAKE_WAIT), then typing waits
         // up to two minutes for a quiet prompt and a few seconds per try to type and submit. Cut
@@ -379,12 +385,15 @@ extension SupervisorClient {
     nonisolated static func workerSendInvocation(script: String, projectPath: String, sessionID: String?,
                                                  branch: String?, runID: String?, message: String,
                                                  messageID: UUID?, intent: RelayIntent,
-                                                 pipeline: String) -> (command: String, args: [String]) {
+                                                 pipeline: String,
+                                                 busy: Bool = false) -> (command: String, args: [String]) {
         let sid = (sessionID?.isEmpty == false) ? sessionID! : "-"
         let br = (branch?.isEmpty == false) ? branch! : "-"
         let rid = (runID?.isEmpty == false) ? runID! : "-"
         let mid = messageID?.uuidString ?? "-"
-        return ("bash \"$1\" --mode \"$7\" --message-id \"$8\" --pipeline \"$9\" \"$2\" \"$3\" \"$4\" \"$5\" \"$6\" 2>&1",
+        // A literal flag, never an argument: the message itself stays in its own positional slot.
+        let flag = busy ? " --busy" : ""
+        return ("bash \"$1\" --mode \"$7\" --message-id \"$8\" --pipeline \"$9\"\(flag) \"$2\" \"$3\" \"$4\" \"$5\" \"$6\" 2>&1",
                 [script, projectPath, sid, br, rid, message, intent.rawValue, mid, safePipelineName(pipeline)])
     }
 

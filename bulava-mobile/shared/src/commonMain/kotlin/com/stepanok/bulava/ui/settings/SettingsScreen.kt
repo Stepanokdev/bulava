@@ -37,6 +37,9 @@ import com.stepanok.bulava.resources.action_unpair
 import com.stepanok.bulava.resources.menu_skills
 import com.stepanok.bulava.resources.settings_about
 import com.stepanok.bulava.resources.settings_background
+import com.stepanok.bulava.resources.settings_busy_chat
+import com.stepanok.bulava.resources.settings_busy_chat_body
+import com.stepanok.bulava.resources.settings_experimental
 import com.stepanok.bulava.resources.settings_background_body
 import com.stepanok.bulava.resources.settings_background_ios
 import com.stepanok.bulava.resources.settings_mac
@@ -78,6 +81,7 @@ fun SettingsScreen(controller: AppController, onBack: () -> Unit, onOpenSkills: 
     var unpairing by remember { mutableStateOf(false) }
     var notificationsOn by remember { mutableStateOf(controller.platform.notificationsAllowed()) }
     var background by remember { mutableStateOf(controller.platform.prefs.get(AppController.KEEP_ALIVE) != "off") }
+    val busyChat by controller.busyChat.collectAsState()
     val mac = controller.link.paired
     val android = controller.platform.platformName == "android"
     val demo = onExitDemo != null
@@ -153,6 +157,21 @@ fun SettingsScreen(controller: AppController, onBack: () -> Unit, onOpenSkills: 
                     modifier = Modifier.padding(horizontal = Metrics.gutter))
             }
 
+            // Experimental: Busy Chat, on a connected Mac that offers it. Not in the demo, whose
+            // Settings has nothing to press (its switches would be the demo's, not this phone's).
+            if (!demo && (link as? LinkState.Connected)?.capabilities?.contains("chat.busy") == true) {
+                SectionHeader(stringResource(Res.string.settings_experimental))
+                Row(Modifier.fillMaxWidth().padding(horizontal = Metrics.gutter).testTag(SettingsTags.BUSY_CHAT),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text(stringResource(Res.string.settings_busy_chat), style = Bulava.type.callout, color = c.text)
+                        Text(stringResource(Res.string.settings_busy_chat_body), style = Bulava.type.meta, color = c.textFaint)
+                    }
+                    Spacer(Modifier.width(12.dp))
+                    SystemSwitch(checked = busyChat, onCheckedChange = { controller.setBusyChat(it) })
+                }
+            }
+
             val readiness = home?.readiness.orEmpty()
             if (readiness.isNotEmpty()) {
                 SectionHeader(stringResource(Res.string.settings_readiness))
@@ -223,4 +242,5 @@ fun SettingsScreen(controller: AppController, onBack: () -> Unit, onOpenSkills: 
 object SettingsTags {
     const val NOTIFICATIONS_TURN_ON = "settings.notifications.turnOn"
     const val NOTIFICATIONS_DEMO = "settings.notifications.demo"
+    const val BUSY_CHAT = "settings.busyChat"
 }

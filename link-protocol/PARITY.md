@@ -41,6 +41,7 @@ phone by decision · 🔜 not yet on the phone.
 | Earlier messages | Scroll to the top, or "Show earlier messages" | ✅ |
 | Find in this chat (⌘F) | Chat menu → Find in chat: matches counted, newest first, up and down | ✅ |
 | Explain an answer | Under the answer: the short explanation, "step by step", and a fresh one when it went stale | ✅ |
+| Busy Chat (experimental, Settings › Experimental; toolbar "Busy Chat \| Console"): only the conversation — his messages, what the agent said with `say` and its pictures, each finished turn's last words placed by when it ended, the questions; under his message "Will read after its next step" / "Read at …"; written there, a message reaches a working agent after its next step (`chat.busy`) | Settings › Experimental › Busy Chat, on a Mac that offers `chat.busy`, off by default: the thread shows the same choice (the turn's offer buttons stay), his message shows the same Busy line, and a message sent from it goes with `busy: true` | ✅ |
 
 ## Sending
 

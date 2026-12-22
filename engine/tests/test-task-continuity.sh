@@ -154,6 +154,28 @@ printf '{"id":"DISP-PLAN"}' > "$IDIR/dispatch.json"
   && ok "the old plan is moved under its dispatch" || bad "the old plan still holds the new task"
 rm -f "$IDIR/dispatch.json"
 
+echo "===== task-boundary new sets aside the old task's checks too, with the way back ====="
+# 21 Dec: the factory update's checks (ssh to three servers, the Linux suites) stayed in force after
+# the worker named Busy Chat a new task, and ran before every one of its review rounds.
+printf '{"id":"DISP-NEXT"}' > "$IDIR/dispatch.json"
+rm -f "$IDIR/checks-set-aside.json"
+printf '%s\n' '{"criterion":"фабрики на 1.21.1","argv":["true"],"cwd":"."}' '{"criterion":"серверні набори на Linux","argv":["true"],"cwd":"."}' \
+  > "$IDIR/checks.jsonl"
+said="$(cd "$PROJ" && ORCHESTRATOR_RUN_ID="RUN-T" bash "$BIN/worker-task-boundary.sh" new "Busy Chat" 2>/dev/null)"
+_af="$(jq -r '.file // empty' "$IDIR/checks-set-aside.json" 2>/dev/null)"
+[ ! -s "$IDIR/checks.jsonl" ] && [ "$(jq -r .dispatch_id "$IDIR/checks-set-aside.json" 2>/dev/null)" = DISP-NEXT ] \
+  && [ "$(grep -c criterion "$_af" 2>/dev/null)" = 2 ] \
+  && ok "the old task's checks are out of force and kept for the new task's brief" || bad "checks still in force or lost (aside: $_af)"
+case "$said" in *"фабрики на 1.21.1"*"--restore"*) ok "the worker is told which, and how to bring one back" ;;
+  *) bad "nothing said about the checks: $said" ;; esac
+( cd "$PROJ" && ORCHESTRATOR_RUN_ID="RUN-T" IDIR="$IDIR" bash "$BIN/add-check.sh" --restore "серверні набори на Linux" >/dev/null 2>&1 )
+grep -q "серверні набори на Linux" "$IDIR/checks.jsonl" 2>/dev/null \
+  && ok "add-check --restore brings one back" || bad "restore did not bring it back"
+said="$(cd "$PROJ" && ORCHESTRATOR_RUN_ID="RUN-T" bash "$BIN/worker-task-boundary.sh" continue 2>/dev/null)"
+grep -q "серверні набори на Linux" "$IDIR/checks.jsonl" 2>/dev/null \
+  && ok "task-boundary continue leaves the checks alone" || bad "continue set checks aside"
+rm -f "$IDIR/dispatch.json" "$IDIR/checks.jsonl" "$IDIR/checks-set-aside.json"
+
 echo "===== a burst of messages: the third one is read WITH the second ====="
 rm -rf "$IDIR/thread"
 thread_bind "$IDIR" "$BIG" "id-a" "00000010" >/dev/null

@@ -26,7 +26,7 @@ nonisolated enum LinkProtocol {
         "actions", "questions", "attachments.upload", "files", "reports", "settings.models",
         "attention", "products.manage", "commands", "context", "skills", "push",
         "finished", "liveActivity", "audio.transcribe", "files.open", "reports.decide",
-        "products.addFolder",
+        "products.addFolder", "chat.busy",
     ]
 
     static let defaultPort: UInt16 = 47_291
@@ -479,6 +479,13 @@ nonisolated struct EntryDTO: Codable, Equatable, Sendable {
     var workedMs: Int64? = nil
     /// "Explain what happened", when the Mac offers it for this answer.
     var explanation: ExplanationDTO? = nil
+    /// Busy Chat (`chat.busy`): an answer the agent said with `say` while it worked.
+    var said: Bool? = nil
+    /// Busy Chat: when a finished turn ended — its last words are placed and timed by it.
+    var endedAtMs: Int64? = nil
+    /// Busy Chat: his message waiting for the agent's next step (`waiting`) or read by it (`read`),
+    /// in the Mac's words. Absent when the engine has said neither.
+    var busy: DeliveryDTO? = nil
 }
 
 nonisolated struct ExplanationDTO: Codable, Equatable, Sendable {

@@ -401,10 +401,13 @@ nonisolated final class ExplainTheResultTests: XCTestCase {
 
         // Strip the field, the way a file written by the previous build has it. The history is
         // written in the background, so the write is let finish before the file is read raw.
-        CoalescedWrites.shared.flush(entries)
-        var raw = try JSONSerialization.jsonObject(with: Data(contentsOf: entries)) as! [[String: Any]]
-        for i in raw.indices { raw[i].removeValue(forKey: "turnFinished") }
-        try JSONSerialization.data(withJSONObject: raw).write(to: entries)
+        // One file per chat since 20 Dec (ChatHistoryFiles): each of them is stripped.
+        CoalescedWrites.shared.flushAll()
+        for file in ChatHistoryFiles.readableFiles(legacy: entries) {
+            var raw = try JSONSerialization.jsonObject(with: Data(contentsOf: file)) as! [[String: Any]]
+            for i in raw.indices { raw[i].removeValue(forKey: "turnFinished") }
+            try JSONSerialization.data(withJSONObject: raw).write(to: file)
+        }
 
         let relaunched = ConversationStore(fileURL: entries, chatsURL: chats)
         XCTAssertEqual(relaunched.entry(id: old)?.turnFinished, true)

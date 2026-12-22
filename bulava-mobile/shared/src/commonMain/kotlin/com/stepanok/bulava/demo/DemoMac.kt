@@ -292,7 +292,9 @@ internal class DemoMac(
             ?: return stale
         val attachments = (a["attachments"]?.let { runCatching { it.jsonArray }.getOrNull() } ?: emptyList())
             .mapNotNull { (it as? JsonPrimitive)?.contentOrNull }.mapNotNull { files[it]?.first }
-        c.entries += Entry(id = entryID, kind = "user", atMs = now(), author = t.you, text = text, attachments = attachments)
+        // Written in Busy Chat: the demo says what a real Mac would — it waits for the agent's next step.
+        val busy = if (a.bool("busy") == true) Delivery("waiting", t.busyWaiting) else null
+        c.entries += Entry(id = entryID, kind = "user", atMs = now(), author = t.you, text = text, attachments = attachments, busy = busy)
         c.updatedAt = now()
         val product = product(productID)?.name ?: ""
         pushHome()
