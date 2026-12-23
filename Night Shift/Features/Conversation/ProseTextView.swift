@@ -54,6 +54,8 @@ struct ProseTextPart: View {
 
 /// The AppKit side: a read-only, selectable TextKit 1 text view that sizes itself to its text.
 struct ProseTextSurface: NSViewRepresentable {
+    @Environment(\.conversationScrollBoundary) private var scrollBoundary
+    @Environment(\.conversationBoundaryChat) private var boundaryChat
     let segment: ProseTextSegment
     var matches: [ProseMatch] = []
     var onLink: (URL) -> Void = { _ in }
@@ -61,11 +63,16 @@ struct ProseTextSurface: NSViewRepresentable {
 
     func makeNSView(context: Context) -> ProseNSTextView {
         let view = ProseNSTextView.make()
+        view.conversationBoundary = scrollBoundary
+        view.conversationBoundaryChat = boundaryChat
         view.load(segment)
         return view
     }
 
     func updateNSView(_ view: ProseNSTextView, context: Context) {
+        view.conversationBoundary = scrollBoundary
+        view.conversationBoundaryChat = boundaryChat
+        if let scrollBoundary { scrollBoundary.attach(view, chat: boundaryChat) }
         view.onLink = onLink
         view.onAnchors = onAnchors
         if view.segment !== segment { view.load(segment) }
@@ -88,6 +95,19 @@ struct ProseTextSurface: NSViewRepresentable {
 }
 
 final class ProseNSTextView: NSTextView {
+
+    weak var conversationBoundary: ConversationScrollBoundary?
+    var conversationBoundaryChat: UUID?
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        conversationBoundary?.attach(self, chat: conversationBoundaryChat)
+    }
+
+    override func viewDidMoveToSuperview() {
+        super.viewDidMoveToSuperview()
+        conversationBoundary?.attach(self, chat: conversationBoundaryChat)
+    }
 
     private(set) var segment: ProseTextSegment?
     var onLink: (URL) -> Void = { _ in }

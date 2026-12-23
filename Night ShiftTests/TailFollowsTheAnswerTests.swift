@@ -206,5 +206,81 @@ nonisolated final class TailFollowsTheAnswerTests: XCTestCase {
         follow.advance(from: a, to: b)
         XCTAssertFalse(follow.advance(from: b, to: c, byHand: true))
     }
+
+    func testInsetsAreIncludedInLegalScrollBounds() {
+        let frame = TailFollow.Frame(offsetY: 1629, contentHeight: 2000, viewportHeight: 500,
+                                     topInset: 52, bottomInset: 129)
+        XCTAssertEqual(frame.distanceFromBottom, 0)
+        XCTAssertEqual(frame.maximumOffset, 1629)
+        XCTAssertFalse(frame.beyondEnd)
+        let top = TailFollow.Frame(offsetY: -52, contentHeight: 2000, viewportHeight: 500,
+                                   topInset: 52, bottomInset: 129)
+        XCTAssertEqual(top.distanceFromTop, 0)
+    }
+
+    func testAHistoryPageShrinkingDoesNotRejoin() {
+        var follow = TailFollow()
+        follow.leaveForHistory()
+        let before = TailFollow.Frame(offsetY: 900, contentHeight: 3000, viewportHeight: 500)
+        let clamped = TailFollow.Frame(offsetY: 900, contentHeight: 1400, viewportHeight: 500)
+        XCTAssertFalse(follow.advance(from: before, to: clamped))
+        XCTAssertFalse(follow.advance(from: clamped, to: clamped))
+        XCTAssertTrue(follow.advance(from: clamped, to: clamped, byHand: true))
+    }
+
+    func testAnOffsetPastTheContentIsNotTheEnd() {
+        var follow = TailFollow(following: false)
+        let before = TailFollow.Frame(offsetY: 900, contentHeight: 3000, viewportHeight: 500)
+        let past = TailFollow.Frame(offsetY: 3000, contentHeight: 1400, viewportHeight: 500)
+        XCTAssertTrue(past.beyondEnd)
+        XCTAssertFalse(follow.advance(from: before, to: past))
+    }
+
+    func testNativeHistoryEdgeIncludesComposerInset() {
+        let doc = CGRect(x: 0, y: 0, width: 728, height: 15409)
+        let visible = CGRect(x: 0, y: 14638, width: 728, height: 900)
+        let edges = HistoryViewportEdges(document: doc, visible: visible,
+                                        topInset: 52, bottomInset: 129, flipped: true)
+        XCTAssertEqual(edges.bottom, 0)
+        XCTAssertTrue(edges.scrollable)
+        XCTAssertTrue(edges.top > 20)
+    }
+
+    func testNativeHistoryEdgeAtTopAndOvershoot() {
+        let doc = CGRect(x: 0, y: 0, width: 728, height: 15409)
+        let top = CGRect(x: 0, y: -52, width: 728, height: 900)
+        let overshot = CGRect(x: 0, y: 14657, width: 728, height: 900)
+        XCTAssertEqual(HistoryViewportEdges(document: doc, visible: top,
+                                            topInset: 52, bottomInset: 129, flipped: true).top, 0)
+        XCTAssertEqual(HistoryViewportEdges(document: doc, visible: overshot,
+                                            topInset: 52, bottomInset: 129, flipped: true).bottom, 0)
+    }
+
+    func testNativeHistoryEdgeInUnflippedDocument() {
+        let doc = CGRect(x: 0, y: 0, width: 728, height: 15409)
+        let visible = CGRect(x: 0, y: -129, width: 728, height: 900)
+        XCTAssertEqual(HistoryViewportEdges(document: doc, visible: visible,
+                                            topInset: 52, bottomInset: 129, flipped: false).bottom, 0)
+    }
+    func testNativeMotionDistinguishesScrollFromResize() {
+        let doc = CGRect(x: 0, y: 0, width: 728, height: 5000)
+        func edges(_ rect: CGRect, _ document: CGRect = CGRect(x: 0, y: 0, width: 728, height: 5000)) -> HistoryViewportEdges {
+            HistoryViewportEdges(document: document, visible: rect,
+                                 topInset: 52, bottomInset: 129, flipped: true)
+        }
+        let before = edges(CGRect(x: 0, y: 2000, width: 728, height: 900))
+        let earlier = edges(CGRect(x: 0, y: -52, width: 728, height: 900))
+        let later = edges(CGRect(x: 0, y: 4229, width: 728, height: 900))
+        XCTAssertEqual(earlier.motion(from: before), .earlier)
+        XCTAssertEqual(later.motion(from: before), .later)
+        let widthChanged = edges(CGRect(x: 0, y: 4229, width: 600, height: 900),
+                                 CGRect(x: 0, y: 0, width: 600, height: 5000))
+        XCTAssertEqual(widthChanged.motion(from: before), .none)
+        let heightChanged = edges(CGRect(x: 0, y: 4229, width: 728, height: 1000), doc)
+        XCTAssertEqual(heightChanged.motion(from: before), .none)
+        let collapsed = edges(CGRect(x: 0, y: 1129, width: 728, height: 900),
+                              CGRect(x: 0, y: 0, width: 728, height: 1900))
+        XCTAssertEqual(collapsed.motion(from: before), .none)
+    }
 }
 

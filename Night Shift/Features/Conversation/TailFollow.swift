@@ -22,10 +22,16 @@ nonisolated struct TailFollow: Equatable, Sendable {
         var viewportHeight: CGFloat
         /// How wide the thread is. A change of width re-measures every row — see `advance`.
         var viewportWidth: CGFloat = 0
+        var topInset: CGFloat = 0
+        var bottomInset: CGFloat = 0
 
-        var distanceFromBottom: CGFloat {
-            max(0, contentHeight - viewportHeight - offsetY)
-        }
+        var minimumOffset: CGFloat { -topInset }
+        var maximumOffset: CGFloat { max(minimumOffset, contentHeight + bottomInset - viewportHeight) }
+
+        var distanceFromTop: CGFloat { max(0, offsetY - minimumOffset) }
+        var distanceFromBottom: CGFloat { max(0, maximumOffset - offsetY) }
+        var beyondEnd: Bool { offsetY > maximumOffset + TailFollow.deadband }
+
     }
 
     /// A thread one line short of the end still counts as being at the end, so following does not
@@ -83,9 +89,12 @@ nonisolated struct TailFollow: Equatable, Sendable {
         let relayingOut = relayoutReadings > 0
         if relayoutReadings > 0 { relayoutReadings -= 1 }
 
-        if new.distanceFromBottom <= Self.slack {
-            // Back at the end — by hand or because the tail caught up. Either way, follow again.
-            following = true
+        if new.distanceFromBottom <= Self.slack && !new.beyondEnd {
+            // A temporary clamp during a resize or page measurement is not a reader returning
+            // to the tail. A real scroll to the end, or an already-following view, is.
+            if following || byHand || (!resized && !settling && !relayingOut) {
+                following = true
+            }
         } else if scrolledUp && !shrank && (byHand || (!settling && !relayingOut)) {
             // Content that collapses (a disclosure closing) drags the offset up on its own; that
             // is the layout moving, not the reader.
@@ -101,6 +110,14 @@ nonisolated struct TailFollow: Equatable, Sendable {
         following = true
     }
 
+    /// Pagination must never mistake the end of a historical window for the live tail.
+    mutating func leaveForHistory() {
+        following = false
+        pinned = false
+        heightJustChanged = false
+        relayoutReadings = 0
+    }
+
     /// Hold the thread where a find jump put it.
     mutating func pin() {
         pinned = true
@@ -110,4 +127,48 @@ nonisolated struct TailFollow: Equatable, Sendable {
     /// Hand the thread back to the ordinary rule: the next reading decides whether the reader is
     /// at the end and the answer may follow again.
     mutating func unpin() { pinned = false }
+}
+
+/// Distances in AppKit document coordinates. Unlike ScrollGeometry, the clip view's visible
+/// rect and the document's bounds always describe the same coordinate space, including insets.
+nonisolated struct HistoryViewportEdges: Equatable, Sendable {
+    let top: CGFloat
+    let bottom: CGFloat
+    let scrollable: Bool
+    let documentSize: CGSize
+    let viewportSize: CGSize
+    let topInset: CGFloat
+    let bottomInset: CGFloat
+
+    enum Motion: Equatable, Sendable { case earlier, later, none }
+
+    /// A boundary reached by changing the viewport or shrinking the document is not a scroll.
+    /// The native observer is independent of SwiftUI's sometimes delayed scroll phases.
+    func motion(from previous: Self) -> Motion {
+        guard abs(documentSize.width - previous.documentSize.width) <= 0.5,
+              abs(viewportSize.width - previous.viewportSize.width) <= 0.5,
+              abs(viewportSize.height - previous.viewportSize.height) <= 0.5,
+              abs(topInset - previous.topInset) <= 0.5,
+              abs(bottomInset - previous.bottomInset) <= 0.5,
+              documentSize.height >= previous.documentSize.height - 0.5 else { return .none }
+        if top < previous.top - TailFollow.deadband { return .earlier }
+        if top > previous.top + TailFollow.deadband { return .later }
+        return .none
+    }
+
+    init(document: CGRect, visible: CGRect, topInset: CGFloat, bottomInset: CGFloat, flipped: Bool) {
+        let topGap = flipped
+            ? visible.minY - document.minY + topInset
+            : document.maxY - visible.maxY + topInset
+        let bottomGap = flipped
+            ? document.maxY - visible.maxY + bottomInset
+            : visible.minY - document.minY + bottomInset
+        documentSize = document.size
+        viewportSize = visible.size
+        self.topInset = topInset
+        self.bottomInset = bottomInset
+        top = max(0, topGap)
+        bottom = max(0, bottomGap)
+        scrollable = document.height + topInset + bottomInset > visible.height + TailFollow.deadband
+    }
 }

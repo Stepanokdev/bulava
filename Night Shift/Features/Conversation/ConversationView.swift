@@ -1,13 +1,15 @@
 import SwiftUI
+import AppKit
 import UniformTypeIdentifiers
-import os
 
 struct ConversationView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.surfaceShown) private var surfaceShown
     let productID: UUID
 
-    @State private var scroll = ScrollPosition(edge: .bottom)
+    // Geometry and lazy-row appearance can be reported from inside AppKit's layout pass.
+    // Do not invalidate that same layout by scrolling or changing the visible rows from it.
+    @State private var layoutActions = DeferredConversationLayoutActions()
     @State private var dropTargeted = false
 
     /// Whether the thread is still following its own tail.
@@ -19,11 +21,9 @@ struct ConversationView: View {
     @State private var follow = TailFollow()
     /// Whether the scroll under way is his own — see `TailFollow.advance(from:to:byHand:)`.
     @State private var scrollingByHand = false
-    /// Which messages the lazy thread has built right now. Find walks toward a result from the
-    /// nearest of these; a reference, so rows coming and going do not redraw the thread.
-    @State private var built = BuiltRows()
-    /// Bumped to build the thread afresh — see `checkStillDrawn(_:)`.
-    @State private var threadGeneration = 0
+    // Non-observed scroll bookkeeping; reading geometry never invalidates a layout.
+    @State private var built = ThreadScrollWork()
+    @State private var scrollBoundary = ConversationScrollBoundary()
 
     /// Find in this conversation. It belongs to the view and not to the model on purpose: it owns
     /// scrolling and focus, and it has to die with the thread it was searching.
@@ -31,16 +31,8 @@ struct ConversationView: View {
     @State private var findShown = false
     @FocusState private var findFocused: Bool
 
-    /// How much of the chat's end is in the thread, and for which chat.
-    ///
-    /// A lazy stack still measures: to stand at the end of a chat it sized every row above the
-    /// place it stopped at, and a chat of four hundred long answers held the window still for one
-    /// to three seconds on opening, and hitched while scrolling (7 Dec, his tenders chat). The phone
-    /// shows the end and earlier pages on request, and does not lag. So does this: the last
-    /// `pageSize` entries, and a page more each time the reader reaches the top of what is shown.
-    /// Kept as the entry the thread starts at, not as a count: a new answer at the end grows the
-    /// thread instead of pushing its oldest entry out from under somebody reading it. Keyed by
-    /// chat, so a chat just opened starts from one page without a frame of the last one's.
+    /// A bounded, measured slice of the chat. Keeping at most three pages alive avoids both
+    /// LazyVStack's inaccurate estimated heights and an eager layout of thousands of messages.
     @State private var window = TailWindow()
     static let pageSize = 30
 
@@ -59,87 +51,121 @@ struct ConversationView: View {
     private var isFresh: Bool { entries.isEmpty }
     /// The part of the chat the thread holds: from the entry it starts at to the end.
     private var shownEntries: ArraySlice<ConversationEntry> { window.shown(of: entries, in: chatID) }
-    private var hiddenCount: Int { max(0, entries.count - shownEntries.count) }
+    private var hiddenCount: Int { shownEntries.startIndex }
+    private var hiddenAfter: Int { entries.count - shownEntries.endIndex }
 
     var body: some View {
+        let displayedChat = chatID
         ScrollViewReader { proxy in
             ZStack {
                 ScrollView {
-                    // Lazy, and the messages are its direct rows. A plain stack built every message
-                    // of a long chat — every answer's Markdown, every card — on each change, and a
-                    // streaming answer changes ten times a second: scrolling a long thread crawled.
-                    LazyVStack(alignment: .leading, spacing: 0) {
+                    // Every row in this bounded window is measured. In a lazy stack, a correction
+                    // of an estimated row's height could leave the viewport past its content or
+                    // in a gap, particularly while another answer was streaming.
+                    VStack(alignment: .leading, spacing: 0) {
                         if isFresh {
                             invitation
                         } else {
                             feed(proxy)
                         }
 
-                        if !entries.contains(where: { $0.kind == .question }) {
-                            SessionStatusRow(phase: phase, activity: activity, queueCount: queueCount,
-                                             degradation: model.directDegradation(for: chatID),
-                                             run: chatID.flatMap { model.chatRuns[$0] })
-                                .padding(.top, 12)
+                        if hiddenAfter == 0 {
+                            if !entries.contains(where: { $0.kind == .question }) {
+                                SessionStatusRow(phase: phase, activity: activity, queueCount: queueCount,
+                                                 degradation: model.directDegradation(for: chatID),
+                                                 run: chatID.flatMap { model.chatRuns[$0] })
+                                    .padding(.top, 12)
+                            }
+                            UncheckedFoldersRow(chatID: chatID)
+                            ChatOutcomeActions(chatID: chatID)
+                        } else if let chat = displayedChat, let last = shownEntries.last?.id {
+                            HistoryPageRow(hidden: hiddenAfter, earlier: false) {
+                                showPage(.later, proxy, chat: chat, keep: last)
+                            }
+                            Button("Jump to latest") { jumpToLatest(proxy) }
+                                .buttonStyle(.borderless)
+                                .font(Typo.caption)
+                                .frame(maxWidth: .infinity)
                         }
 
-                        // The folder the work was done in, when the check after the answer did not
-                        // look at it — said where the answer is, with the way to check it.
-                        UncheckedFoldersRow(chatID: chatID)
-
-                        // The things to do now the turn has ended — make a report, open one — under the
-                        // last answer, where they are seen. They used to live only in the inspector.
-                        ChatOutcomeActions(chatID: chatID)
-
-                        Color.clear.frame(height: 1).id(Self.bottomAnchor)
+                        // This is a real one-point native row (not a zero-sized background).
+                        // SwiftUI is free to omit the latter, leaving no AppKit view to configure.
+                        ConversationScrollBounds(boundary: scrollBoundary, chat: displayedChat)
+                            .frame(height: 1)
+                            .allowsHitTesting(false)
+                            .accessibilityHidden(true)
+                            .id(Self.bottomAnchor)
                     }
-                    // Every message is a target the scroll position can go to by its id, built
-                    // or not — which is what lets Find reach one far up a lazy thread.
-                    .scrollTargetLayout()
-                    .id(threadGeneration)
                     .frame(maxWidth: Metrics.readingWidth, alignment: .leading)
                     .frame(maxWidth: .infinity)
                     .padding(.horizontal, 30)
                     .padding(.top, 26)
                     .padding(.bottom, 24)
+                    .environment(\.conversationScrollBoundary, scrollBoundary)
+                    .environment(\.conversationBoundaryChat, displayedChat)
                 }
+                .id(displayedChat)
                 .scrollIndicators(.automatic)
-                .scrollPosition($scroll, anchor: .bottom)
+                .defaultScrollAnchor(.bottom, for: .initialOffset)
                 .onScrollGeometryChange(for: TailFollow.Frame.self) { geometry in
                     TailFollow.Frame(offsetY: geometry.contentOffset.y,
                                      contentHeight: geometry.contentSize.height,
                                      viewportHeight: geometry.containerSize.height,
-                                     viewportWidth: geometry.containerSize.width)
+                                     viewportWidth: geometry.containerSize.width,
+                                     topInset: geometry.contentInsets.top,
+                                     bottomInset: geometry.contentInsets.bottom)
                 } action: { old, new in
-                    // A growing answer is not the reader leaving. Both readings go in, and
-                    // TailFollow tells the two apart; if it decides to keep following it also
-                    // catches the thread up, because the height changed under this very callback
-                    // and `tailSignature` will not fire for a chunk that carried no new text.
-                    // Not animated: this fires on every chunk of a streaming answer, and an
-                    // animation started ten times a second fights itself. Pinned text should look
-                    // like it is simply standing still while more of it arrives.
-                    //
-                    // Worked out on a copy and written back only when it changed: this runs on every
-                    // frame of a scroll, and writing the state each time rebuilt the whole thread
-                    // each frame.
+                    guard chatID == displayedChat else { return }
                     built.offset = new.offsetY
                     built.height = new.contentHeight
-                    var next = follow
-                    let keepUp = next.advance(from: old, to: new, byHand: scrollingByHand)
-                    if next != follow { follow = next }
-                    if keepUp, new.distanceFromBottom > 0.5 {
-                        scrollToBottom(proxy, animated: false)
+                    built.frame = new
+                    // Do not drive a scroll while the layout callback is still on AppKit's stack.
+                    afterLayout {
+                        scrollBoundary.enforce()
+                        guard built.ready, !built.paging, surfaceShown else { return }
+                        let stableViewport = abs(new.viewportWidth - old.viewportWidth) <= 0.5
+                            && abs(new.viewportHeight - old.viewportHeight) <= 0.5
+                            && abs(new.topInset - old.topInset) <= 0.5
+                            && abs(new.bottomInset - old.bottomInset) <= 0.5
+                        let movement: HistoryViewportEdges.Motion
+                        if stableViewport, new.contentHeight >= old.contentHeight - 0.5 {
+                            if new.offsetY < old.offsetY - TailFollow.deadband { movement = .earlier }
+                            else if new.offsetY > old.offsetY + TailFollow.deadband { movement = .later }
+                            else { movement = .none }
+                        } else { movement = .none }
+                        if requestHistoryPage(proxy, chat: displayedChat, motion: movement,
+                                              liveGesture: stableViewport && scrollingByHand) { return }
+                        // The bottom of an older page isn't the end of the conversation.
+                        if hiddenAfter == 0 {
+                            var next = follow
+                            let keepUp = next.advance(from: old, to: new, byHand: scrollingByHand)
+                            if next != follow { follow = next }
+                            if keepUp, new.distanceFromBottom > 0.5 {
+                                scrollToBottom(proxy)
+                            }
+                        }
                     }
-                    checkStillDrawn(proxy)
                 }
                 // A hand on the trackpad is the one thing that takes the thread back from a find
                 // jump. A programmatic scroll reports `.animating`, so this cannot mistake Find's
                 // own jump for the reader changing their mind.
                 .onScrollPhaseChange { _, phase in
                     // A fling keeps moving after the fingers lift, and it is still his.
+                    guard chatID == displayedChat else { return }
                     let byHand = phase == .interacting || phase == .tracking || phase == .decelerating
-                    if byHand != scrollingByHand { scrollingByHand = byHand }
-                    guard follow.pinned else { return }
-                    if phase == .interacting || phase == .tracking { follow.unpin() }
+                    let takesControl = phase == .interacting || phase == .tracking
+                    afterLayout {
+                        let oldHand = scrollingByHand
+                        if byHand != scrollingByHand { scrollingByHand = byHand }
+                        if takesControl, follow.pinned {
+                            follow.unpin()
+                            built.findScrollTask?.cancel()
+                        }
+                        if requestHistoryPage(proxy, chat: displayedChat, motion: .none, liveGesture: byHand) { return }
+                        if !byHand, follow.following, oldHand, hiddenAfter == 0 {
+                            scrollToBottom(proxy)
+                        }
+                    }
                 }
 
                 .safeAreaInset(edge: .top, spacing: 0) {
@@ -175,19 +201,24 @@ struct ConversationView: View {
             .environment(\.findMark, findMark)
             .environment(\.chatReadOnly, archived != nil)
             .task(id: chatID) {
+                layoutActions.cancelAll()
+                scrollingByHand = false
                 // The page it opened on, held by its first entry from now on.
-                window = TailWindow(chatID: chatID, firstID: entries.suffix(Self.pageSize).first?.id)
+                window = TailWindow.latest(of: entries, in: chatID)
                 built.reset()
+                watchNativePageEdges(proxy, chat: displayedChat)
                 closeFind(focusComposer: false)
                 follow.rejoin()
                 model.syncDirectChats()
-                scrollToBottom(proxy, animated: false)
+                scrollToBottom(proxy)
                 try? await _Concurrency.Task.sleep(for: .milliseconds(350))
                 // The catch-up scroll belongs to the chat that asked for it. Without this guard
                 // it fires for a chat already left behind — and lands on a find jump the reader
                 // has just made in the new one.
-                guard !_Concurrency.Task.isCancelled else { return }
-                scrollToBottom(proxy, animated: false)
+                guard !_Concurrency.Task.isCancelled, chatID == displayedChat else { return }
+                built.ready = true
+                scrollBoundary.enforce()
+                scrollToBottom(proxy)
             }
 
             // The run's steps, from the engine's journal, for the line under the chat.
@@ -216,12 +247,20 @@ struct ConversationView: View {
             // find bar open there would keep the keyboard and the menu's Find Next for a thread
             // nobody can see (20 Dec, review of the kept conversation).
             .onChange(of: surfaceShown) { _, shown in
-                guard !shown else { return }
+                guard !shown else {
+                    watchNativePageEdges(proxy, chat: displayedChat)
+                    return
+                }
+                scrollBoundary.stopWatchingBounds()
                 closeFind(focusComposer: false)
+                built.cancelPage()
+                layoutActions.cancelAll()
                 model.findBarOpen = false
             }
             .onDisappear {
+                scrollBoundary.stopWatchingBounds()
                 model.findBarOpen = false
+                layoutActions.cancelAll()
                 built.reset()
             }
 
@@ -229,11 +268,23 @@ struct ConversationView: View {
             // under it changes as it goes. Watching only the COUNT meant the thread sat still
             // while text streamed in below the fold, and every answer had to be scrolled to by
             // hand.
+            .onChange(of: entries.last?.id) { _, _ in
+                // Only a new outgoing message should take a reader out of history, not a change
+                // to the status line while an existing user message happens to be last.
+                guard entries.last?.kind == .user else { return }
+                if hiddenAfter > 0 { jumpToLatest(proxy) }
+                else {
+                    built.cancelPage()
+                    built.findScrollTask?.cancel()
+                    follow.rejoin()
+                    scrollToBottom(proxy)
+                }
+            }
             .onChange(of: tailSignature) { _, _ in
-                if entries.last?.kind == .user { follow.rejoin() }
-                checkStillDrawn(proxy)
-                guard follow.following else { return }
-                scrollToBottom(proxy, animated: true)
+                // Streaming chunks never start overlapping scroll animations.
+                guard follow.following, !built.paging else { return }
+                if hiddenAfter > 0 { jumpToLatest(proxy) }
+                else { scrollToBottom(proxy) }
             }
         }
     }
@@ -329,6 +380,7 @@ struct ConversationView: View {
         find.clear()
         findFocused = false
         follow.unpin()
+        built.findScrollTask?.cancel()
         if focusComposer { model.composerFocusRequest = UUID() }
     }
 
@@ -368,45 +420,33 @@ struct ConversationView: View {
         // the tail-follow slack, and without the pin the next chunk of a streaming answer would
         // drag the reader straight back down off it.
         follow.pin()
-        // The thread is lazy, and a jump far up it is a guess: rows that were never built are
-        // placed by an estimate, and with long answers near the end the estimate can be off by
-        // thousands of points — the jump lands on the wrong message, and asking again lands on the
-        // same wrong one. So the result's row is approached in short hops from the nearest row
-        // that IS built, where the estimate is good, and the exact place inside it is aimed at once
-        // the row exists. Only while the reader is still on this result.
-        //
-        // The bound position still says "the bottom edge" from the last time the thread followed
-        // its tail, and a lazy thread that changes height re-applies it; Find holds its own.
-        scroll = ScrollPosition(idType: UUID.self)
+        // Find places the result in a measured page, then aims at its exact anchor after the
+        // page has committed; it no longer guesses the heights of unbuilt rows.
+        built.cancelPage()
+        // A single scroll mechanism (the reader proxy) owns the scroll position, so no bound
+        // edge can be re-applied by SwiftUI while Find is holding its own place.
         let target = place.scrollID
         let wanted = place.entryID
+        let chat = chatID
         showFrom(wanted)
-        proxy.scrollTo(wanted, anchor: .top)
-        _Concurrency.Task { @MainActor in
-            for _ in 0..<60 {
-                try? await _Concurrency.Task.sleep(for: .milliseconds(40))
-                guard follow.pinned, find.active?.scrollID == target else { return }
-                if built.ids.contains(wanted) { break }
-                let order = shownEntries.map(\.id)
-                guard let goal = order.firstIndex(of: wanted) else { return }
-                let near = order.indices.filter { built.ids.contains(order[$0]) }
-                    .min { abs($0 - goal) < abs($1 - goal) }
-                guard let near else { proxy.scrollTo(wanted, anchor: .top); continue }
-                let hop = min(abs(goal - near), 12)
-                proxy.scrollTo(order[near + (goal > near ? hop : -hop)], anchor: .top)
-            }
-            // The row is there; its own height is now known. Aim at it, then at the place inside it,
-            // and again as whatever was built on the way settles.
-            // Then the place inside it, again and again until the thread stops moving: rows built
-            // on the way are measured after the aim and push the place down under it.
+        built.findScrollTask?.cancel()
+        built.findScrollTask = _Concurrency.Task { @MainActor in
+            // The window may have gained rows for the target. Let that layout commit first.
+            try? await _Concurrency.Task.sleep(for: .milliseconds(40))
+            guard !_Concurrency.Task.isCancelled, chatID == chat,
+                  follow.pinned, find.active?.scrollID == target else { return }
             proxy.scrollTo(wanted, anchor: .top)
+            // The row is measured; let TextKit's inner Find anchor settle, too.
             var still = 0
             var last = built.offset
             for _ in 0..<40 {
                 try? await _Concurrency.Task.sleep(for: .milliseconds(50))
-                guard follow.pinned, find.active?.scrollID == target else { return }
+                guard !_Concurrency.Task.isCancelled, chatID == chat,
+                      follow.pinned, find.active?.scrollID == target else { return }
                 proxy.scrollTo(target, anchor: .top)
                 try? await _Concurrency.Task.sleep(for: .milliseconds(30))
+                guard !_Concurrency.Task.isCancelled, chatID == chat,
+                      follow.pinned, find.active?.scrollID == target else { return }
                 still = abs(built.offset - last) < 1 && abs(built.height - built.lastHeight) < 1 ? still + 1 : 0
                 last = built.offset
                 built.lastHeight = built.height
@@ -421,98 +461,104 @@ struct ConversationView: View {
     }
 
     private static let bottomAnchor = "conversation.bottom"
-    private static let log = Logger(subsystem: "app.bulava", category: "thread")
+    private enum PageDirection { case earlier, later }
 
-    // MARK: - A thread that stopped drawing
-
-    /// Puts the thread back on screen when the lazy stack has left it standing on a stretch with
-    /// no message built in it.
-    ///
-    /// 5 Oct: "while Bulava works and the chat changes, all the text sometimes disappears, and I
-    /// have to scroll down and up by hand for it to render again." Whenever the thread is measured
-    /// again — the window narrower, the side panel opening, a long answer arriving — the stack
-    /// estimates the rows it has not built, and in a long chat the estimate is off by tens of
-    /// thousands of points. Now and then, depending on timing, the scroll position is restored or
-    /// followed to a place where, by those estimates, there are rows, and in fact there are none:
-    /// nothing is built, nothing is drawn, and nothing changes until a hand moves the thread.
-    /// It is a race inside the stack (`scripts/tests/test-thread-stays-drawn.sh` reproduces it on a
-    /// long chat); no arrangement of the scroll modifiers avoided it every time.
-    ///
-    /// So the thread watches for the state itself. A moment after any change of its geometry or its
-    /// tail, if there are messages and not one of them is built, the stack is built afresh — from
-    /// measurements, not estimates — and taken back to where the reader was: the end while it is
-    /// following, the Find result it is pinned to, or else the messages last on screen.
-    private func checkStillDrawn(_ proxy: ScrollViewProxy) {
-        // One pending look, not one per change: an answer streaming ten times a second would
-        // otherwise push the look back forever and the thread would stay blank while it streams.
-        guard built.drawnCheck == nil, let chat = chatID else { return }
-        built.drawnToken += 1
-        let token = built.drawnToken
-        built.drawnCheck = _Concurrency.Task { @MainActor in
-            defer { if built.drawnToken == token { built.drawnCheck = nil } }
-            try? await _Concurrency.Task.sleep(for: .milliseconds(300))
-            guard !_Concurrency.Task.isCancelled, chatID == chat,
-                  !entries.isEmpty, built.ids.isEmpty else { return }
-            // Three times in ten seconds at most: a stack that keeps going blank must not be rebuilt
-            // in a loop that holds the window still. When the budget is spent, one more look is
-            // booked for the moment it renews, so a thread that went blank and then stood still
-            // is not left that way.
-            let now = Date()
-            built.rebuilds = built.rebuilds.filter { now.timeIntervalSince($0) < 10 }
-            if built.rebuilds.count >= 3, let oldest = built.rebuilds.min() {
-                let wait = max(0.3, 10.05 - now.timeIntervalSince(oldest))
-                try? await _Concurrency.Task.sleep(for: .seconds(wait))
-                guard !_Concurrency.Task.isCancelled, chatID == chat,
-                      !entries.isEmpty, built.ids.isEmpty else { return }
-                built.rebuilds = built.rebuilds.filter { Date().timeIntervalSince($0) < 10 }
+    /// AppKit's bounds notifications also fire when an NSClipView reaches its native inset-
+    /// adjusted end without another SwiftUI geometry change. Always defer any page mutation.
+    private func watchNativePageEdges(_ proxy: ScrollViewProxy, chat: UUID?) {
+        guard surfaceShown, let chat else {
+            scrollBoundary.stopWatchingBounds()
+            return
+        }
+        scrollBoundary.watchBounds(chat: chat) { motion in
+            guard self.chatID == chat else { return }
+            afterLayout {
+                _ = requestHistoryPage(proxy, chat: chat, motion: motion, liveGesture: false)
             }
-            built.rebuilds.append(Date())
-
-            // Where the reader was, decided BEFORE the rebuild: the geometry of a fresh stack
-            // passes through a short "bottom" on its way to the real one, and reading the follow
-            // state after it would send somebody reading history to the end.
-            enum Place { case end, find(FindPlace), seen(UUID) }
-            let lastSeen = entries.map(\.id).filter { built.lastSeen.contains($0) }
-            let place: Place
-            if follow.pinned, let result = find.active {
-                place = .find(result)
-            } else if follow.following || lastSeen.isEmpty {
-                place = .end
-            } else {
-                place = .seen(lastSeen[lastSeen.count / 2])
-            }
-
-            threadGeneration += 1
-            try? await _Concurrency.Task.sleep(for: .milliseconds(60))
-            // His hand on the trackpad, or another chat, wins over putting the thread back.
-            guard !_Concurrency.Task.isCancelled, chatID == chat, !scrollingByHand else { return }
-            let described: String
-            switch place {
-            case .find(let result):
-                described = "the Find result"
-                // The way Find itself gets there: the row first, then the place inside it.
-                go(to: result, proxy)
-            case .end:
-                described = "the end"
-                scrollToBottom(proxy, animated: false)
-            case .seen(let id):
-                described = "the messages last on screen"
-                proxy.scrollTo(id, anchor: .center)
-            }
-            Self.log.notice("thread had no message built in view (content \(built.height, privacy: .public) pt, at \(built.offset, privacy: .public)); built it afresh at \(described, privacy: .public)")
         }
     }
 
-    /// A page more of the chat's beginning. The reader stays on what they were reading: the
-    /// entry that was first is put back at the top once the new rows are in.
-    private func showEarlier(_ proxy: ScrollViewProxy) {
-        guard let chatID, let keep = shownEntries.first?.id,
-              let earlier = window.earlier(of: entries, in: chatID) else { return }
-        window = earlier
-        _Concurrency.Task { @MainActor in
-            try? await _Concurrency.Task.sleep(for: .milliseconds(30))
-            guard self.chatID == chatID, !follow.following else { return }
-            proxy.scrollTo(keep, anchor: .top)
+    @discardableResult
+    private func requestHistoryPage(_ proxy: ScrollViewProxy, chat: UUID?,
+                                    motion: HistoryViewportEdges.Motion, liveGesture: Bool) -> Bool {
+        guard surfaceShown, built.ready, !built.paging, !follow.pinned,
+              let chat, self.chatID == chat else { return false }
+        // Native coordinates are the authority for pagination. Safe-area insets in SwiftUI's
+        // scroll geometry can be accounted for differently than AppKit's actual visible rect.
+        let native = scrollBoundary.historyEdges
+        let top = native?.top ?? built.frame?.distanceFromTop ?? .infinity
+        let bottom = native?.bottom ?? built.frame?.distanceFromBottom ?? .infinity
+        let scrollable = native?.scrollable ?? built.frame.map { $0.contentHeight > $0.viewportHeight } ?? false
+        if hiddenCount > 0, top <= 20, scrollable,
+           (motion == .earlier || (motion == .none && liveGesture)), let first = shownEntries.first?.id {
+            follow.leaveForHistory()
+            showPage(.earlier, proxy, chat: chat, keep: first)
+            return true
+        }
+        if hiddenAfter > 0, bottom <= 20, (motion == .later || (motion == .none && liveGesture)),
+           let last = shownEntries.last?.id {
+            showPage(.later, proxy, chat: chat, keep: last)
+            return true
+        }
+        return false
+    }
+
+    /// Replace a page outside the current layout callback and keep its shared boundary row.
+    /// A measured stack needs no estimates or emergency rebuild. Suppress follow and subsequent
+    /// requests until the anchor is restored, so a shrinking page cannot pull the reader to the tail.
+    private func showPage(_ direction: PageDirection, _ proxy: ScrollViewProxy,
+                          chat: UUID, keep: UUID) {
+        guard chatID == chat else { return }
+        afterLayout(key: .earlierPage) {
+            guard built.ready, !built.paging, self.chatID == chat,
+                  surfaceShown else { return }
+            let next: TailWindow?
+            switch direction {
+            case .earlier:
+                guard shownEntries.first?.id == keep else { return }
+                next = window.earlier(of: entries, in: chat)
+            case .later:
+                guard shownEntries.last?.id == keep else { return }
+                next = window.later(of: entries, in: chat)
+            }
+            guard let next else { return }
+            built.findScrollTask?.cancel()
+            follow.leaveForHistory()
+            built.paging = true
+            var transaction = Transaction(animation: nil)
+            transaction.disablesAnimations = true
+            withTransaction(transaction) { window = next }
+            // The non-Sendable SwiftUI proxy remains on the main actor while the page commits.
+            let anchor = PageScrollAnchor(proxy: proxy, entryID: keep,
+                                          edge: direction == .earlier ? .top : .bottom)
+            built.pageScrollTask = _Concurrency.Task { @MainActor in
+                defer {
+                    if !_Concurrency.Task.isCancelled { built.paging = false }
+                }
+                try? await _Concurrency.Task.sleep(for: .milliseconds(35))
+                guard !_Concurrency.Task.isCancelled, self.chatID == chat, window == next else { return }
+                anchor.restore()
+                // Allow geometry to settle before another boundary request is acted on.
+                try? await _Concurrency.Task.sleep(for: .milliseconds(150))
+            }
+        }
+    }
+
+    private func jumpToLatest(_ proxy: ScrollViewProxy) {
+        built.cancelPage()
+        built.findScrollTask?.cancel()
+        follow.rejoin()
+        let latest = TailWindow.latest(of: entries, in: chatID)
+        var transaction = Transaction(animation: nil)
+        transaction.disablesAnimations = true
+        withTransaction(transaction) { window = latest }
+        let chat = chatID
+        built.paging = true
+        built.pageScrollTask = _Concurrency.Task { @MainActor in
+            try? await _Concurrency.Task.sleep(for: .milliseconds(35))
+            guard !_Concurrency.Task.isCancelled, chatID == chat, window == latest else { return }
+            built.paging = false
+            scrollToBottom(proxy)
         }
     }
 
@@ -522,12 +568,25 @@ struct ConversationView: View {
         window = window.reaching(entryID, of: entries, in: chatID)
     }
 
-    private func scrollToBottom(_ proxy: ScrollViewProxy, animated: Bool) {
-        let go = {
-            scroll.scrollTo(edge: .bottom)
-            proxy.scrollTo(Self.bottomAnchor, anchor: .bottom)
+    private func afterLayout(key: DeferredConversationLayoutActions.Key? = nil,
+                             _ action: @escaping @MainActor () -> Void) {
+        let chat = chatID
+        layoutActions.enqueue(key: key) {
+            guard chatID == chat else { return }
+            action()
         }
-        if animated { withAnimation(Motion.arrive) { go() } } else { go() }
+    }
+
+    private func scrollToBottom(_ proxy: ScrollViewProxy) {
+        // One mechanism and one deferred request, never inside a layout callback. No animation
+        // on streamed chunks: overlapping animations could keep moving after a reader scrolls.
+        afterLayout(key: .bottom) {
+            guard follow.following, !follow.pinned, !scrollingByHand,
+                  !built.paging, hiddenAfter == 0, surfaceShown else { return }
+            var transaction = Transaction(animation: nil)
+            transaction.disablesAnimations = true
+            withTransaction(transaction) { proxy.scrollTo(Self.bottomAnchor, anchor: .bottom) }
+        }
     }
 
     // MARK: - Invitation
@@ -543,22 +602,17 @@ struct ConversationView: View {
     // MARK: - Feed
 
     @ViewBuilder private func feed(_ proxy: ScrollViewProxy) -> some View {
-        if hiddenCount > 0 {
-            EarlierEntriesRow(hidden: hiddenCount) { showEarlier(proxy) }
+        if hiddenCount > 0, let chat = chatID, let first = shownEntries.first?.id {
+            HistoryPageRow(hidden: hiddenCount, earlier: true) { showPage(.earlier, proxy, chat: chat, keep: first) }
                 .padding(.bottom, 22)
         }
         ForEach(shownEntries) { entry in
             EntryView(entry: entry, productID: productID)
                 .padding(.bottom, 22)
-                // Where a find jump lands when the whole entry is the result: his own
-                // message, or an answer that carries no blocks of its own. Inside the row, not
-                // on it: an `.id` on the row would replace the identity the lazy stack knows
-                // rows by before they are built, and a jump to one not built yet went nowhere.
                 .background(alignment: .top) {
                     Color.clear.frame(height: 1).findAnchor(entry: entry.id)
-                        .onAppear { built.appeared(entry.id) }
-                        .onDisappear { built.disappeared(entry.id) }
                 }
+                .id(entry.id)
         }
     }
 
@@ -992,53 +1046,75 @@ extension EnvironmentValues {
     }
 }
 
-/// The rows a lazy thread has built — see `ConversationView.go(to:_:)`.
+/// A measured window holds at most three pages. IDs keep the current page stable as the live
+/// chat grows. Older windows have an explicit end, and can be traversed in both directions.
 @MainActor
-/// The end of one chat the thread holds — see `ConversationView.window`.
 struct TailWindow: Equatable {
     var chatID: UUID?
-    /// The oldest entry in the thread. nil: the last `pageSize`.
     var firstID: UUID?
+    var lastID: UUID?
     var pageSize = ConversationView.pageSize
 
-    /// What the thread holds of `entries`: from `firstID` to the end, or the last page when the
-    /// window is another chat's or its entry is gone.
+    private var capacity: Int { max(1, pageSize) * 3 }
+
+    static func latest(of entries: [ConversationEntry], in chatID: UUID?, pageSize: Int = ConversationView.pageSize) -> Self {
+        Self(chatID: chatID, firstID: entries.suffix(pageSize).first?.id, pageSize: pageSize)
+    }
+
     func shown(of entries: [ConversationEntry], in chatID: UUID?) -> ArraySlice<ConversationEntry> {
         guard self.chatID == chatID, let firstID,
               let start = entries.firstIndex(where: { $0.id == firstID }) else { return entries.suffix(pageSize) }
-        return entries[start...]
+        let storedEnd = lastID.flatMap { id in entries.firstIndex(where: { $0.id == id }) }
+            .map { $0 + 1 } ?? entries.endIndex
+        let end = min(entries.endIndex, max(start + 1, storedEnd), start + capacity)
+        return entries[start..<end]
     }
 
-    /// A page further back; nil when the beginning is already in.
-    func earlier(of entries: [ConversationEntry], in chatID: UUID) -> TailWindow? {
-        let start = shown(of: entries, in: chatID).startIndex
-        guard start > entries.startIndex else { return nil }
-        return TailWindow(chatID: chatID, firstID: entries[max(entries.startIndex, start - pageSize)].id,
-                          pageSize: pageSize)
+    private func window(_ range: Range<Int>, of entries: [ConversationEntry], in chatID: UUID?) -> Self {
+        Self(chatID: chatID, firstID: entries[range.lowerBound].id,
+             lastID: range.upperBound == entries.endIndex ? nil : entries[range.upperBound - 1].id,
+             pageSize: pageSize)
     }
 
-    /// Far enough back to hold `entryID` (and a few before it, for context).
-    func reaching(_ entryID: UUID, of entries: [ConversationEntry], in chatID: UUID) -> TailWindow {
+    func earlier(of entries: [ConversationEntry], in chatID: UUID?) -> Self? {
+        let current = shown(of: entries, in: chatID)
+        guard current.startIndex > entries.startIndex else { return nil }
+        let start = max(entries.startIndex, current.startIndex - pageSize)
+        let end = min(current.endIndex, start + capacity)
+        return window(start..<end, of: entries, in: chatID)
+    }
+
+    func later(of entries: [ConversationEntry], in chatID: UUID?) -> Self? {
+        let current = shown(of: entries, in: chatID)
+        guard current.endIndex < entries.endIndex else { return nil }
+        let end = min(entries.endIndex, current.endIndex + pageSize)
+        let start = max(current.startIndex, end - capacity)
+        return window(start..<end, of: entries, in: chatID)
+    }
+
+    func reaching(_ entryID: UUID, of entries: [ConversationEntry], in chatID: UUID?) -> Self {
         guard let index = entries.firstIndex(where: { $0.id == entryID }),
-              index < shown(of: entries, in: chatID).startIndex else { return self }
-        return TailWindow(chatID: chatID, firstID: entries[max(entries.startIndex, index - 5)].id,
-                          pageSize: pageSize)
+              !shown(of: entries, in: chatID).indices.contains(index) else { return self }
+        let start = max(entries.startIndex, index - 5)
+        let end = min(entries.endIndex, start + capacity)
+        return window(start..<end, of: entries, in: chatID)
     }
 }
 
-/// At the top of a long chat's thread: how much is above, and a page more of it. Reaching it by
-/// scrolling loads the page by itself — a reader scrolling up wants to keep reading — and the
-/// button is there for a keyboard and for a reader who stopped right at it.
-private struct EarlierEntriesRow: View {
+private struct HistoryPageRow: View {
     let hidden: Int
+    let earlier: Bool
     let load: () -> Void
-    @State private var asked = false
 
     var body: some View {
         HStack {
             Spacer()
-            Button(action: ask) {
-                Label("Show \(hidden) earlier messages", systemImage: "arrow.up")
+            Button(action: load) {
+                if earlier {
+                    Label("Show \(hidden) earlier messages", systemImage: "arrow.up")
+                } else {
+                    Label("Show \(hidden) newer messages", systemImage: "arrow.down")
+                }
             }
             .buttonStyle(.borderless)
             .font(Typo.caption)
@@ -1046,51 +1122,255 @@ private struct EarlierEntriesRow: View {
             Spacer()
         }
         .padding(.vertical, 6)
-        .onAppear(perform: ask)
-        .onChange(of: hidden) { _, _ in asked = false }
-    }
-
-    private func ask() {
-        guard !asked else { return }
-        asked = true
-        load()
     }
 }
 
-private final class BuiltRows {
-    /// Counted, not a set: when the thread is built afresh the new row can appear before the old
-    /// one with the same id has gone, and a set would then drop a row that is on screen.
-    private var counts: [UUID: Int] = [:]
-    var ids: Set<UUID> { Set(counts.keys) }
-    /// The rows built just before the last of them went: where the reader was when the thread
-    /// went blank.
-    private(set) var lastSeen: Set<UUID> = []
-    var drawnCheck: _Concurrency.Task<Void, Never>?
-    /// Which booked look is the current one, so a look that was called off cannot clear the next.
-    var drawnToken = 0
-    var rebuilds: [Date] = []
+/// Explicitly shared by the conversation's document anchor and its native prose views.
+/// The anchor is preferred; a prose view provides a fallback when SwiftUI delays attachment of
+/// the document's last row. The scroll view is weak and never used from a layout callback.
+@MainActor
+final class ConversationScrollBoundary {
+    // A recreated ScrollView may overlap the old document during SwiftUI's view replacement.
+    // Register each native view under the chat that created it; an outgoing anchor must never
+    // replace the new chat's anchor, even while both still have an NSWindow.
+    private final class Candidates {
+        weak var anchor: NSView?
+        weak var prose: NSView?
+    }
+    private var candidates: [UUID: Candidates] = [:]
+    private var activeChat: UUID?
+    private weak var scroll: NSScrollView?
+    private var scheduled = false
+    private weak var observedClip: NSClipView?
+    private var boundsObserver: NSObjectProtocol?
+    private var boundsQueued = false
+    private var boundsGeneration = 0
+    private var onBoundsChanged: (@MainActor (HistoryViewportEdges.Motion) -> Void)?
+    private var previousEdges: HistoryViewportEdges?
 
-    func appeared(_ id: UUID) {
-        counts[id, default: 0] += 1
-        lastSeen = Set(counts.keys)
+    var historyEdges: HistoryViewportEdges? {
+        guard let scroll, let doc = scroll.documentView, doc.window != nil else { return nil }
+        let clip = scroll.contentView
+        return HistoryViewportEdges(document: doc.bounds, visible: clip.documentVisibleRect,
+                                    topInset: clip.contentInsets.top, bottomInset: clip.contentInsets.bottom,
+                                    flipped: doc.isFlipped)
     }
 
-    func disappeared(_ id: UUID) {
-        guard let count = counts[id] else { return }
-        if count > 1 { counts[id] = count - 1; return }
-        if counts.count == 1 { lastSeen = Set(counts.keys) }
-        counts[id] = nil
+    func watchBounds(chat: UUID, _ action: @escaping @MainActor (HistoryViewportEdges.Motion) -> Void) {
+        stopWatchingBounds()
+        activeChat = chat
+        // Registration can precede the task that switches chats. Keep the incoming candidates.
+        candidates = candidates.filter { $0.key == chat }
+        onBoundsChanged = action
+        enforce()
     }
 
-    /// Another chat: nothing it built and no look booked for it carries over.
-    func reset() {
-        drawnCheck?.cancel()
-        drawnCheck = nil
-        rebuilds = []
-        lastSeen = []
+    func stopWatchingBounds() {
+        clearBoundsObserver()
+        activeChat = nil
+        scroll = nil
+        onBoundsChanged = nil
     }
-    /// The last scroll reading, kept here rather than in state for the same reason.
+
+    private func clearBoundsObserver() {
+        boundsGeneration += 1
+        boundsQueued = false
+        if let boundsObserver { NotificationCenter.default.removeObserver(boundsObserver) }
+        boundsObserver = nil
+        observedClip = nil
+        previousEdges = nil
+    }
+
+    private func observeBounds(of clip: NSClipView) {
+        guard onBoundsChanged != nil, observedClip !== clip else { return }
+        clearBoundsObserver()
+        observedClip = clip
+        previousEdges = historyEdges
+        clip.postsBoundsChangedNotifications = true
+        let generation = boundsGeneration
+        boundsObserver = NotificationCenter.default.addObserver(forName: NSView.boundsDidChangeNotification,
+                                                                object: clip, queue: .main) { [weak self] _ in
+            // Do not run layout or mutate SwiftUI from the clip view's notification.
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.boundsGeneration == generation else { return }
+                self.queueBoundsCheck()
+            }
+        }
+    }
+
+    private func queueBoundsCheck() {
+        guard onBoundsChanged != nil, !boundsQueued else { return }
+        boundsQueued = true
+        let generation = boundsGeneration
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.boundsGeneration == generation else { return }
+            self.boundsQueued = false
+            guard let edges = self.historyEdges else { return }
+            let motion = self.previousEdges.map { edges.motion(from: $0) } ?? .none
+            self.previousEdges = edges
+            if motion != .none { self.onBoundsChanged?(motion) }
+        }
+    }
+
+    func attach(_ view: NSView, chat: UUID?, isAnchor: Bool = false) {
+        // The old native view's didMoveToWindow(nil) is a detach, not a registration.
+        guard let chat, view.window != nil else { return }
+        let group = candidates[chat] ?? Candidates()
+        if isAnchor { group.anchor = view } else { group.prose = view }
+        candidates[chat] = group
+        guard !scheduled else { return }
+        scheduled = true
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.scheduled = false
+            self.enforce()
+        }
+    }
+
+    private func enclosingScroll(for group: Candidates) -> NSScrollView? {
+        // The document anchor is a direct child of this conversation's scroll document.
+        // Its nearest enclosing scroll view is the exact target.
+        if let anchor = group.anchor, anchor.window != nil, !anchor.isHiddenOrHasHiddenAncestor,
+           let enclosing = anchor.enclosingScrollView, enclosing.documentView != nil {
+            return enclosing
+        }
+        // Prose can sit inside another native scrolling component: walk outward in that case.
+        guard let prose = group.prose, prose.window != nil, !prose.isHiddenOrHasHiddenAncestor else { return nil }
+        var ancestor = prose.superview
+        var enclosing: NSScrollView?
+        while let view = ancestor {
+            if let view = view as? NSScrollView, view.documentView != nil { enclosing = view }
+            ancestor = view.superview
+        }
+        return enclosing
+    }
+
+    func enforce() {
+        var incoming: NSScrollView?
+        for (chat, group) in candidates {
+            guard let enclosing = enclosingScroll(for: group) else { continue }
+            // Configure attached native views even if their SwiftUI chat task hasn't started
+            // yet. Only the selected chat is allowed to publish bounds or request pages.
+            if enclosing.verticalScrollElasticity != .none { enclosing.verticalScrollElasticity = .none }
+            if chat == activeChat { incoming = enclosing }
+        }
+        guard let incoming else {
+            scroll = nil
+            if observedClip != nil { clearBoundsObserver() }
+            return
+        }
+        scroll = incoming
+        observeBounds(of: incoming.contentView)
+    }
+}
+
+private struct ConversationScrollBoundaryKey: EnvironmentKey {
+    static let defaultValue: ConversationScrollBoundary? = nil
+}
+
+private struct ConversationBoundaryChatKey: EnvironmentKey {
+    static let defaultValue: UUID? = nil
+}
+
+extension EnvironmentValues {
+    var conversationBoundaryChat: UUID? {
+        get { self[ConversationBoundaryChatKey.self] }
+        set { self[ConversationBoundaryChatKey.self] = newValue }
+    }
+
+    var conversationScrollBoundary: ConversationScrollBoundary? {
+        get { self[ConversationScrollBoundaryKey.self] }
+        set { self[ConversationScrollBoundaryKey.self] = newValue }
+    }
+}
+
+private struct ConversationScrollBounds: NSViewRepresentable {
+    let boundary: ConversationScrollBoundary
+    let chat: UUID?
+
+    func makeNSView(context: Context) -> BoundaryView {
+        let view = BoundaryView(frame: .zero)
+        view.identifier = NSUserInterfaceItemIdentifier("conversation.scroll-boundary")
+        view.boundary = boundary
+        view.chat = chat
+        return view
+    }
+
+    func updateNSView(_ nsView: BoundaryView, context: Context) {
+        nsView.boundary = boundary
+        nsView.chat = chat
+        boundary.attach(nsView, chat: chat, isAnchor: true)
+    }
+
+    @MainActor
+    final class BoundaryView: NSView {
+        weak var boundary: ConversationScrollBoundary?
+        var chat: UUID?
+
+        // SwiftUI can reset native scroll configuration while installing the new document.
+        // Schedule a recheck after the new anchor has actually participated in layout.
+        override func layout() {
+            super.layout()
+            boundary?.attach(self, chat: chat, isAnchor: true)
+        }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            boundary?.attach(self, chat: chat, isAnchor: true)
+        }
+
+        override func viewDidMoveToSuperview() {
+            super.viewDidMoveToSuperview()
+            boundary?.attach(self, chat: chat, isAnchor: true)
+        }
+    }
+}
+
+/// The proxy belongs to the main actor; do not transfer it into the task's isolation region.
+@MainActor
+private final class PageScrollAnchor {
+    private let proxy: ScrollViewProxy
+    private let entryID: UUID
+    private let edge: UnitPoint
+
+    init(proxy: ScrollViewProxy, entryID: UUID, edge: UnitPoint) {
+        self.proxy = proxy
+        self.entryID = entryID
+        self.edge = edge
+    }
+
+    func restore() {
+        var transaction = Transaction(animation: nil)
+        transaction.disablesAnimations = true
+        withTransaction(transaction) { proxy.scrollTo(entryID, anchor: edge) }
+    }
+}
+
+@MainActor
+private final class ThreadScrollWork {
+    var ready = false
+    var paging = false
+    var pageScrollTask: _Concurrency.Task<Void, Never>?
+    var findScrollTask: _Concurrency.Task<Void, Never>?
+    var frame: TailFollow.Frame?
     var offset: CGFloat = 0
     var height: CGFloat = 0
     var lastHeight: CGFloat = 0
+
+    func cancelPage() {
+        pageScrollTask?.cancel()
+        pageScrollTask = nil
+        paging = false
+    }
+
+    func reset() {
+        cancelPage()
+        findScrollTask?.cancel()
+        findScrollTask = nil
+        ready = false
+        frame = nil
+        offset = 0
+        height = 0
+        lastHeight = 0
+    }
 }

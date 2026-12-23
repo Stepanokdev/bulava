@@ -14,6 +14,7 @@ import AppKit
 ///     {"do":"probe","probe":"width","width":900}
 ///     {"do":"probe","probe":"stream","product":"Night","seconds":8}
 ///     {"do":"probe","probe":"scrolltop"}
+///     {"do":"probe","probe":"scrollbottom"}
 ///     {"do":"probe","probe":"find","text":"Whisper"}
 ///     {"do":"probe","probe":"transcribe","path":"/tmp/three-minutes.m4a","language":"uk"}
 ///     {"do":"probe","probe":"blankwatch","seconds":12}
@@ -32,9 +33,11 @@ extension TestDrive {
         case "width":      resizeWindow(obj, model)
         case "stream":     streamAnswer(obj, model)
         case "scrolltop":  scrollThreadToTop()
+        case "scrollbottom": scrollThreadToBottom()
         case "find":       findInThread(obj, model)
         case "transcribe": transcribe(obj)
         case "thread":     note("thread: " + threadState())
+        case "page":       measuredPage(obj, model)
         case "chat":       openChat(obj, model)
         case "click":      pointer(obj, drag: false)
         case "press":      press(obj)
@@ -254,9 +257,15 @@ extension TestDrive {
         return out
     }
 
-    /// The conversation's own scroll view: the tallest document in the window.
+    /// Prefer the conversation's own native marker, not a taller hidden/offscreen document.
     private var thread: NSScrollView? {
-        views(NSScrollView.self, in: window?.contentView)
+        let candidates = views(NSScrollView.self, in: window?.contentView)
+            .filter { !$0.isHiddenOrHasHiddenAncestor && $0.window != nil }
+        let marked = views(NSView.self, in: window?.contentView)
+            .filter { $0.identifier?.rawValue == "conversation.scroll-boundary" && !$0.isHiddenOrHasHiddenAncestor }
+            .compactMap(\.enclosingScrollView)
+            .filter { !$0.isHiddenOrHasHiddenAncestor && $0.window != nil }
+        return (marked.isEmpty ? candidates : marked)
             .max { ($0.documentView?.frame.height ?? 0) < ($1.documentView?.frame.height ?? 0) }
     }
 
@@ -266,6 +275,34 @@ extension TestDrive {
         let fromBottom = doc.isFlipped ? doc.frame.height - visible.maxY : visible.minY
         return "content \(Int(doc.frame.height)) pt, viewport \(Int(visible.height)) pt, "
             + "offset \(Int(visible.minY)), \(Int(max(0, fromBottom))) pt from the end"
+    }
+
+    /// A test-only readout of the measured fixture page. Report only markers matching the
+    /// caller's prefix, not arbitrary message bodies. Counts prove real pagination at the cap.
+    private func measuredPage(_ obj: [String: Any], _ model: AppModel) {
+        guard let scroll = thread, let doc = scroll.documentView,
+              let prefix = obj["prefix"] as? String, !prefix.isEmpty else {
+            note("page: no thread or marker prefix"); return
+        }
+        let texts = views(ProseNSTextView.self, in: doc).filter { $0.window != nil && !$0.isHiddenOrHasHiddenAncestor }
+        let pattern = NSRegularExpression.escapedPattern(for: prefix) + "[0-9]+"
+        let markers = Set(texts.compactMap { view -> Int? in
+            let body = view.string
+            guard let range = body.range(of: pattern, options: .regularExpression) else { return nil }
+            return Int(body[range].dropFirst(prefix.count))
+        })
+        let chat = model.selectedProductID.flatMap { model.conversations.displayedChatID(for: $0) }
+        let selected = model.selectedProductID.flatMap { model.conversations.openChatID[$0] }
+        let boundaryAnchors = views(NSView.self, in: doc).filter {
+            $0.identifier?.rawValue == "conversation.scroll-boundary"
+        }.count
+        let clip = scroll.contentView
+        let edges = HistoryViewportEdges(document: doc.bounds, visible: clip.documentVisibleRect,
+                                        topInset: clip.contentInsets.top, bottomInset: clip.contentInsets.bottom,
+                                        flipped: doc.isFlipped)
+        note("page: chat \(chat?.uuidString ?? "-"); elasticity \(scroll.verticalScrollElasticity == .none ? "none" : "enabled"); "
+             + "answer views \(texts.count); markers \(markers.count); "
+             + "first \(markers.min() ?? -1), last \(markers.max() ?? -1); boundary anchors \(boundaryAnchors); native distances top \(Int(edges.top)), bottom \(Int(edges.bottom)); explicit selection \(selected?.uuidString ?? "-")")
     }
 
     /// The composer's text view: the editable one.
@@ -342,11 +379,25 @@ extension TestDrive {
 
     private func scrollThreadToTop() {
         guard let scroll = thread, let doc = scroll.documentView else { note("scrolltop: no thread"); return }
-        let top = doc.isFlipped ? NSPoint(x: 0, y: 0)
-            : NSPoint(x: 0, y: doc.frame.height - scroll.contentView.bounds.height)
+        let insets = scroll.contentView.contentInsets
+        let top = doc.isFlipped ? NSPoint(x: 0, y: -insets.top)
+            : NSPoint(x: 0, y: max(-insets.bottom, doc.frame.height + insets.top - scroll.contentView.bounds.height))
         scroll.contentView.scroll(to: top)
         scroll.reflectScrolledClipView(scroll.contentView)
         note("scrolltop: " + threadState())
+    }
+
+    /// The opposite edge of the measured page, including the composer inset. This lets the
+    /// live stress test traverse into newer pages without needing Accessibility permission.
+    private func scrollThreadToBottom() {
+        guard let scroll = thread, let doc = scroll.documentView else { note("scrollbottom: no thread"); return }
+        let insets = scroll.contentView.contentInsets
+        let bottom = doc.isFlipped
+            ? NSPoint(x: 0, y: max(-insets.top, doc.frame.height + insets.bottom - scroll.contentView.bounds.height))
+            : NSPoint(x: 0, y: -insets.bottom)
+        scroll.contentView.scroll(to: bottom)
+        scroll.reflectScrolledClipView(scroll.contentView)
+        note("scrollbottom: " + threadState())
     }
 
     /// An answer written into the open chat ten times a second, the way the engine streams one,
@@ -424,7 +475,8 @@ extension TestDrive {
         Task { @MainActor [weak self] in
             let started = Date()
             var samples = 0, empty = 0, beyond = 0, undrawn = 0, faded = 0, longest = 0, run = 0
-            var first: String?
+            var first: String?, firstMissingAnswer: String?
+            var visualRun = 0, longestVisualRun = 0, boundsOnly = 0
             while Date().timeIntervalSince(started) < seconds {
                 guard let self else { return }
                 samples += 1
@@ -433,7 +485,14 @@ extension TestDrive {
                 if look.beyond { beyond += 1 }
                 if look.undrawn { undrawn += 1 }
                 if look.faded { faded += 1 }
-                let blank = look.empty || look.beyond || look.undrawn || look.faded
+                let visual = look.empty || look.undrawn || look.faded
+                if look.beyond && !visual { boundsOnly += 1 }
+                visualRun = visual ? visualRun + 1 : 0
+                longestVisualRun = max(longestVisualRun, visualRun)
+                if visual, firstMissingAnswer == nil {
+                    firstMissingAnswer = String(format: "%.2f s: ", Date().timeIntervalSince(started)) + look.detail
+                }
+                let blank = visual || look.beyond
                 run = blank ? run + 1 : 0
                 longest = max(longest, run)
                 if blank, first == nil {
@@ -445,6 +504,8 @@ extension TestDrive {
                        + "answer not drawn \(undrawn), every answer in view see-through \(faded); "
                        + "longest blank stretch \(longest) frames"
                        + (first.map { "\n  first: \($0)" } ?? "")
+                       + "\n  visibility: bounds-only \(boundsOnly), longest visual warning stretch \(longestVisualRun) frames"
+                       + (firstMissingAnswer.map { "\n  first visual warning: \($0)" } ?? "")
                        + "\n  now: " + (self?.lookAtViewport().detail ?? ""))
         }
     }
@@ -529,7 +590,12 @@ extension TestDrive {
     /// A scroll by hand: the wheel events a trackpad sends, with their phases, delivered to the
     /// thread's own scroll view — the only way to tell it apart from the app scrolling itself.
     private func wheel(_ obj: [String: Any]) {
-        guard let scroll = thread else { note("wheel: no thread"); return }
+        guard let scroll = thread, let window = scroll.window else { note("wheel: no thread"); return }
+        // CGEvents otherwise inherit an unrelated global cursor position. Keep the synthetic
+        // gesture in this scroll view, without posting any event to the system.
+        let center = scroll.convert(NSPoint(x: scroll.bounds.midX, y: scroll.bounds.midY), to: nil)
+        let screen = window.convertPoint(toScreen: center)
+        let location = CGPoint(x: screen.x, y: (NSScreen.screens.first?.frame.maxY ?? 0) - screen.y)
         let lines = Int32((obj["lines"] as? Int) ?? 40)
         let steps = 12
         Task { @MainActor [weak self] in
@@ -537,6 +603,8 @@ extension TestDrive {
                 guard let event = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1,
                                           wheel1: step == 0 || step > steps ? 0 : lines * 10,
                                           wheel2: 0, wheel3: 0) else { continue }
+                event.location = location
+                event.setIntegerValueField(.scrollWheelEventIsContinuous, value: 1)
                 // 1 began, 2 changed, 4 ended — kCGScrollPhase*.
                 event.setIntegerValueField(.scrollWheelEventScrollPhase,
                                            value: step == 0 ? 1 : (step > steps ? 4 : 2))
@@ -545,9 +613,13 @@ extension TestDrive {
             }
             // The fling after the fingers lift, as a trackpad sends it: momentum begin, a few
             // shrinking steps, end.
-            for (index, delta) in [Int32(60), 30, 12, 0].enumerated() {
+            let direction: Int32 = lines < 0 ? -1 : 1
+            for (index, magnitude) in [Int32(60), 30, 12, 0].enumerated() {
+                let delta = magnitude * direction
                 guard let event = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1,
                                           wheel1: delta, wheel2: 0, wheel3: 0) else { continue }
+                event.location = location
+                event.setIntegerValueField(.scrollWheelEventIsContinuous, value: 1)
                 event.setIntegerValueField(.scrollWheelEventScrollPhase, value: 0)
                 event.setIntegerValueField(.scrollWheelEventMomentumPhase,
                                            value: index == 0 ? 1 : (delta == 0 ? 3 : 2))
