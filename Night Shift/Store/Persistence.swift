@@ -70,7 +70,26 @@ nonisolated final class CoalescedWrites: @unchecked Sendable {
 
     private let lock = NSLock()
     private var pending: [URL: @Sendable () -> Data?] = [:]
-    private var pendingUpdates: [URL: @Sendable (Data?) -> Data?] = [:]
+
+    /// Asked before anything waiting is written now: a store that gathers its changes a moment
+    /// after they happen (`ConversationStore.persistPending`) hands them over first, so a flush —
+    /// the app quitting, a reader of the history folder — never misses what was just changed.
+    /// Run only on the main thread, where those stores live; the writer's own timed flushes are
+    /// on its queue and need nothing gathered.
+    private var beforeFlush: [@MainActor () -> Void] = []
+
+    func gatherBeforeFlush(_ hook: @escaping @MainActor () -> Void) {
+        lock.lock(); beforeFlush.append(hook); lock.unlock()
+    }
+
+    private func gather() {
+        guard Thread.isMainThread else { return }
+        lock.lock(); let hooks = beforeFlush; lock.unlock()
+        MainActor.assumeIsolated { for hook in hooks { hook() } }
+    }
+    /// Waiting changes, applied in order: a list, not one closure wrapped around the last — a
+    /// thousand changes in the wait made a call a thousand frames deep, and the stack ran out (23 Dec).
+    private var pendingUpdates: [URL: [@Sendable (Data?) -> Data?]] = [:]
     private var fileLocks: [URL: NSLock] = [:]
     /// How many times the write waiting for a file has already failed.
     private var retries: [URL: Int] = [:]
@@ -91,16 +110,12 @@ nonisolated final class CoalescedWrites: @unchecked Sendable {
     func scheduleUpdate(_ url: URL, delay: TimeInterval, update: @escaping @Sendable (Data?) -> Data?) {
         lock.lock()
         let scheduled = pending[url] != nil
-        if let earlier = pendingUpdates[url] {
-            pendingUpdates[url] = { data in update(earlier(data)) }
-        } else {
-            pendingUpdates[url] = update
-        }
+        pendingUpdates[url, default: []].append(update)
         // The job reads the file under its lock and applies every update waiting at that moment.
         pending[url] = { [self] in
             lock.lock(); let apply = pendingUpdates.removeValue(forKey: url); lock.unlock()
             let current = try? Data(contentsOf: url)
-            return apply.map { $0(current) } ?? current
+            return (apply ?? []).reduce(current) { data, change in change(data) }
         }
         lock.unlock()
         guard !scheduled else { return }
@@ -146,6 +161,7 @@ nonisolated final class CoalescedWrites: @unchecked Sendable {
     /// Everything waiting or being written for the files in one folder: a reader of the folder must
     /// see a file a write is about to create, not only the ones already there (ChatHistoryFiles).
     func flushAll(in folder: URL) {
+        gather()
         let prefix = folder.standardizedFileURL.path + "/"
         lock.lock()
         let urls = Set(pending.keys).union(fileLocks.keys).filter { $0.standardizedFileURL.path.hasPrefix(prefix) }
@@ -157,6 +173,7 @@ nonisolated final class CoalescedWrites: @unchecked Sendable {
     /// Each file's lock is taken whether or not anything is pending for it, because a write that
     /// has already taken its job is no longer pending and the process must not end under it.
     func flushAll() {
+        gather()
         lock.lock()
         let urls = Set(pending.keys).union(fileLocks.keys)
         lock.unlock()

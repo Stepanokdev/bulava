@@ -125,6 +125,7 @@ struct Composer: View {
                                      height: $editorHeight,
                                      focused: $focused,
                                      shown: surfaceShown,
+                                     yieldKeyboard: model.searchPresented,
                                      onSend: send,
                                      onAutocompleteKey: handleAutocompleteKey,
                                      onPaste: paste)
@@ -621,6 +622,8 @@ private struct GrowingMessageEditor: NSViewRepresentable {
     /// keyboard and does not take it back, or typing on the Browser screen went into a composer
     /// nobody could see (20 Dec).
     let shown: Bool
+    /// The search palette is over the window and has the keyboard: the field does not take it back.
+    let yieldKeyboard: Bool
     let onSend: @MainActor () -> Void
     let onAutocompleteKey: @MainActor (ComposerAutocompleteKey) -> Bool
     let onPaste: @MainActor (NSPasteboard) -> Bool
@@ -692,7 +695,15 @@ private struct GrowingMessageEditor: NSViewRepresentable {
                 }
             }
         } else if focused, textView.window?.firstResponder !== textView {
-            DispatchQueue.main.async { textView.window?.makeFirstResponder(textView) }
+            // Never from the search palette: this runs on every update of the chat, a streamed
+            // chunk included, and the letters he typed into the search went into the chat's draft
+            // instead (23 Dec). Once it closes the field takes the keyboard back, as before.
+            let yielding = yieldKeyboard
+            DispatchQueue.main.async {
+                guard let window = textView.window, window.firstResponder !== textView,
+                      !yielding else { return }
+                window.makeFirstResponder(textView)
+            }
         }
     }
 

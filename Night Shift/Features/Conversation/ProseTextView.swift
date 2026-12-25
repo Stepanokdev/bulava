@@ -22,12 +22,13 @@ struct ProseTextPart: View {
     let segment: ProseTextSegment
     var matches: [ProseMatch] = []
     var anchorPrefix: (entry: UUID, block: String?)?
+    var jump: Int? = nil
     var onLink: (URL) -> Void = { _ in }
 
     @State private var anchorOffsets: [Int: CGFloat] = [:]
 
     var body: some View {
-        ProseTextSurface(segment: segment, matches: matches, onLink: onLink,
+        ProseTextSurface(segment: segment, matches: matches, jump: jump, onLink: onLink,
                          onAnchors: anchorPrefix == nil || matches.isEmpty ? nil : { offsets in
                              if offsets != anchorOffsets { anchorOffsets = offsets }
                          })
@@ -56,6 +57,7 @@ struct ProseTextPart: View {
 struct ProseTextSurface: NSViewRepresentable {
     let segment: ProseTextSegment
     var matches: [ProseMatch] = []
+    var jump: Int? = nil
     var onLink: (URL) -> Void = { _ in }
     var onAnchors: (([Int: CGFloat]) -> Void)? = nil
 
@@ -70,6 +72,7 @@ struct ProseTextSurface: NSViewRepresentable {
         view.onAnchors = onAnchors
         if view.segment !== segment { view.load(segment) }
         view.mark(matches)
+        view.aim(jump)
     }
 
     func sizeThatFits(_ proposal: ProposedViewSize, nsView view: ProseNSTextView,
@@ -93,8 +96,10 @@ final class ProseNSTextView: NSTextView {
     var onLink: (URL) -> Void = { _ in }
     var onAnchors: (([Int: CGFloat]) -> Void)?
 
-    private var marked: [ProseMatch] = []
-    private var reportedAnchors: [Int: CGFloat] = [:]
+    private(set) var marked: [ProseMatch] = []
+    private(set) var reportedAnchors: [Int: CGFloat] = [:]
+    private var aimedJump: Int?
+    private var pendingJump: Int?
 
     static func make() -> ProseNSTextView {
         let storage = NSTextStorage()
@@ -172,6 +177,45 @@ final class ProseNSTextView: NSTextView {
     override func setFrameSize(_ newSize: NSSize) {
         super.setFrameSize(newSize)
         reportAnchors()
+        aimIfReady()
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        aimIfReady()
+    }
+
+    /// Find's jump has settled on this text's message: put the phrase the reader is on just
+    /// under the find bar. Once per jump, and only once the text is laid out in the thread.
+    func aim(_ jump: Int?) {
+        guard let jump, jump != aimedJump else { return }
+        pendingJump = jump
+        aimIfReady()
+    }
+
+    /// Room above the phrase for the find bar floating over the top of the thread.
+    private static let aimMargin: CGFloat = 72
+
+    private func aimIfReady() {
+        guard let jump = pendingJump, let match = marked.first(where: \.isActive), window != nil,
+              frame.width > 0, let scroll = enclosingScrollView, let document = scroll.documentView,
+              let container = textContainer, let layout = layoutManager else { return }
+        layout.ensureLayout(for: container)
+        let glyphs = layout.glyphRange(forCharacterRange: match.range, actualCharacterRange: nil)
+        var rect = layout.boundingRect(forGlyphRange: glyphs, in: container)
+        rect.origin.x += textContainerOrigin.x
+        rect.origin.y += textContainerOrigin.y
+        let inDocument = convert(rect, to: document)
+        let top = document.isFlipped ? inDocument.minY : document.bounds.height - inDocument.maxY
+        let clip = scroll.contentView
+        let inset = scroll.contentInsets.top
+        let lowest = max(-inset, document.bounds.height - clip.bounds.height)
+        let y = min(max(top - inset - Self.aimMargin, -inset), lowest)
+        pendingJump = nil
+        aimedJump = jump
+        clip.scroll(to: NSPoint(x: clip.bounds.minX,
+                                y: document.isFlipped ? y : document.bounds.height - clip.bounds.height - y))
+        scroll.reflectScrolledClipView(clip)
     }
 
     // MARK: Find

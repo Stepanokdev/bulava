@@ -39,6 +39,9 @@ struct FindBar: View {
                         return .ignored
                     }
                 }
+                // Esc in a text field reaches AppKit as cancelOperation:, which the field editor
+                // takes before a key press handler sees it.
+                .onExitCommand { onClose() }
 
             count
 

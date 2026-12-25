@@ -26,7 +26,7 @@ nonisolated enum WorkerActivity {
     }
 
     private static func newestTranscript(projectPath: String, now: Date) -> (url: URL, modified: Date)? {
-        let dir = FileManager.default.homeDirectoryForCurrentUser
+        let dir = AgentHome.root
             .appendingPathComponent(".claude/projects")
             .appendingPathComponent(transcriptDirName(for: projectPath))
         guard let names = try? FileManager.default.contentsOfDirectory(atPath: dir.path) else { return nil }

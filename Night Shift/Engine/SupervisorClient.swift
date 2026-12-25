@@ -8,6 +8,12 @@ nonisolated struct SupervisorSnapshot: Sendable {
     var queue = QueueState()
     var nightModeActive = false
     var takenAt = Date()
+
+    /// The same runs, queue, capacity and night mode, whenever either was read.
+    func saysTheSame(as other: SupervisorSnapshot) -> Bool {
+        capacity == other.capacity && instances == other.instances && queue == other.queue
+            && nightModeActive == other.nightModeActive
+    }
 }
 
 actor SupervisorClient {
@@ -1243,9 +1249,35 @@ actor SupervisorClient {
 
     private nonisolated func watchdogAlive(_ pid: Int32?, slug: String) -> Bool {
         guard let pid, pidAlive(pid) else { return false }
+        // What the process is does not change while it lives: asked once a minute, not on every
+        // refresh — `ps` was started for every run on every refresh, most of the app's work at rest.
+        let key = "\(pid)|\(slug)"
+        if let known = Self.watchdogSeen.value(key) { return known }
         guard let cmd = processCommand(pid) else { return true }
+        let alive = cmd.contains("watchdog.sh") && cmd.contains(slug)
+        Self.watchdogSeen.keep(key, alive)
+        return alive
+    }
 
-        return cmd.contains("watchdog.sh") && cmd.contains(slug)
+    /// Answers of `watchdogAlive` by pid and run, kept a minute (a pid used again by another
+    /// process is caught within that minute, and by `kill 0` failing between).
+    private nonisolated static let watchdogSeen = SeenFor(seconds: 60)
+
+    nonisolated final class SeenFor: @unchecked Sendable {
+        private let lock = NSLock()
+        private var seen: [String: (Bool, Date)] = [:]
+        private let seconds: TimeInterval
+        init(seconds: TimeInterval) { self.seconds = seconds }
+        func value(_ key: String) -> Bool? {
+            lock.lock(); defer { lock.unlock() }
+            guard let (v, at) = seen[key], Date().timeIntervalSince(at) < seconds else { return nil }
+            return v
+        }
+        func keep(_ key: String, _ v: Bool) {
+            lock.lock(); defer { lock.unlock() }
+            if seen.count > 256 { seen = seen.filter { Date().timeIntervalSince($0.value.1) < seconds } }
+            seen[key] = (v, Date())
+        }
     }
 
     private nonisolated func processCommand(_ pid: Int32) -> String? {

@@ -20,6 +20,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.backhandler.BackHandler
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
@@ -64,7 +65,12 @@ sealed interface Screen {
  */
 @OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
 @Composable
-fun App(controller: AppController, onTryDemo: (() -> Unit)? = null, onExitDemo: (() -> Unit)? = null) {
+fun App(
+    controller: AppController,
+    onTryDemo: (() -> Unit)? = null,
+    onExitDemo: (() -> Unit)? = null,
+    contentInsets: Modifier = Modifier,
+) {
     BulavaTheme {
         val state by controller.link.state.collectAsState()
         val stack = remember { mutableStateListOf<Screen>() }
@@ -114,7 +120,8 @@ fun App(controller: AppController, onTryDemo: (() -> Unit)? = null, onExitDemo: 
         val unpaired = controller.link.paired == null &&
             (state is LinkState.Unpaired || state is LinkState.Pairing || state is LinkState.PairingFailed)
 
-        Box(Modifier.fillMaxSize().background(Bulava.colors.background)) {
+        val background = if (!unpaired && stack.lastOrNull() is Screen.ImageView) Color.Black else Bulava.colors.background
+        Box(Modifier.fillMaxSize().background(background).then(contentInsets)) {
             if (unpaired) {
                 OnboardingScreen(controller, state, onTryDemo)
             } else {

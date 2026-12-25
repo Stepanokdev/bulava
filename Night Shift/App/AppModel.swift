@@ -117,6 +117,8 @@ final class AppModel {
     /// Size and date of the journal last read for a chat: an unchanged file is not parsed again.
     @ObservationIgnored var chatRunStamps: [UUID: String] = [:]
     /// `fileRootsForDrawing(forProductID:chatID:)`, kept for a few seconds — see there.
+    /// Each chat's history lowercased for the palette, kept while the chat is unchanged.
+    @ObservationIgnored let searchTextCache = SearchTextCache()
     @ObservationIgnored var fileRootsCache: [String: (at: Date, roots: [URL])] = [:]
     /// The description each run was compiled from, by its snapshot folder. A run never changes it.
     @ObservationIgnored var runDocuments: [String: PipelineDocument] = [:]
@@ -151,6 +153,11 @@ final class AppModel {
     /// Set by the conversation while its find bar is up, so Find Next and Find Previous are not
     /// offered when there is nothing to walk.
     var findBarOpen = false
+    /// Where Find stands, "3/7" (empty when nothing is found): read by TestDrive's `where`, which
+    /// cannot see the conversation's own state. Not observed: nothing draws from it.
+    @ObservationIgnored var findPosition = ""
+    /// Where he stood in each chat's thread, for as long as the app runs — see `ThreadPlaces`.
+    @ObservationIgnored let threadPlaces = ThreadPlaces()
 
     /// Whether there is an open conversation to search at all.
     ///
@@ -391,7 +398,7 @@ final class AppModel {
     private(set) var claudeAvailable = false
 
     private var loop: Task<Void, Never>?
-    private var tick = 0
+    private(set) var tick = 0
 
     init() {
         let s = AppSettings.load()
@@ -586,7 +593,12 @@ final class AppModel {
             await client.refreshWorkerEnvironment()
         }
         let snap = await client.snapshot()
-        snapshot = withAnsweredCodexDecisionsHidden(snap)
+        // Written only when what it says changed: every view that reads it is redrawn on a write,
+        // and an unchanged snapshot written every few seconds laid the whole window out again
+        // while nothing happened — a stall of 50-60 ms at rest on his history, and inside an
+        // answer streaming when the two met.
+        let shown = withAnsweredCodexDecisionsHidden(snap)
+        if !shown.saysTheSame(as: snapshot) { snapshot = shown }
         reviveDeadRuns()
         updatePower()
         // Re-asserted on every refresh, not only at launch.

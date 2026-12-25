@@ -603,6 +603,9 @@ final class PreflightRunner {
     /// then retry". Requiring the separator AND the sentence ending there leaves only what Claude
     /// Code actually emits. A wording nobody has seen stays on screen, which is where it is today.
     nonisolated static func isSignInNotice(_ text: String) -> Bool {
+        // A notice is one short line. A long answer is not one, and trimming it to find out was
+        // done for every chat's last answer on every refresh (a sample of the app at rest).
+        guard text.utf8.count <= 1024 else { return false }
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, trimmed.count <= 120, !trimmed.contains("\n"),
               trimmed.contains("·") else { return false }

@@ -207,4 +207,13 @@ nonisolated struct ChatHistoryFiles: Sendable {
             }
         }
     }
+
+    /// The same, given each chat's entries already: nothing of the rest of the history is kept.
+    func saveSoon(_ byChat: [UUID?: [ConversationEntry]], delay: TimeInterval) {
+        for (chat, entries) in byChat {
+            CoalescedWrites.shared.schedule(file(forChat: chat), delay: delay) {
+                try? JSONEncoder.compact.encode(entries)
+            }
+        }
+    }
 }

@@ -88,16 +88,31 @@ nonisolated enum DecisionSigner {
     /// Make sure the engine can verify us. Called at launch, cheap, and idempotent.
     @discardableResult
     static func publishPublicKey(stateDir: URL) -> Bool {
-        guard let key = loadOrCreateKey() else { return false }
-        let der = key.publicKey.derRepresentation
-        let body = der.base64EncodedString(options: [.lineLength64Characters, .endLineWithLineFeed])
-        let pem = "-----BEGIN PUBLIC KEY-----\n\(body)\n-----END PUBLIC KEY-----\n"
+        guard let pem = publicPEM() else { return false }
         let url = publicKeyURL(stateDir: stateDir)
         // Same bytes as last time is the common case, and rewriting the file would churn its
         // timestamp for nothing.
         if let existing = try? String(contentsOf: url, encoding: .utf8), existing == pem { return true }
         try? FileManager.default.createDirectory(at: stateDir, withIntermediateDirectories: true)
         return (try? pem.write(to: url, atomically: true, encoding: .utf8)) != nil
+    }
+
+    /// The public key as the engine reads it, made from the key once per launch: the file is put
+    /// back on every refresh, and asking the keychain for the key each time cost the idle app a
+    /// steady share of a core (a sample at rest, 24 Dec). The key does not change while it runs.
+    /// Recursive: making the public key may make the key, which forgets the public key it had.
+    private static let pemLock = NSRecursiveLock()
+    nonisolated(unsafe) private static var pemMade: String?
+
+    static func publicPEM() -> String? {
+        pemLock.lock(); defer { pemLock.unlock() }
+        if let pemMade { return pemMade }
+        guard let key = loadOrCreateKey() else { return nil }
+        let der = key.publicKey.derRepresentation
+        let body = der.base64EncodedString(options: [.lineLength64Characters, .endLineWithLineFeed])
+        let pem = "-----BEGIN PUBLIC KEY-----\n\(body)\n-----END PUBLIC KEY-----\n"
+        pemMade = pem
+        return pem
     }
 
     // MARK: - The key itself
@@ -125,6 +140,8 @@ nonisolated enum DecisionSigner {
         }
         let key = P256.Signing.PrivateKey()
         guard store(key.rawRepresentation) else { return nil }
+        // A new key: the public one made from the old is no longer ours to publish.
+        pemLock.lock(); pemMade = nil; pemLock.unlock()
         return key
     }
 

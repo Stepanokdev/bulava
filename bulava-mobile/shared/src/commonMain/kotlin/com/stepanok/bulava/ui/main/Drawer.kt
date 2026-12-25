@@ -6,6 +6,7 @@ import com.stepanok.bulava.ui.system.SystemAlert
 import com.stepanok.bulava.ui.system.SystemPrompt
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -101,7 +102,7 @@ fun Drawer(
     onOpenChat: (productID: String, chatID: String) -> Unit,
     onNewChat: (productID: String) -> Unit,
     onOpenSettings: () -> Unit,
-) {
+) = BoxWithConstraints(Modifier.fillMaxHeight().statusBarsPadding().navigationBarsPadding()) {
     val c = Bulava.colors
     var query by remember { mutableStateOf("") }
     val collapsed = remember { mutableStateMapOf<String, Boolean>() }
@@ -110,8 +111,10 @@ fun Drawer(
     val products = home?.products.orEmpty().sortedWith(compareByDescending<Product> { it.pinned }.thenByDescending { it.lastWorkedAtMs ?: 0L })
     val attention = home?.attention.orEmpty()
     val waiting = attention.mapNotNull { it.chatID }.toSet()
+    val limits = home?.limits?.takeIf { it.engines.isNotEmpty() }
+    val scrollLimits = controller.platform.platformName == "ios" && maxHeight < 700.dp
 
-    Column(Modifier.fillMaxHeight().statusBarsPadding().navigationBarsPadding()) {
+    Column(Modifier.fillMaxHeight()) {
         // Who this phone is connected to, in words.
         Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp), verticalAlignment = Alignment.CenterVertically) {
             BrandTile(32.dp)
@@ -206,10 +209,19 @@ fun Drawer(
                     }
                 }
             }
+            // On short screens the meters scroll after the chats so the list keeps its height.
+            if (scrollLimits && limits != null) {
+                item(key = "limits") {
+                    Hairline(Modifier.padding(top = 8.dp))
+                    LimitsSection(limits, controller, stale = link !is LinkState.Connected)
+                }
+            }
         }
         Hairline()
         // As at the foot of the Mac's sidebar, above the way to the settings.
-        home?.limits?.takeIf { it.engines.isNotEmpty() }?.let { LimitsSection(it, controller, stale = link !is LinkState.Connected) }
+        if (!scrollLimits && limits != null) {
+            LimitsSection(limits, controller, stale = link !is LinkState.Connected)
+        }
         ListRow(
             stringResource(Res.string.drawer_settings), modifier = Modifier.padding(8.dp),
             leading = { Icon(Icons.Settings, null, tint = c.textSecondary, modifier = Modifier.size(20.dp)) },

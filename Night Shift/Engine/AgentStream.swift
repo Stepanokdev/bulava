@@ -72,8 +72,13 @@ nonisolated enum AgentEvent: Equatable, Sendable {
 
     static func decode(line: String) -> [AgentEvent] {
         guard let data = line.data(using: .utf8),
-              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let type = obj["type"] as? String else { return [] }
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return [] }
+        return decode(object: obj)
+    }
+
+    /// The same, for a line already read.
+    static func decode(object obj: [String: Any]) -> [AgentEvent] {
+        guard let type = obj["type"] as? String else { return [] }
 
         switch type {
         case "system":

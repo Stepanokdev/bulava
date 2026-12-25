@@ -336,9 +336,7 @@ struct TaskCard: View {
 // MARK: - Milestone row
 
 private struct MilestoneRow: View {
-    @Environment(\.motionEnabled) private var motionEnabled
     let milestone: WorkMilestone
-    @State private var spin = false
 
     var body: some View {
         HStack(spacing: 8) {
@@ -360,17 +358,10 @@ private struct MilestoneRow: View {
                 .foregroundStyle(Palette.green)
         case .current:
 
-            Circle()
-                .trim(from: 0, to: 0.28)
-                .stroke(Palette.accentEmphasis, style: StrokeStyle(lineWidth: 1.6, lineCap: .round))
+            // Turns by Core Animation (see `LayerMotion`), not by drawing the card again each frame.
+            LayerMotion(kind: .spin(length: 0.28, lineWidth: 1.6, period: 1.6),
+                        color: Palette.accentEmphasis, size: 10)
                 .frame(width: 10, height: 10)
-                .rotationEffect(.degrees(spin ? 360 : 0))
-                .onAppear {
-                    guard motionEnabled else { return }
-                    withAnimation(.linear(duration: 1.6).repeatForever(autoreverses: false)) {
-                        spin = true
-                    }
-                }
         case .waiting:
             Circle()
                 .strokeBorder(Palette.lineStrong, lineWidth: 1.2)

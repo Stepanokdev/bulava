@@ -313,6 +313,11 @@ nonisolated enum TerminalQuestionParser {
 
         var options: [Listed] = []
         var selected = 1
+        // Whether the choices are numbered: then a line under one that is not numbered is the
+        // rest of its words, wrapped to the next line at the numbers' column — not a choice. A long
+        // e-mail in "Continue, and don't ask again for … (Example / Studio OU) → …" came out as two
+        // buttons, the second answering with a number the screen does not have (18 Dec).
+        var numberedList = false
         for row in first...last {
             let text = inner[row]
             let cursor = cursorColumns(text)
@@ -321,7 +326,13 @@ nonisolated enum TerminalQuestionParser {
                 let start = text.index(text.startIndex, offsetBy: cursor?.label ?? columns.label)
                 var label = String(text[start...]).trimmingCharacters(in: .whitespaces)
                 var index = options.count + 1
-                if let n = numbered(label) { index = n.index; label = n.label }
+                if let n = numbered(label) {
+                    index = n.index; label = n.label
+                    if options.isEmpty { numberedList = true }
+                } else if numberedList, cursor == nil, !options.isEmpty {
+                    options[options.count - 1].label += " " + label
+                    continue
+                }
                 // A checkbox drawn before the words is not part of them.
                 label = label.trimmingCharacters(in: CharacterSet(charactersIn: "☐☒✔◯◉○● "))
                 guard !label.isEmpty else { continue }

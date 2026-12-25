@@ -32,6 +32,7 @@ struct MarkdownProse: View {
                 case .text(let segment):
                     ProseTextPart(segment: segment, matches: found[index],
                                   anchorPrefix: anchor,
+                                  jump: found[index].contains(where: \.isActive) ? find?.jump : nil,
                                   onLink: { url in Self.follow(url, roots: fileRoots, openWeb: openWeb) })
                         .padding(.top, part.spacingBefore)
                 }

@@ -82,6 +82,7 @@ private struct BusyThread: View {
     @State private var firstID: UUID?
     @State private var scroll = ScrollPosition(edge: .bottom)
     @State private var following = true
+    @State private var viewportHeight: CGFloat = 0
 
     private static let pageSize = 60
 
@@ -118,10 +119,12 @@ private struct BusyThread: View {
             .padding(.horizontal, 30)
             .padding(.top, 26)
             .padding(.bottom, 24)
+            // Put the space above short threads inside the content so it does not expand the scroll edge.
+            .frame(minHeight: viewportHeight, alignment: .bottom)
         }
+        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { viewportHeight = $0 }
         .scrollPosition($scroll)
         .defaultScrollAnchor(.bottom, for: .initialOffset)
-        .defaultScrollAnchor(.bottom, for: .alignment)
         .onScrollGeometryChange(for: Bool.self) { geometry in
             geometry.contentSize.height - geometry.visibleRect.maxY <= TailFollow.slack
         } action: { _, atBottom in

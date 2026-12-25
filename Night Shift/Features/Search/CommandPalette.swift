@@ -5,6 +5,15 @@ struct CommandPalette: View {
 
     @State private var query = ""
     @State private var selection = 0
+    /// What is shown, and the query it was found for: a new letter keeps the last list until its
+    /// own is ready, and "Nothing matches" is said only of the query typed.
+    @State private var results: [SearchResult] = []
+    @State private var resultsQuery = ""
+    @State private var index: SearchIndex?
+    /// Return pressed before the list for what is typed was ready: it opens that list's choice
+    /// when it comes, never what an earlier query found. Kept through a change of the text: the
+    /// letters typed just before Return reach `query` after the Return itself.
+    @State private var submitPending = false
     @FocusState private var focused: Bool
 
     var body: some View {
@@ -20,7 +29,7 @@ struct CommandPalette: View {
                 if !results.isEmpty {
                     Hairline()
                     resultList
-                } else if !query.isEmpty {
+                } else if !query.isEmpty && resultsQuery == query {
                     Hairline()
                     Text("Nothing matches")
                         .font(Typo.caption)
@@ -47,7 +56,13 @@ struct CommandPalette: View {
             .frame(maxHeight: .infinity, alignment: .top)
             .padding(.top, 120)
         }
-        .onAppear { focused = true }
+        .onAppear {
+            focused = true
+            results = model.searchStart()
+        }
+        // Built once per opening, off the main thread; then every letter searches it there too.
+        .task { index = await model.searchIndex() }
+        .task(id: SearchKey(query: query, ready: index != nil)) { await find(query) }
         .transition(.opacity)
     }
 
@@ -71,6 +86,9 @@ struct CommandPalette: View {
                     selection = max(selection - 1, 0); return .handled
                 }
                 .onKeyPress(.escape) { close(); return .handled }
+                // Esc in a text field reaches AppKit as cancelOperation:, which the field editor
+                // takes before a key press handler sees it.
+                .onExitCommand { close() }
             KeyHint(keys: "esc")
         }
         .padding(.horizontal, 15)
@@ -130,9 +148,33 @@ struct CommandPalette: View {
 
     // MARK: - Searching
 
-    private var results: [SearchResult] { model.search(query) }
+    private struct SearchKey: Equatable {
+        var query: String
+        var ready: Bool
+    }
+
+    private func find(_ typed: String) async {
+        if typed.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            results = model.searchStart()
+            resultsQuery = typed
+            if submitPending { activate() }
+            return
+        }
+        guard let index else { return }
+        // Typing fast, only the last letter is searched.
+        try? await Task.sleep(for: .milliseconds(40))
+        guard !Task.isCancelled else { return }
+        let found = await SearchIndex.offMain { index.results(for: typed) }
+        guard !Task.isCancelled else { return }
+        results = found
+        resultsQuery = typed
+        selection = min(selection, max(0, found.count - 1))
+        if submitPending { activate() }
+    }
 
     private func activate() {
+        guard resultsQuery == query else { submitPending = true; return }
+        submitPending = false
         guard selection < results.count else { return }
         activate(results[selection])
     }
@@ -167,8 +209,8 @@ struct CommandPalette: View {
 
 // MARK: - Result model
 
-struct SearchResult: Identifiable {
-    enum Kind {
+nonisolated struct SearchResult: Identifiable, Sendable {
+    enum Kind: Sendable {
         case product, chat, task, report, decision, automation
 
         var labelKey: String {
@@ -204,76 +246,4 @@ struct SearchResult: Identifiable {
     var reportPath: String? = nil
     var initials: String = ""
     var automationID: UUID? = nil
-}
-
-extension AppModel {
-
-    func search(_ raw: String) -> [SearchResult] {
-        let query = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-
-        if query.isEmpty {
-            return products.byRecentWork.prefix(8).map { product in
-                SearchResult(id: "p-\(product.id)", kind: .product,
-                             title: product.name,
-                             subtitle: product.summary.isEmpty
-                                ? String(format: String(localized: "%lld resources"), product.resources.count)
-                                : product.summary,
-                             productID: product.id,
-                             initials: product.initials)
-            }
-        }
-
-        var out: [SearchResult] = []
-
-        for product in products.sorted {
-            if product.name.lowercased().contains(query)
-                || product.summary.lowercased().contains(query)
-                || product.brief.lowercased().contains(query) {
-                out.append(SearchResult(id: "p-\(product.id)", kind: .product,
-                                        title: product.name,
-                                        subtitle: product.summary,
-                                        productID: product.id,
-                                        initials: product.initials))
-            }
-
-            // An automation by its name or what it does, and by what its runs said about
-            // themselves — the run summaries, not the transcripts of a year of runs.
-            for automation in automations.automations(for: product.id) {
-                let said = automations.runs(for: automation.id).compactMap(\.summary).joined(separator: " ")
-                guard (automation.name + " " + automation.brief + " " + said).lowercased().contains(query) else { continue }
-                out.append(SearchResult(id: "a-\(automation.id)", kind: .automation, title: automation.name,
-                                        subtitle: "\(product.name) · \(AutomationPresentation.triggerLine(automation.trigger))",
-                                        productID: product.id, automationID: automation.id))
-            }
-
-            for chat in conversations.chats where chat.productID == product.id && !chat.isAutomationRun {
-                let spoken = conversations.entries(inChat: chat.id).map(\.text).joined(separator: " ")
-                let matches = (chat.title + " " + chat.firstMessage + " " + spoken)
-                    .lowercased().contains(query)
-                if matches {
-                    let archived = chat.archived ? " · \(String(localized: "Archived"))" : ""
-                    out.append(SearchResult(id: "c-\(chat.id)", kind: .chat,
-                                            title: chat.title,
-                                            subtitle: "\(product.name) · \(Fmt.dayLabel(chat.updatedAt))\(archived)",
-                                            productID: product.id,
-                                            taskID: nil,
-                                            chatID: chat.id))
-                }
-                for path in chat.session?.reportPaths ?? [] where matches || path.lowercased().contains(query) {
-                    out.append(SearchResult(id: "r-\(chat.id)-\(path)", kind: .report,
-                                            title: chat.title,
-                                            subtitle: "\(product.name) · \(String(localized: "Report"))",
-                                            productID: product.id,
-                                            taskID: nil,
-                                            chatID: chat.id,
-                                            reportPath: path))
-                }
-            }
-        }
-
-        return Array(out.sorted { a, b in
-            if (a.kind == .product) != (b.kind == .product) { return a.kind == .product }
-            return a.title.count < b.title.count
-        }.prefix(20))
-    }
 }

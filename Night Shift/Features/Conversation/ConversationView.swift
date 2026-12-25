@@ -7,42 +7,22 @@ struct ConversationView: View {
     @Environment(\.surfaceShown) private var surfaceShown
     let productID: UUID
 
-    @State private var scroll = ScrollPosition(edge: .bottom)
     @State private var dropTargeted = false
 
-    /// Whether the thread is still following its own tail.
-    ///
-    /// Following must not fight someone who scrolled up to read. While they are back in the
-    /// history nothing moves under them; the moment they return to the bottom, the thread starts
-    /// following again — and their own message always brings them back. See `TailFollow` for why
-    /// this tracks "did they scroll away" rather than "are they at the bottom".
-    @State private var follow = TailFollow()
-    /// Whether the scroll under way is his own — see `TailFollow.advance(from:to:byHand:)`.
-    @State private var scrollingByHand = false
-    /// Which messages the lazy thread has built right now. Find walks toward a result from the
-    /// nearest of these; a reference, so rows coming and going do not redraw the thread.
-    @State private var built = BuiltRows()
-    /// Bumped to build the thread afresh — see `checkStillDrawn(_:)`.
-    @State private var threadGeneration = 0
+    /// The thread's own scroll view, reached from here for what SwiftUI decides: a find jump, his
+    /// own message taking him to the end. Following the end and keeping his place in every chat
+    /// are the list's — see `ThreadList`.
+    @State private var thread = ThreadListHandle()
+    /// Find holds the thread on its result until his hand moves it.
+    @State private var findHolds = false
 
     /// Find in this conversation. It belongs to the view and not to the model on purpose: it owns
     /// scrolling and focus, and it has to die with the thread it was searching.
     @State private var find = FindSession()
     @State private var findShown = false
+    /// Counts the jumps that have settled on their message — see `FindMark.jump`.
+    @State private var findJump = 0
     @FocusState private var findFocused: Bool
-
-    /// How much of the chat's end is in the thread, and for which chat.
-    ///
-    /// A lazy stack still measures: to stand at the end of a chat it sized every row above the
-    /// place it stopped at, and a chat of four hundred long answers held the window still for one
-    /// to three seconds on opening, and hitched while scrolling (7 Dec, his tenders chat). The phone
-    /// shows the end and earlier pages on request, and does not lag. So does this: the last
-    /// `pageSize` entries, and a page more each time the reader reaches the top of what is shown.
-    /// Kept as the entry the thread starts at, not as a count: a new answer at the end grows the
-    /// thread instead of pushing its oldest entry out from under somebody reading it. Keyed by
-    /// chat, so a chat just opened starts from one page without a frame of the last one's.
-    @State private var window = TailWindow()
-    static let pageSize = 30
 
     private var product: Product? { model.products.product(id: productID) }
 
@@ -57,95 +37,48 @@ struct ConversationView: View {
     private var activity: NowLine? { model.directActivity(for: chatID) }
     private var queueCount: Int { model.directQueueCount(for: chatID) }
     private var isFresh: Bool { entries.isEmpty }
-    /// The part of the chat the thread holds: from the entry it starts at to the end.
-    private var shownEntries: ArraySlice<ConversationEntry> { window.shown(of: entries, in: chatID) }
-    private var hiddenCount: Int { max(0, entries.count - shownEntries.count) }
 
     var body: some View {
-        ScrollViewReader { proxy in
+        Group {
             ZStack {
-                ScrollView {
-                    // Lazy, and the messages are its direct rows. A plain stack built every message
-                    // of a long chat — every answer's Markdown, every card — on each change, and a
-                    // streaming answer changes ten times a second: scrolling a long thread crawled.
-                    LazyVStack(alignment: .leading, spacing: 0) {
-                        if isFresh {
-                            invitation
-                        } else {
-                            feed(proxy)
+                Group {
+                    if isFresh {
+                        ScrollView {
+                            VStack(alignment: .leading, spacing: 0) {
+                                invitation
+                                footer
+                            }
+                            .frame(maxWidth: Metrics.readingWidth, alignment: .leading)
+                            .frame(maxWidth: .infinity)
+                            .padding(.horizontal, 30)
+                            .padding(.top, 26)
+                            .padding(.bottom, 24)
                         }
-
-                        if !entries.contains(where: { $0.kind == .question }) {
-                            SessionStatusRow(phase: phase, activity: activity, queueCount: queueCount,
-                                             degradation: model.directDegradation(for: chatID),
-                                             run: chatID.flatMap { model.chatRuns[$0] })
-                                .padding(.top, 12)
+                    } else {
+                        // The thread is AppKit's: one scroll view that knows where every row
+                        // stands, measures each row once, and keeps what he reads where it is —
+                        // see `ThreadList`.
+                        // Read here, not inside the reader's closure: the body depends on it
+                        // and hands the list over when the thread changes.
+                        let chatThread = chatID.map { model.conversations.thread(inChat: $0) }
+                        let revision = chatThread?.revision ?? -1
+                        let message = threadMessage
+                        let footerRow = threadFooter
+                        GeometryReader { geometry in
+                            ThreadList(chatID: chatID, thread: chatThread, revision: revision,
+                                       message: message, estimate: Self.estimate, footer: footerRow,
+                                       insets: geometry.safeAreaInsets,
+                                       environment: rowEnvironment, handle: thread,
+                                       places: model.threadPlaces,
+                                       onHandScroll: { on in if on { findHolds = false } })
+                                .ignoresSafeArea(.container, edges: .vertical)
                         }
-
-                        // The folder the work was done in, when the check after the answer did not
-                        // look at it — said where the answer is, with the way to check it.
-                        UncheckedFoldersRow(chatID: chatID)
-
-                        // The things to do now the turn has ended — make a report, open one — under the
-                        // last answer, where they are seen. They used to live only in the inspector.
-                        ChatOutcomeActions(chatID: chatID)
-
-                        Color.clear.frame(height: 1).id(Self.bottomAnchor)
                     }
-                    // Every message is a target the scroll position can go to by its id, built
-                    // or not — which is what lets Find reach one far up a lazy thread.
-                    .scrollTargetLayout()
-                    .id(threadGeneration)
-                    .frame(maxWidth: Metrics.readingWidth, alignment: .leading)
-                    .frame(maxWidth: .infinity)
-                    .padding(.horizontal, 30)
-                    .padding(.top, 26)
-                    .padding(.bottom, 24)
                 }
-                .scrollIndicators(.automatic)
-                .scrollPosition($scroll, anchor: .bottom)
-                .onScrollGeometryChange(for: TailFollow.Frame.self) { geometry in
-                    TailFollow.Frame(offsetY: geometry.contentOffset.y,
-                                     contentHeight: geometry.contentSize.height,
-                                     viewportHeight: geometry.containerSize.height,
-                                     viewportWidth: geometry.containerSize.width)
-                } action: { old, new in
-                    // A growing answer is not the reader leaving. Both readings go in, and
-                    // TailFollow tells the two apart; if it decides to keep following it also
-                    // catches the thread up, because the height changed under this very callback
-                    // and `tailSignature` will not fire for a chunk that carried no new text.
-                    // Not animated: this fires on every chunk of a streaming answer, and an
-                    // animation started ten times a second fights itself. Pinned text should look
-                    // like it is simply standing still while more of it arrives.
-                    //
-                    // Worked out on a copy and written back only when it changed: this runs on every
-                    // frame of a scroll, and writing the state each time rebuilt the whole thread
-                    // each frame.
-                    built.offset = new.offsetY
-                    built.height = new.contentHeight
-                    var next = follow
-                    let keepUp = next.advance(from: old, to: new, byHand: scrollingByHand)
-                    if next != follow { follow = next }
-                    if keepUp, new.distanceFromBottom > 0.5 {
-                        scrollToBottom(proxy, animated: false)
-                    }
-                    checkStillDrawn(proxy)
-                }
-                // A hand on the trackpad is the one thing that takes the thread back from a find
-                // jump. A programmatic scroll reports `.animating`, so this cannot mistake Find's
-                // own jump for the reader changing their mind.
-                .onScrollPhaseChange { _, phase in
-                    // A fling keeps moving after the fingers lift, and it is still his.
-                    let byHand = phase == .interacting || phase == .tracking || phase == .decelerating
-                    if byHand != scrollingByHand { scrollingByHand = byHand }
-                    guard follow.pinned else { return }
-                    if phase == .interacting || phase == .tracking { follow.unpin() }
-                }
-
                 .safeAreaInset(edge: .top, spacing: 0) {
                     VStack(spacing: 0) {
                         WorkCopyBar(chatID: chatID)
-                        findLayer(proxy)
+                        findLayer()
                     }
                 }
 
@@ -175,19 +108,10 @@ struct ConversationView: View {
             .environment(\.findMark, findMark)
             .environment(\.chatReadOnly, archived != nil)
             .task(id: chatID) {
-                // The page it opened on, held by its first entry from now on.
-                window = TailWindow(chatID: chatID, firstID: entries.suffix(Self.pageSize).first?.id)
-                built.reset()
+                // Where the chat opens — its end, or where he was reading in it — is the list's
+                // (`ThreadController.update`): it saw him leave.
                 closeFind(focusComposer: false)
-                follow.rejoin()
                 model.syncDirectChats()
-                scrollToBottom(proxy, animated: false)
-                try? await _Concurrency.Task.sleep(for: .milliseconds(350))
-                // The catch-up scroll belongs to the chat that asked for it. Without this guard
-                // it fires for a chat already left behind — and lands on a find jump the reader
-                // has just made in the new one.
-                guard !_Concurrency.Task.isCancelled else { return }
-                scrollToBottom(proxy, animated: false)
             }
 
             // The run's steps, from the engine's journal, for the line under the chat.
@@ -195,12 +119,12 @@ struct ConversationView: View {
 
             // ⌘F, ⌘G and ⇧⌘G come from the menu bar, which cannot see this view's state.
             .onChange(of: model.findOpenRequest) { _, _ in if surfaceShown { openFind() } }
-            .onChange(of: model.findNextRequest) { _, _ in if surfaceShown { step(1, proxy) } }
-            .onChange(of: model.findPreviousRequest) { _, _ in if surfaceShown { step(-1, proxy) } }
+            .onChange(of: model.findNextRequest) { _, _ in if surfaceShown { step(1) } }
+            .onChange(of: model.findPreviousRequest) { _, _ in if surfaceShown { step(-1) } }
 
             .onChange(of: find.query) { _, _ in
                 refreshFind()
-                if let place = find.active { go(to: place, proxy) }
+                if let place = find.active { go(to: place) }
             }
             // An answer still being written grows the results under the reader. The cursor is
             // held by identity, so it stays on the very result they are standing on.
@@ -212,6 +136,9 @@ struct ConversationView: View {
             .onChange(of: explainedProse) { _, _ in refreshFind() }
 
             .onChange(of: findShown) { _, shown in model.findBarOpen = shown }
+            .onChange(of: find) { _, now in
+                model.findPosition = now.places.isEmpty ? "" : "\((now.activeIndex ?? 0) + 1)/\(now.places.count)"
+            }
             // Hidden under a section, the conversation lets go of what its leaving used to end: a
             // find bar open there would keep the keyboard and the menu's Find Next for a thread
             // nobody can see (20 Dec, review of the kept conversation).
@@ -222,18 +149,17 @@ struct ConversationView: View {
             }
             .onDisappear {
                 model.findBarOpen = false
-                built.reset()
             }
 
             // A working agent does not add entries — it grows the last one, and the status line
             // under it changes as it goes. Watching only the COUNT meant the thread sat still
             // while text streamed in below the fold, and every answer had to be scrolled to by
             // hand.
-            .onChange(of: tailSignature) { _, _ in
-                if entries.last?.kind == .user { follow.rejoin() }
-                checkStillDrawn(proxy)
-                guard follow.following else { return }
-                scrollToBottom(proxy, animated: true)
+            // His own message takes him to the end, wherever he was; following the end otherwise
+            // is the list's own business.
+            .onChange(of: tailSignature) { old, new in
+                guard old.prefix(36) == new.prefix(36), entries.last?.kind == .user else { return }
+                thread.scrollToEnd()
             }
         }
     }
@@ -241,7 +167,7 @@ struct ConversationView: View {
     /// Everything that can change the height of the thread without adding an entry: the last
     /// entry's own growth, the activity line, the queue, the phase.
     private var tailSignature: String {
-        var parts = ["\(entries.count)"]
+        var parts = [chatID?.uuidString ?? "-", "\(entries.count)"]
         if let last = entries.last {
             parts.append("\(last.id):\(last.text.count):\(last.blocks.count):\(last.attachments.count)")
         }
@@ -281,11 +207,11 @@ struct ConversationView: View {
     /// The bar sits in the thread's top safe area, so a result scrolled to lands below it instead
     /// of behind it. The gradient is the same trick the composer plays at the other end: the
     /// inset reserves the room, and the thread still passes under it as it scrolls.
-    @ViewBuilder private func findLayer(_ proxy: ScrollViewProxy) -> some View {
+    @ViewBuilder private func findLayer() -> some View {
         if findShown {
             FindBar(session: $find,
                     focused: $findFocused,
-                    onStep: { delta in step(delta, proxy) },
+                    onStep: { delta in step(delta) },
                     onClose: { closeFind(focusComposer: true) })
                 // Right-hand end of the reading column — the same edge the composer ends on, and
                 // out of the way of the prose, which is set left.
@@ -309,6 +235,9 @@ struct ConversationView: View {
         var mark = FindMark(query: find.query,
                             activeEntryID: active.entryID,
                             activeBlockID: active.blockID)
+        // Only while Find holds the thread: a row built later, under his own scrolling, must
+        // not pull him back to the phrase.
+        mark.jump = findHolds ? findJump : 0
         if case .range(let occurrence) = active.mark { mark.activeOccurrence = occurrence }
         return mark
     }
@@ -328,7 +257,7 @@ struct ConversationView: View {
         withAnimation(Motion.arrive) { findShown = false }
         find.clear()
         findFocused = false
-        follow.unpin()
+        findHolds = false
         if focusComposer { model.composerFocusRequest = UUID() }
     }
 
@@ -337,7 +266,7 @@ struct ConversationView: View {
             if !find.isEmpty { find.refresh([]) }
             // Nothing to stand on any more, so the thread goes back to following its own tail.
             // Without this, deleting the phrase left a live answer pinned and apparently frozen.
-            if find.query.isEmpty { follow.unpin() }
+            if find.query.isEmpty { findHolds = false }
             return
         }
         find.refresh(ConversationFind.places(in: entries, query: find.query,
@@ -363,172 +292,32 @@ struct ConversationView: View {
         return out
     }
 
-    private func go(to place: FindPlace, _ proxy: ScrollViewProxy) {
-        // Pinned BEFORE the scroll: a result within the last forty points of the thread is inside
-        // the tail-follow slack, and without the pin the next chunk of a streaming answer would
-        // drag the reader straight back down off it.
-        follow.pin()
-        // The thread is lazy, and a jump far up it is a guess: rows that were never built are
-        // placed by an estimate, and with long answers near the end the estimate can be off by
-        // thousands of points — the jump lands on the wrong message, and asking again lands on the
-        // same wrong one. So the result's row is approached in short hops from the nearest row
-        // that IS built, where the estimate is good, and the exact place inside it is aimed at once
-        // the row exists. Only while the reader is still on this result.
-        //
-        // The bound position still says "the bottom edge" from the last time the thread followed
-        // its tail, and a lazy thread that changes height re-applies it; Find holds its own.
-        scroll = ScrollPosition(idType: UUID.self)
+    /// To a result: its message under the find bar, then — for a phrase in prose — the phrase
+    /// itself, put there by the text that holds it once the row is drawn (`ProseNSTextView.aim`).
+    /// The list knows where every message stands, so the jump lands on the first try.
+    private func go(to place: FindPlace) {
+        findHolds = true
+        let row = thread.row(entry: place.entryID, block: place.blockID)
+        thread.scroll(toRow: row)
+        guard place.inProse else { return }
         let target = place.scrollID
-        let wanted = place.entryID
-        showFrom(wanted)
-        proxy.scrollTo(wanted, anchor: .top)
         _Concurrency.Task { @MainActor in
-            for _ in 0..<60 {
+            for _ in 0..<25 {
+                guard findHolds, find.active?.scrollID == target else { return }
+                if thread.isPlaced(row) { break }
                 try? await _Concurrency.Task.sleep(for: .milliseconds(40))
-                guard follow.pinned, find.active?.scrollID == target else { return }
-                if built.ids.contains(wanted) { break }
-                let order = shownEntries.map(\.id)
-                guard let goal = order.firstIndex(of: wanted) else { return }
-                let near = order.indices.filter { built.ids.contains(order[$0]) }
-                    .min { abs($0 - goal) < abs($1 - goal) }
-                guard let near else { proxy.scrollTo(wanted, anchor: .top); continue }
-                let hop = min(abs(goal - near), 12)
-                proxy.scrollTo(order[near + (goal > near ? hop : -hop)], anchor: .top)
             }
-            // The row is there; its own height is now known. Aim at it, then at the place inside it,
-            // and again as whatever was built on the way settles.
-            // Then the place inside it, again and again until the thread stops moving: rows built
-            // on the way are measured after the aim and push the place down under it.
-            proxy.scrollTo(wanted, anchor: .top)
-            var still = 0
-            var last = built.offset
-            for _ in 0..<40 {
-                try? await _Concurrency.Task.sleep(for: .milliseconds(50))
-                guard follow.pinned, find.active?.scrollID == target else { return }
-                proxy.scrollTo(target, anchor: .top)
-                try? await _Concurrency.Task.sleep(for: .milliseconds(30))
-                still = abs(built.offset - last) < 1 && abs(built.height - built.lastHeight) < 1 ? still + 1 : 0
-                last = built.offset
-                built.lastHeight = built.height
-                if still >= 3 { return }
-            }
+            guard findHolds, find.active?.scrollID == target else { return }
+            findJump += 1
         }
     }
 
-    private func step(_ delta: Int, _ proxy: ScrollViewProxy) {
+    private func step(_ delta: Int) {
         guard findShown else { return }
-        if let place = find.step(delta) { go(to: place, proxy) }
+        if let place = find.step(delta) { go(to: place) }
     }
 
-    private static let bottomAnchor = "conversation.bottom"
     private static let log = Logger(subsystem: "app.bulava", category: "thread")
-
-    // MARK: - A thread that stopped drawing
-
-    /// Puts the thread back on screen when the lazy stack has left it standing on a stretch with
-    /// no message built in it.
-    ///
-    /// 5 Oct: "while Bulava works and the chat changes, all the text sometimes disappears, and I
-    /// have to scroll down and up by hand for it to render again." Whenever the thread is measured
-    /// again — the window narrower, the side panel opening, a long answer arriving — the stack
-    /// estimates the rows it has not built, and in a long chat the estimate is off by tens of
-    /// thousands of points. Now and then, depending on timing, the scroll position is restored or
-    /// followed to a place where, by those estimates, there are rows, and in fact there are none:
-    /// nothing is built, nothing is drawn, and nothing changes until a hand moves the thread.
-    /// It is a race inside the stack (`scripts/tests/test-thread-stays-drawn.sh` reproduces it on a
-    /// long chat); no arrangement of the scroll modifiers avoided it every time.
-    ///
-    /// So the thread watches for the state itself. A moment after any change of its geometry or its
-    /// tail, if there are messages and not one of them is built, the stack is built afresh — from
-    /// measurements, not estimates — and taken back to where the reader was: the end while it is
-    /// following, the Find result it is pinned to, or else the messages last on screen.
-    private func checkStillDrawn(_ proxy: ScrollViewProxy) {
-        // One pending look, not one per change: an answer streaming ten times a second would
-        // otherwise push the look back forever and the thread would stay blank while it streams.
-        guard built.drawnCheck == nil, let chat = chatID else { return }
-        built.drawnToken += 1
-        let token = built.drawnToken
-        built.drawnCheck = _Concurrency.Task { @MainActor in
-            defer { if built.drawnToken == token { built.drawnCheck = nil } }
-            try? await _Concurrency.Task.sleep(for: .milliseconds(300))
-            guard !_Concurrency.Task.isCancelled, chatID == chat,
-                  !entries.isEmpty, built.ids.isEmpty else { return }
-            // Three times in ten seconds at most: a stack that keeps going blank must not be rebuilt
-            // in a loop that holds the window still. When the budget is spent, one more look is
-            // booked for the moment it renews, so a thread that went blank and then stood still
-            // is not left that way.
-            let now = Date()
-            built.rebuilds = built.rebuilds.filter { now.timeIntervalSince($0) < 10 }
-            if built.rebuilds.count >= 3, let oldest = built.rebuilds.min() {
-                let wait = max(0.3, 10.05 - now.timeIntervalSince(oldest))
-                try? await _Concurrency.Task.sleep(for: .seconds(wait))
-                guard !_Concurrency.Task.isCancelled, chatID == chat,
-                      !entries.isEmpty, built.ids.isEmpty else { return }
-                built.rebuilds = built.rebuilds.filter { Date().timeIntervalSince($0) < 10 }
-            }
-            built.rebuilds.append(Date())
-
-            // Where the reader was, decided BEFORE the rebuild: the geometry of a fresh stack
-            // passes through a short "bottom" on its way to the real one, and reading the follow
-            // state after it would send somebody reading history to the end.
-            enum Place { case end, find(FindPlace), seen(UUID) }
-            let lastSeen = entries.map(\.id).filter { built.lastSeen.contains($0) }
-            let place: Place
-            if follow.pinned, let result = find.active {
-                place = .find(result)
-            } else if follow.following || lastSeen.isEmpty {
-                place = .end
-            } else {
-                place = .seen(lastSeen[lastSeen.count / 2])
-            }
-
-            threadGeneration += 1
-            try? await _Concurrency.Task.sleep(for: .milliseconds(60))
-            // His hand on the trackpad, or another chat, wins over putting the thread back.
-            guard !_Concurrency.Task.isCancelled, chatID == chat, !scrollingByHand else { return }
-            let described: String
-            switch place {
-            case .find(let result):
-                described = "the Find result"
-                // The way Find itself gets there: the row first, then the place inside it.
-                go(to: result, proxy)
-            case .end:
-                described = "the end"
-                scrollToBottom(proxy, animated: false)
-            case .seen(let id):
-                described = "the messages last on screen"
-                proxy.scrollTo(id, anchor: .center)
-            }
-            Self.log.notice("thread had no message built in view (content \(built.height, privacy: .public) pt, at \(built.offset, privacy: .public)); built it afresh at \(described, privacy: .public)")
-        }
-    }
-
-    /// A page more of the chat's beginning. The reader stays on what they were reading: the
-    /// entry that was first is put back at the top once the new rows are in.
-    private func showEarlier(_ proxy: ScrollViewProxy) {
-        guard let chatID, let keep = shownEntries.first?.id,
-              let earlier = window.earlier(of: entries, in: chatID) else { return }
-        window = earlier
-        _Concurrency.Task { @MainActor in
-            try? await _Concurrency.Task.sleep(for: .milliseconds(30))
-            guard self.chatID == chatID, !follow.following else { return }
-            proxy.scrollTo(keep, anchor: .top)
-        }
-    }
-
-    /// Everything from `entryID` to the end in the thread, so Find can land on it.
-    private func showFrom(_ entryID: UUID) {
-        guard let chatID else { return }
-        window = window.reaching(entryID, of: entries, in: chatID)
-    }
-
-    private func scrollToBottom(_ proxy: ScrollViewProxy, animated: Bool) {
-        let go = {
-            scroll.scrollTo(edge: .bottom)
-            proxy.scrollTo(Self.bottomAnchor, anchor: .bottom)
-        }
-        if animated { withAnimation(Motion.arrive) { go() } } else { go() }
-    }
 
     // MARK: - Invitation
 
@@ -540,26 +329,85 @@ struct ConversationView: View {
         .padding(.vertical, 60)
     }
 
-    // MARK: - Feed
+    // MARK: - Rows
 
-    @ViewBuilder private func feed(_ proxy: ScrollViewProxy) -> some View {
-        if hiddenCount > 0 {
-            EarlierEntriesRow(hidden: hiddenCount) { showEarlier(proxy) }
-                .padding(.bottom, 22)
+    /// A message as its row draws it. Each row's content carries what the thread's environment
+    /// would have handed it — the list hosts every row on its own.
+    private var threadMessage: (ConversationEntry, ThreadEntryPart?) -> AnyView {
+        let mark = findMark
+        let readOnly = archived != nil
+        return { [model, productID] entry, part in
+            // The parts of a long answer stand one under the other as its groups of blocks did;
+            // the room under a message goes under its last part.
+            AnyView(EntryView(entry: entry, productID: productID, part: part)
+                .padding(.bottom, part.map { $0.role == .tail ? 22 : 0 } ?? 22)
+                .modifier(ThreadColumn())
+                .environment(model)
+                .environment(\.findMark, mark)
+                .environment(\.chatReadOnly, readOnly))
         }
-        ForEach(shownEntries) { entry in
-            EntryView(entry: entry, productID: productID)
-                .padding(.bottom, 22)
-                // Where a find jump lands when the whole entry is the result: his own
-                // message, or an answer that carries no blocks of its own. Inside the row, not
-                // on it: an `.id` on the row would replace the identity the lazy stack knows
-                // rows by before they are built, and a jump to one not built yet went nowhere.
-                .background(alignment: .top) {
-                    Color.clear.frame(height: 1).findAnchor(entry: entry.id)
-                        .onAppear { built.appeared(entry.id) }
-                        .onDisappear { built.disappeared(entry.id) }
-                }
+    }
+
+    /// The lines under the last message, as the list's last row.
+    private var threadFooter: ThreadFooter {
+        let mark = findMark
+        let readOnly = archived != nil
+        return ThreadFooter(revision: footerRevision, content: {
+            AnyView(footer
+                .modifier(ThreadColumn())
+                .environment(model)
+                .environment(\.findMark, mark)
+                .environment(\.chatReadOnly, readOnly))
+        })
+    }
+
+    /// What every row is drawn with besides its own message — see `ThreadList.environment`. Not
+    /// whether the conversation is on screen: no row reads it, and with it every drawn row was handed
+    /// its content again each time a section was opened and closed (24 Dec).
+    private var rowEnvironment: String {
+        let mark = findMark
+        return "\(mark.query)|\(mark.activeEntryID?.uuidString ?? "-")|\(mark.activeBlockID ?? "-")|"
+            + "\(mark.activeOccurrence ?? -1)|\(mark.jump)|\(archived != nil)"
+    }
+
+    /// The lines under the last message: the session's status, folders the check did not look
+    /// at, and what to do now the turn has ended.
+    @ViewBuilder private var footer: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            if !entries.contains(where: { $0.kind == .question }) {
+                SessionStatusRow(phase: phase, activity: activity, queueCount: queueCount,
+                                 degradation: model.directDegradation(for: chatID),
+                                 run: chatID.flatMap { model.chatRuns[$0] })
+                    .padding(.top, 12)
+            }
+            UncheckedFoldersRow(chatID: chatID)
+            ChatOutcomeActions(chatID: chatID)
         }
+    }
+
+    /// What the lines under the last message show — not the answer growing above them: they were
+    /// handed over and measured again on every streamed chunk for nothing. A change of their own
+    /// size reaches the list anyway (`ThreadRowHost.onResize`).
+    private var footerRevision: Int {
+        var hasher = Hasher()
+        hasher.combine(chatID)
+        hasher.combine("\(phase)")
+        hasher.combine(activity?.key)
+        hasher.combine(activity?.object)
+        hasher.combine(activity?.detail)
+        hasher.combine(queueCount)
+        hasher.combine(entries.last?.kind == .question)
+        hasher.combine(entries.last?.turnFinished)
+        return hasher.finalize()
+    }
+
+    /// A height to place a message at before it is drawn: its words at the column's width.
+    /// Read from the byte counts, not the characters: counting characters walks every message
+    /// of the chat on every streamed chunk (a profile, 23 Dec). Two bytes a letter, as Ukrainian
+    /// and Russian take in UTF-8, give a height close enough to place a row before it is drawn.
+    private static func estimate(_ entry: ConversationEntry) -> CGFloat {
+        let bytes = max(entry.text.utf8.count, entry.blocks.reduce(0) { $0 + $1.text.utf8.count })
+        return 70 + (CGFloat(bytes) / 190).rounded(.up) * 22 + CGFloat(entry.blocks.count) * 12
     }
 
 }
@@ -992,105 +840,15 @@ extension EnvironmentValues {
     }
 }
 
-/// The rows a lazy thread has built — see `ConversationView.go(to:_:)`.
-@MainActor
-/// The end of one chat the thread holds — see `ConversationView.window`.
-struct TailWindow: Equatable {
-    var chatID: UUID?
-    /// The oldest entry in the thread. nil: the last `pageSize`.
-    var firstID: UUID?
-    var pageSize = ConversationView.pageSize
 
-    /// What the thread holds of `entries`: from `firstID` to the end, or the last page when the
-    /// window is another chat's or its entry is gone.
-    func shown(of entries: [ConversationEntry], in chatID: UUID?) -> ArraySlice<ConversationEntry> {
-        guard self.chatID == chatID, let firstID,
-              let start = entries.firstIndex(where: { $0.id == firstID }) else { return entries.suffix(pageSize) }
-        return entries[start...]
+
+
+/// The reading column every row of the thread is set in.
+private struct ThreadColumn: ViewModifier {
+    func body(content: Content) -> some View {
+        content
+            .frame(maxWidth: Metrics.readingWidth, alignment: .leading)
+            .frame(maxWidth: .infinity)
+            .padding(.horizontal, 30)
     }
-
-    /// A page further back; nil when the beginning is already in.
-    func earlier(of entries: [ConversationEntry], in chatID: UUID) -> TailWindow? {
-        let start = shown(of: entries, in: chatID).startIndex
-        guard start > entries.startIndex else { return nil }
-        return TailWindow(chatID: chatID, firstID: entries[max(entries.startIndex, start - pageSize)].id,
-                          pageSize: pageSize)
-    }
-
-    /// Far enough back to hold `entryID` (and a few before it, for context).
-    func reaching(_ entryID: UUID, of entries: [ConversationEntry], in chatID: UUID) -> TailWindow {
-        guard let index = entries.firstIndex(where: { $0.id == entryID }),
-              index < shown(of: entries, in: chatID).startIndex else { return self }
-        return TailWindow(chatID: chatID, firstID: entries[max(entries.startIndex, index - 5)].id,
-                          pageSize: pageSize)
-    }
-}
-
-/// At the top of a long chat's thread: how much is above, and a page more of it. Reaching it by
-/// scrolling loads the page by itself — a reader scrolling up wants to keep reading — and the
-/// button is there for a keyboard and for a reader who stopped right at it.
-private struct EarlierEntriesRow: View {
-    let hidden: Int
-    let load: () -> Void
-    @State private var asked = false
-
-    var body: some View {
-        HStack {
-            Spacer()
-            Button(action: ask) {
-                Label("Show \(hidden) earlier messages", systemImage: "arrow.up")
-            }
-            .buttonStyle(.borderless)
-            .font(Typo.caption)
-            .foregroundStyle(Palette.textSecondary)
-            Spacer()
-        }
-        .padding(.vertical, 6)
-        .onAppear(perform: ask)
-        .onChange(of: hidden) { _, _ in asked = false }
-    }
-
-    private func ask() {
-        guard !asked else { return }
-        asked = true
-        load()
-    }
-}
-
-private final class BuiltRows {
-    /// Counted, not a set: when the thread is built afresh the new row can appear before the old
-    /// one with the same id has gone, and a set would then drop a row that is on screen.
-    private var counts: [UUID: Int] = [:]
-    var ids: Set<UUID> { Set(counts.keys) }
-    /// The rows built just before the last of them went: where the reader was when the thread
-    /// went blank.
-    private(set) var lastSeen: Set<UUID> = []
-    var drawnCheck: _Concurrency.Task<Void, Never>?
-    /// Which booked look is the current one, so a look that was called off cannot clear the next.
-    var drawnToken = 0
-    var rebuilds: [Date] = []
-
-    func appeared(_ id: UUID) {
-        counts[id, default: 0] += 1
-        lastSeen = Set(counts.keys)
-    }
-
-    func disappeared(_ id: UUID) {
-        guard let count = counts[id] else { return }
-        if count > 1 { counts[id] = count - 1; return }
-        if counts.count == 1 { lastSeen = Set(counts.keys) }
-        counts[id] = nil
-    }
-
-    /// Another chat: nothing it built and no look booked for it carries over.
-    func reset() {
-        drawnCheck?.cancel()
-        drawnCheck = nil
-        rebuilds = []
-        lastSeen = []
-    }
-    /// The last scroll reading, kept here rather than in state for the same reason.
-    var offset: CGFloat = 0
-    var height: CGFloat = 0
-    var lastHeight: CGFloat = 0
 }

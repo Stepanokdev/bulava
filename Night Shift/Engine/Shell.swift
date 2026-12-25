@@ -179,6 +179,10 @@ private nonisolated final class ProcessRunner: @unchecked Sendable {
             readLock.lock()
             let d = h.availableData
             if !d.isEmpty { collector.appendOut(d) }
+            // Nothing read is the end of the pipe, and the handler is called again and again at
+            // its end until it is taken off: a command that closed its output and went on running
+            // kept a core busy here for as long as it ran (a sample of the app at rest, 24 Dec).
+            if d.isEmpty { h.readabilityHandler = nil }
             readLock.unlock()
             guard !d.isEmpty else { return }
             self?.bumpIdle()
@@ -188,6 +192,7 @@ private nonisolated final class ProcessRunner: @unchecked Sendable {
             readLock.lock()
             let d = h.availableData
             if !d.isEmpty { collector.appendErr(d) }
+            if d.isEmpty { h.readabilityHandler = nil }
             readLock.unlock()
             guard !d.isEmpty else { return }
             self?.bumpIdle()

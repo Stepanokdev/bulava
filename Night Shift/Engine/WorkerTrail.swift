@@ -122,7 +122,7 @@ nonisolated enum WorkerTrail {
     }
 
     static func directory(for path: String) -> URL {
-        FileManager.default.homeDirectoryForCurrentUser
+        AgentHome.root
             .appendingPathComponent(".claude/projects")
             .appendingPathComponent(WorkerActivity.transcriptDirName(for: path))
     }
@@ -162,5 +162,17 @@ nonisolated enum WorkerTrail {
         let f = ISO8601DateFormatter()
         f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
         return f
+    }()
+}
+
+/// Where Claude Code's transcripts and Codex's rollouts are read from: the home folder, or the one
+/// `BULAVA_AGENT_HOME` names — a frozen copy of them, so a measurement of two builds reads the same
+/// bytes (scripts/perf/background.sh). Nothing is ever written there.
+nonisolated enum AgentHome {
+    static let root: URL = {
+        if let dir = ProcessInfo.processInfo.environment["BULAVA_AGENT_HOME"], !dir.isEmpty {
+            return URL(fileURLWithPath: dir, isDirectory: true)
+        }
+        return FileManager.default.homeDirectoryForCurrentUser
     }()
 }

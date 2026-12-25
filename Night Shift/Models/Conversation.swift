@@ -34,12 +34,44 @@ nonisolated struct DecisionRecord: Codable, Equatable, Sendable {
         defaultAction = try? c.decodeIfPresent(String.self, forKey: .defaultAction)
         unblockAction = try? c.decodeIfPresent(String.self, forKey: .unblockAction)
         if let items = try? c.decode([Item].self, forKey: .items), !items.isEmpty {
-            self.items = items
+            self.items = items.map { item in
+                var item = item
+                item.options = Self.rejoiningWrappedOptions(item.options)
+                return item
+            }
         } else {
             let q = (try? c.decode(String.self, forKey: .legacyQuestion)) ?? headline
             let o = (try? c.decode([String].self, forKey: .legacyOptions)) ?? []
             self.items = [Item(question: q, header: nil, options: o, multiSelect: false)]
         }
+    }
+
+    /// A screen choice the terminal wrapped onto the next line, read before 25 Dec as two choices:
+    /// "Continue, and don't ask again for … (Example" and "Studio OU) → …". A card kept from then
+    /// would show the tail as a button of its own and number the choices after it wrong. The tail is
+    /// recognised by closing a bracket the choice above left open, which no choice of its own does.
+    static func rejoiningWrappedOptions(_ options: [String]) -> [String] {
+        var out: [String] = []
+        for option in options {
+            if let last = out.last, depth(last) > 0, closesFirst(option) {
+                out[out.count - 1] = last + " " + option
+            } else {
+                out.append(option)
+            }
+        }
+        return out
+    }
+
+    private static func depth(_ text: String) -> Int {
+        text.reduce(0) { $0 + ($1 == "(" ? 1 : $1 == ")" ? -1 : 0) }
+    }
+
+    private static func closesFirst(_ text: String) -> Bool {
+        var depth = 0
+        for ch in text {
+            if ch == "(" { depth += 1 } else if ch == ")" { depth -= 1; if depth < 0 { return true } }
+        }
+        return false
     }
 
     init(headline: String, situation: String? = nil, items: [Item], gateLabelKey: String? = nil,

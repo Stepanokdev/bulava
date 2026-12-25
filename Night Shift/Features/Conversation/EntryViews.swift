@@ -3,11 +3,18 @@ import SwiftUI
 struct EntryView: View {
     let entry: ConversationEntry
     let productID: UUID
+    /// The part of a long answer this row draws (see `ThreadEntryPart`); nil for the whole message.
+    var part: ThreadEntryPart? = nil
 
     var body: some View {
         switch entry.kind {
         case .user:     MessageEntry(entry: entry, isUser: true)
-        case .foreman:  MessageEntry(entry: entry, isUser: false)
+        case .foreman:
+            if let part {
+                MessageEntry(entry: entry, isUser: false, part: part)
+            } else {
+                MessageEntry(entry: entry, isUser: false)
+            }
         case .codex:    CodexMessageEntry(entry: entry)
         case .event:    EventEntry(entry: entry)
         case .question: QuestionEntry(entry: entry)
@@ -26,6 +33,9 @@ private struct MessageEntry: View {
     @Environment(\.chatReadOnly) private var readOnly
     let entry: ConversationEntry
     let isUser: Bool
+    /// A part of a long answer: the header goes with the first, what stands under the answer with
+    /// the last, and the spacing between the parts is the spacing between the groups of blocks.
+    var part: ThreadEntryPart? = nil
     @State private var copied = false
     @State private var hovering = false
 
@@ -58,6 +68,66 @@ private struct MessageEntry: View {
     private var pending: ForemanProposal? { model.liveProposal(for: entry) }
 
     var body: some View {
+        if let part {
+            partBody(part)
+        } else {
+            wholeBody
+        }
+    }
+
+    @ViewBuilder private func partBody(_ part: ThreadEntryPart) -> some View {
+        let blocks = BlockStack(blocks: part.blocks, artifactBase: model.artifactBase, entryID: entry.id,
+                                productID: entry.productID, chatID: entry.chatID)
+        switch part.role {
+        case .head:
+            VStack(alignment: .leading, spacing: 7) {
+                header
+                blocks
+            }
+        case .middle:
+            blocks.padding(.top, BlockStack.spacing)
+        case .tail:
+            VStack(alignment: .leading, spacing: 7) {
+                blocks
+                under
+            }
+            .padding(.top, BlockStack.spacing)
+        }
+    }
+
+    private var header: some View {
+        HStack(spacing: 7) {
+            SpeakerAvatar(initial: isUser ? "I" : "N", isForeman: !isUser)
+            Text(isUser ? "You" : "Night Shift")
+                .font(Typo.meta)
+                .foregroundStyle(Palette.textFaint)
+            Text(Fmt.clock(entry.at))
+                .font(Typo.meta)
+                .foregroundStyle(Palette.textFaint)
+            // How long the answer took, once it is finished — "Worked for 21m 40s" (22.10).
+            if !isUser, let worked = entry.workedFor, worked >= 5 {
+                Text(verbatim: "· " + String(format: String(localized: "Worked for %@"), Fmt.elapsed(worked)))
+                    .font(Typo.meta)
+                    .foregroundStyle(Palette.textFaint)
+            }
+        }
+    }
+
+    /// What stands under Bulava's answer: its attachments, a proposal to confirm, the explanation.
+    @ViewBuilder private var under: some View {
+        if !entry.attachments.isEmpty {
+            AttachmentStrip(attachments: entry.attachments)
+        }
+        if let proposal = pending {
+            confirmRow(proposal)
+                .disabled(readOnly)
+                .padding(.top, 2)
+        }
+        ExplainRow(target: .turn(entry))
+            .padding(.top, 2)
+    }
+
+    private var wholeBody: some View {
         VStack(alignment: .leading, spacing: 7) {
             HStack(spacing: 7) {
                 SpeakerAvatar(initial: isUser ? "I" : "N", isForeman: !isUser)

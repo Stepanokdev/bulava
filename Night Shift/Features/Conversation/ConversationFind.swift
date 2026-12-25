@@ -352,6 +352,10 @@ nonisolated struct FindMark: Equatable, Sendable {
     var activeBlockID: String?
     var activeOccurrence: Int?
 
+    /// Bumped each time a jump has settled on its result's message; the text holding the result
+    /// then puts the phrase itself in view (see `ProseNSTextView.aim(_:)`).
+    var jump = 0
+
     var searching: Bool { !query.isEmpty }
 
     /// Is this the piece the reader is standing on?
@@ -414,7 +418,8 @@ nonisolated struct FindMark: Equatable, Sendable {
                          entryID: entry,
                          blockID: block,
                          activeOccurrence: isActive(entry: entry, block: block)
-                            ? activeOccurrence : nil)
+                            ? activeOccurrence : nil,
+                         jump: isActive(entry: entry, block: block) && jump > 0 ? jump : nil)
     }
 }
 
@@ -431,6 +436,10 @@ nonisolated struct ProseFind: Equatable, Sendable {
     /// Which occurrence in `displayed` the reader was taken to, or nil when the one they are on
     /// is somewhere else in the thread.
     var activeOccurrence: Int?
+
+    /// The settled jump the reader was taken by, on the prose holding the result only, so a new
+    /// jump redraws nothing else in the thread.
+    var jump: Int?
 }
 
 private struct FindMarkKey: EnvironmentKey {

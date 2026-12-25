@@ -43,7 +43,7 @@ final class ChatTranscriptFeed {
         stopped = true
         pump?.cancel()
         pump = nil
-        publish(persist: true)
+        publish(persist: true, everyTurn: true)
     }
 
     nonisolated struct Turn: Sendable {
@@ -76,6 +76,11 @@ final class ChatTranscriptFeed {
         /// the next step is what splits the turn there. Decided from the transcript's own times, so
         /// a fold from the start after a restart splits it in the same places.
         var lastWorkAt: Date?
+        /// The turns changed since they were last handed to the chat, by index, and whether a turn
+        /// was added: a chunk written into one turn hands over that turn alone. Every turn of a
+        /// long chat was rendered and handed over each second while anything in it was written.
+        var touched: Set<Int> = []
+        var grew = false
     }
 
     func drain() async {
@@ -113,7 +118,10 @@ final class ChatTranscriptFeed {
 
         func take(_ lines: [String]) {
             for line in lines {
-                if let prompt = userPrompt(in: line) {
+                // Read once: each question below used to parse the line again, eight times a line,
+                // most of what reading a long transcript cost at launch.
+                guard let object = json(line) else { continue }
+                if let prompt = userPrompt(in: object) {
 
                     if let existing = state.turns.firstIndex(where: { $0.promptKey == prompt.key
                                                                      && $0.segment == 0 }) {
@@ -121,19 +129,22 @@ final class ChatTranscriptFeed {
                     } else {
                         state.turns.append(Turn(promptKey: prompt.key, segment: 0, at: prompt.at))
                         state.current = state.turns.indices.last
+                        state.touched.insert(state.turns.count - 1)
+                        state.grew = true
                     }
                     state.split = false
                     state.lastWorkAt = prompt.at
                     continue
                 }
-                state.pendingAsks.formUnion(askedQuestionIDs(in: line))
-                let ended = transcriptTurnEnded(in: line)
+                state.pendingAsks.formUnion(askedQuestionIDs(in: object))
+                let ended = transcriptTurnEnded(in: object)
                 guard var index = state.current else { continue }
 
-                let movedOn = answersQuestion(in: line, pending: &state.pendingAsks)
-                    || wasInterrupted(in: line)
-                    || (isInjectedInstruction(in: line) && state.turns[index].reducer.isFinished)
-                let events = AgentEvent.decode(line: line).filter {
+                let movedOn = answersQuestion(in: object, pending: &state.pendingAsks)
+                    || wasInterrupted(in: object)
+                    || (isInjectedInstruction(in: object) && state.turns[index].reducer.isFinished)
+                let at = timestamp(in: object)
+                let events = AgentEvent.decode(object: object).filter {
                     if case .initialized = $0 { return false }
                     return true
                 }
@@ -144,7 +155,7 @@ final class ChatTranscriptFeed {
                 }
                 // The result of the step he just allowed still belongs to that step; the first new
                 // step written after his answer is where the turn below it begins.
-                if opensWork, let at = timestamp(in: line) {
+                if opensWork, let at = at {
                     let since = state.lastWorkAt
                     if state.screenAnswers.contains(where: { answer in
                         answer <= at && (since.map { answer > $0 } ?? false)
@@ -157,16 +168,22 @@ final class ChatTranscriptFeed {
                     let previous = state.turns[index]
                     state.turns.append(Turn(promptKey: previous.promptKey,
                                             segment: previous.segment + 1,
-                                            at: timestamp(in: line) ?? previous.finishedAt
+                                            at: at ?? previous.finishedAt
                                                 ?? previous.at))
                     index = state.turns.index(before: state.turns.endIndex)
                     state.current = index
+                    state.touched.insert(index)
+                    state.grew = true
                     state.split = false
                 }
                 for event in events {
-                    if state.turns[index].reducer.accept(event) { changed = true }
+                    if state.turns[index].reducer.accept(event) {
+                        changed = true
+                        state.touched.insert(index)
+                    }
                     if case .turnFinished = event {
-                        state.turns[index].finishedAt = timestamp(in: line) ?? state.turns[index].at
+                        state.turns[index].finishedAt = at ?? state.turns[index].at
+                        state.touched.insert(index)
                     }
                 }
 
@@ -176,7 +193,8 @@ final class ChatTranscriptFeed {
                                                                        isError: false)) {
                         changed = true
                     }
-                    state.turns[index].finishedAt = timestamp(in: line) ?? state.turns[index].at
+                    state.turns[index].finishedAt = at ?? state.turns[index].at
+                    state.touched.insert(index)
                 }
                 if ended || movedOn { state.split = true }
             }
@@ -202,9 +220,11 @@ final class ChatTranscriptFeed {
     }
 
     nonisolated static func userPrompt(in line: String) -> (key: String, at: Date)? {
-        guard let data = line.data(using: .utf8),
-              let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              object["type"] as? String == "user",
+        json(line).flatMap { userPrompt(in: $0) }
+    }
+
+    nonisolated static func userPrompt(in object: [String: Any]) -> (key: String, at: Date)? {
+        guard object["type"] as? String == "user",
               let message = object["message"] as? [String: Any] else { return nil }
 
         if object["isMeta"] as? Bool == true || object["isSidechain"] as? Bool == true
@@ -237,7 +257,11 @@ final class ChatTranscriptFeed {
     }
 
     nonisolated static func askedQuestionIDs(in line: String) -> Set<String> {
-        guard let object = json(line), object["type"] as? String == "assistant",
+        json(line).map { askedQuestionIDs(in: $0) } ?? []
+    }
+
+    nonisolated static func askedQuestionIDs(in object: [String: Any]) -> Set<String> {
+        guard object["type"] as? String == "assistant",
               let message = object["message"] as? [String: Any],
               let content = message["content"] as? [[String: Any]] else { return [] }
         return Set(content.compactMap { block in
@@ -247,7 +271,12 @@ final class ChatTranscriptFeed {
     }
 
     nonisolated static func answersQuestion(in line: String, pending: inout Set<String>) -> Bool {
-        guard !pending.isEmpty, let object = json(line), object["type"] as? String == "user",
+        guard !pending.isEmpty, let object = json(line) else { return false }
+        return answersQuestion(in: object, pending: &pending)
+    }
+
+    nonisolated static func answersQuestion(in object: [String: Any], pending: inout Set<String>) -> Bool {
+        guard !pending.isEmpty, object["type"] as? String == "user",
               let message = object["message"] as? [String: Any],
               let content = message["content"] as? [[String: Any]] else { return false }
         let answered = content.compactMap { block in
@@ -259,7 +288,11 @@ final class ChatTranscriptFeed {
     }
 
     nonisolated static func wasInterrupted(in line: String) -> Bool {
-        guard let object = json(line), object["type"] as? String == "user" else { return false }
+        json(line).map { wasInterrupted(in: $0) } ?? false
+    }
+
+    nonisolated static func wasInterrupted(in object: [String: Any]) -> Bool {
+        guard object["type"] as? String == "user" else { return false }
         if object["interruptedMessageId"] != nil { return true }
         guard let message = object["message"] as? [String: Any] else { return false }
         if let text = message["content"] as? String { return text.hasPrefix("[Request interrupted") }
@@ -271,7 +304,11 @@ final class ChatTranscriptFeed {
     }
 
     nonisolated static func isInjectedInstruction(in line: String) -> Bool {
-        guard let object = json(line), object["type"] as? String == "user",
+        json(line).map { isInjectedInstruction(in: $0) } ?? false
+    }
+
+    nonisolated static func isInjectedInstruction(in object: [String: Any]) -> Bool {
+        guard object["type"] as? String == "user",
               let message = object["message"] as? [String: Any] else { return false }
 
         if let blocks = message["content"] as? [[String: Any]],
@@ -290,9 +327,11 @@ final class ChatTranscriptFeed {
     }
 
     nonisolated static func transcriptTurnEnded(in line: String) -> Bool {
-        guard let data = line.data(using: .utf8),
-              let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              object["type"] as? String == "assistant",
+        json(line).map { transcriptTurnEnded(in: $0) } ?? false
+    }
+
+    nonisolated static func transcriptTurnEnded(in object: [String: Any]) -> Bool {
+        guard object["type"] as? String == "assistant",
               let message = object["message"] as? [String: Any] else { return false }
         return message["stop_reason"] as? String == "end_turn"
     }
@@ -306,15 +345,44 @@ final class ChatTranscriptFeed {
 
     private nonisolated static func timestamp(in object: [String: Any]) -> Date? {
         guard let raw = object["timestamp"] as? String else { return nil }
-        let fractional = ISO8601DateFormatter()
-        fractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        let plain = ISO8601DateFormatter()
-        plain.formatOptions = [.withInternetDateTime]
-        return fractional.date(from: raw) ?? plain.date(from: raw)
+        return fractionalStamp.date(from: raw) ?? plainStamp.date(from: raw)
     }
 
-    private func publish(persist: Bool) {
-        for turn in reading.turns {
+    /// Made once: two formatters were made for every line of every transcript read, most of what
+    /// reading a long one at launch cost. ISO8601DateFormatter is safe to share between threads.
+    private nonisolated(unsafe) static let fractionalStamp: ISO8601DateFormatter = {
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return f
+    }()
+    private nonisolated(unsafe) static let plainStamp: ISO8601DateFormatter = {
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime]
+        return f
+    }()
+
+    /// How many turns the last hand-over carried (the test drive reads it).
+    private(set) var lastPublishedTurns = 0
+    /// The most turns any one hand-over carried since the test drive last set it to 0: read at
+    /// each hand-over, not by looking at the last one now and then, which can miss one between.
+    var mostPublishedTurns = 0
+    private(set) var publishedTurns = 0
+    private(set) var publishes = 0
+    /// How far the transcript has been read, in bytes (the test drive reads it).
+    var readOffset: UInt64 { reading.offset }
+
+    private func publish(persist: Bool, everyTurn: Bool = false) {
+        let indices = everyTurn ? Array(reading.turns.indices)
+            : reading.touched.sorted().filter { reading.turns.indices.contains($0) }
+        let grew = everyTurn || reading.grew
+        reading.touched = []
+        reading.grew = false
+        lastPublishedTurns = indices.count
+        mostPublishedTurns = max(mostPublishedTurns, indices.count)
+        publishedTurns += indices.count
+        publishes += 1
+        for index in indices {
+            let turn = reading.turns[index]
             let blocks = turn.reducer.renderable
             guard !blocks.isEmpty else { continue }
             let id = Self.entryID(chatID: chatID, sessionID: sessionID, turnKey: turn.key)
@@ -331,7 +399,7 @@ final class ChatTranscriptFeed {
             // needs it — see `ConversationEntry.turnFinished`.
             store.setTurnFinished(entryID: id, turn.reducer.isFinished, endedAt: turn.finishedAt)
         }
-        retireStaleSegments()
+        if grew { retireStaleSegments() }
         adoptLegacyReportKey()
         if let finished = reading.turns.last(where: { $0.reducer.isFinished }),
            let finishedAt = finished.finishedAt {

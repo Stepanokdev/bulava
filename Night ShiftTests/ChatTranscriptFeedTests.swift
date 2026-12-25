@@ -56,6 +56,37 @@ nonisolated final class ChatTranscriptFeedTests: XCTestCase {
         XCTAssertEqual(agent[1].text, "Continuing in context.")
     }
 
+    /// A line written into the last turn hands that turn alone to the chat: every turn of a long
+    /// chat was rendered and handed over each second while Claude wrote into it.
+    @MainActor
+    func testALineWrittenHandsOverOnlyItsTurn() async throws {
+        let transcript = directory.appendingPathComponent("session.jsonl")
+        let lines = [
+            user("u1", "First", second: 1), assistant("a1", "One.", endTurn: true, second: 1),
+            user("u2", "Second", second: 2), assistant("a2", "Two.", endTurn: true, second: 2),
+            user("u3", "Third", second: 3), assistant("a3", "Working on it."),
+        ]
+        try (lines.joined(separator: "\n") + "\n").write(to: transcript, atomically: true, encoding: .utf8)
+        let store = ConversationStore(fileURL: directory.appendingPathComponent("entries.json"),
+                                      chatsURL: directory.appendingPathComponent("chats.json"))
+        let productID = UUID(), chat = store.newChat(for: productID)
+        let feed = ChatTranscriptFeed(chatID: chat.id, productID: productID,
+                                      sessionID: "session", transcript: transcript, store: store)
+        await feed.drain()
+        XCTAssertEqual(feed.lastPublishedTurns, 3, "read whole: every turn once")
+
+        let handle = try FileHandle(forWritingTo: transcript)
+        try handle.seekToEnd()
+        try handle.write(contentsOf: Data((assistant("a4", "Still on the third.") + "\n").utf8))
+        try handle.close()
+        await feed.drain()
+        XCTAssertEqual(feed.lastPublishedTurns, 1, "only the turn written into")
+        let agent = store.entries(inChat: chat.id).filter { $0.kind == .foreman }
+        XCTAssertEqual(agent.count, 3)
+        XCTAssertEqual(agent.last?.text, "Working on it.\n\nStill on the third.")
+        XCTAssertEqual(agent.first?.text, "One.")
+    }
+
     @MainActor
     func testRereadingTheSameSessionDoesNotDuplicateTurns() async throws {
         let transcript = directory.appendingPathComponent("session.jsonl")

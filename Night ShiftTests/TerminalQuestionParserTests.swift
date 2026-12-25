@@ -544,3 +544,54 @@ nonisolated final class TerminalQuestionParserTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: received), Data([0x1B]), "Escape, and nothing after it")
     }
 }
+
+nonisolated final class TerminalQuestionWrappedChoiceTests: XCTestCase {
+    /// A choice too long for the terminal goes on at the numbers' column: it is one choice, with
+    /// its own number, not a second one (the account screen of 18 Dec).
+    func testAChoiceWrappedToTheNextLineIsOneChoice() throws {
+        let pane = """
+        ────────────────────────────────────────────────────────────────────────────────
+        This session belongs to another account
+        Started as    agent-1@example.com (Example Studio OU)
+        Logged in as  owner@example.com (Example Studio OU)
+
+        ❯ 1. Exit Claude Code
+          2. Change login
+          3. Copy to owner@example.com (Example Studio OU) and continue
+          4. Continue, and don't ask again for agent-1@example.com (Example
+          Studio OU) → owner@example.com (Example Studio OU)
+
+        Enter to confirm · Esc to exit
+        """
+        let parsed = try XCTUnwrap(TerminalQuestionParser.parse(pane))
+        let whole = "Continue, and don't ask again for agent-1@example.com (Example "
+            + "Studio OU) → owner@example.com (Example Studio OU)"
+        XCTAssertEqual(parsed.questions[0].options,
+                       ["Exit Claude Code", "Change login",
+                        "Copy to owner@example.com (Example Studio OU) and continue", whole])
+        XCTAssertEqual(parsed.terminalOptionIndices[whole], 4)
+        XCTAssertEqual(parsed.terminalSelectedIndex, 1)
+    }
+
+    /// A card kept in his history from before the fix (11 Dec) holds the tail as a fifth choice;
+    /// read back, it is one choice, fourth, as on the screen. Choices with their own brackets stay.
+    func testACardKeptWithTheTailAsAChoiceIsReadBackAsOne() throws {
+        let kept = #"""
+        {"headline": "This session belongs to another account", "items": [{"multiSelect": false,
+          "question": "This session belongs to another account",
+          "options": ["Exit Claude Code", "Change login",
+            "Copy to agent-1@example.com (Example Studio OU) and continue",
+            "Continue, and don't ask again for owner@example.com (Example",
+            "Studio OU) → agent-1@example.com (Example Studio OU)"]}]}
+        """#
+        let record = try JSONDecoder().decode(DecisionRecord.self, from: Data(kept.utf8))
+        XCTAssertEqual(record.options, [
+            "Exit Claude Code", "Change login",
+            "Copy to agent-1@example.com (Example Studio OU) and continue",
+            "Continue, and don't ask again for owner@example.com (Example "
+                + "Studio OU) → agent-1@example.com (Example Studio OU)"])
+        XCTAssertEqual(DecisionRecord.rejoiningWrappedOptions(["Yes (recommended)", "No (keep it)", "Later"]),
+                       ["Yes (recommended)", "No (keep it)", "Later"])
+        XCTAssertEqual(DecisionRecord.rejoiningWrappedOptions(["Use (a", "b)", "c) text"]), ["Use (a b)", "c) text"])
+    }
+}

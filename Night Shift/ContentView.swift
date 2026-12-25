@@ -261,7 +261,15 @@ private struct BusyChatFaceSwitch: View {
 
 private struct DetailSurface: View {
     @Environment(AppModel.self) private var model
-    let route: Route
+    /// The route the window title was made from. The screen does not use it: it reads the route
+    /// itself, so it follows it even when the view above misses an update — back from a section by
+    /// a click, the route said the chat, the sidebar showed the chat, and the title and this column
+    /// stayed on the section for the rest of the session (his copy, 23 Dec, frames of three runs
+    /// in ten, old thread and new). This view's own reading is a dependency of its own.
+    let given: Route
+    private var route: Route { model.route }
+
+    init(route: Route) { given = route }
 
     /// The conversation on screen, or the one kept under a section to come back to.
     private var conversationID: UUID? {

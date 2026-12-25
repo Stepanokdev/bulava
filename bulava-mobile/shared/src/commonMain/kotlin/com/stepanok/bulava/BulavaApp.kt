@@ -8,14 +8,18 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -75,10 +79,18 @@ fun BulavaApp(real: AppController) {
     LaunchedEffect(real) { real.demoRequests.collect { startDemo(); real.demoStarted() } }
     DisposableEffect(Unit) { onDispose { demo?.close() } }
 
+    // On iOS the status area can sit beside the app. Pad the content inside each full-width background.
+    val horizontalSafeArea = if (real.platform.platformName == "ios") {
+        Modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
+    } else {
+        Modifier
+    }
     val session = demo
     if (session == null) {
         val macLanguage by real.link.language.collectAsState()
-        MacLanguageResources(macLanguage) { App(real, onTryDemo = ::startDemo) }
+        MacLanguageResources(macLanguage) {
+            App(real, onTryDemo = ::startDemo, contentInsets = horizontalSafeArea)
+        }
         return
     }
     key(session) {
@@ -86,9 +98,13 @@ fun BulavaApp(real: AppController) {
         LaunchedEffect(session) { session.controller.link.state.collect { if (it is LinkState.Unpaired) exitDemo() } }
         BulavaTheme {
             Column(Modifier.fillMaxSize().background(Bulava.colors.background)) {
-                DemoBar(onExit = ::exitDemo)
-                Box(Modifier.weight(1f).consumeWindowInsets(WindowInsets.statusBars)) {
-                    App(session.controller, onExitDemo = ::exitDemo)
+                DemoBar(onExit = ::exitDemo, contentInsets = horizontalSafeArea)
+                Box(Modifier.weight(1f)) {
+                    App(
+                        session.controller,
+                        onExitDemo = ::exitDemo,
+                        contentInsets = horizontalSafeArea.consumeWindowInsets(WindowInsets.statusBars),
+                    )
                 }
             }
         }
@@ -97,11 +113,12 @@ fun BulavaApp(real: AppController) {
 
 /** Above every screen of the demo, so it is never mistaken for a real Mac's work. */
 @Composable
-private fun DemoBar(onExit: () -> Unit) {
+private fun DemoBar(onExit: () -> Unit, contentInsets: Modifier) {
     val c = Bulava.colors
     Column(Modifier.fillMaxWidth().background(c.surfaceMuted)) {
         Row(
-            Modifier.fillMaxWidth().statusBarsPadding().heightIn(min = 44.dp).padding(start = 16.dp, end = 4.dp),
+            Modifier.fillMaxWidth().then(contentInsets).statusBarsPadding()
+                .heightIn(min = 44.dp).padding(start = 16.dp, end = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(

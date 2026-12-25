@@ -117,7 +117,7 @@ struct WhereItWorksControl: View {
     @State private var pendingMove: ChatFolderChoice?
 
     private var chat: Chat? { chatID.flatMap { model.conversations.chat(id: $0) } }
-    private var fresh: Bool { chatID.map { model.conversations.entries(inChat: $0).isEmpty } ?? true }
+    private var fresh: Bool { chatID.map { !model.conversations.hasEntries(inChat: $0) } ?? true }
     private var inCopy: Bool { chat?.wantsCopy == true || chat?.workCopyID != nil }
     private var choices: [ChatFolderChoice] { model.chatFolderChoices(productID: productID) }
     private var folder: Project? { model.chatFolder(productID: productID, chatID: chatID) }

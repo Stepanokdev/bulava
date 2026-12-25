@@ -260,6 +260,52 @@ nonisolated final class WeekCollectorTests: XCTestCase {
         XCTAssertEqual(raw.agentSec.reduce(0, +), 1800, accuracy: 1)
     }
 
+    /// A review's rollout grows a line at a time and runs to megabytes: what was read is not read
+    /// again. Shown by changing a count already read — read from the start it would change the sum.
+    func testAGrowingCodexRolloutIsReadFromWhereItLeftOff() async throws {
+        let collector = WeekCollector(sources: sources)
+        let dir = root.appendingPathComponent("codex/2026/10/04")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        func count(_ ts: String, _ total: Int) -> String {
+            line(["timestamp": ts, "type": "event_msg",
+                  "payload": ["type": "token_count", "info": ["total_token_usage": ["input_tokens": total, "output_tokens": 0]]]])
+        }
+        let file = dir.appendingPathComponent("rollout-y.jsonl")
+        let first = count("2026-10-04T20:00:00.000Z", 5_000) + "\n" + count("2026-10-05T10:00:00.000Z", 7_000) + "\n"
+        try first.write(to: file, atomically: true, encoding: .utf8)
+        var raw = await collector.collect(now: at("2026-10-07T03:00:00Z"), calendar: kyiv)
+        XCTAssertEqual(raw.codexTokens, 2_000)
+
+        // Sunday's count rewritten in place (same length) and a new count appended: only the new
+        // line is read, so Sunday stays 5 000.
+        let changed = first.replacingOccurrences(of: "5000", with: "9000")
+            + count("2026-10-06T10:00:00.000Z", 12_000) + "\n"
+        XCTAssertEqual(changed.utf8.count, first.utf8.count + (count("2026-10-06T10:00:00.000Z", 12_000) + "\n").utf8.count)
+        try changed.write(to: file, atomically: false, encoding: .utf8)
+        try FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: file.path)
+        raw = await collector.collect(now: at("2026-10-07T03:00:00Z"), calendar: kyiv)
+        XCTAssertEqual(raw.codexTokens, 7_000, "12 000 minus the 5 000 read before; read from the start it would be 3 000")
+    }
+
+    /// A count written while the statistics read — its time past the end of that collection — is
+    /// taken in by the next one once its time has come, with nothing new written to the file.
+    func testACodexCountPastTheEndIsTakenLater() async throws {
+        let collector = WeekCollector(sources: sources)
+        let dir = root.appendingPathComponent("codex/2026/10/04")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        func count(_ ts: String, _ total: Int) -> String {
+            line(["timestamp": ts, "type": "event_msg",
+                  "payload": ["type": "token_count", "info": ["total_token_usage": ["input_tokens": total, "output_tokens": 0]]]])
+        }
+        let file = dir.appendingPathComponent("rollout-z.jsonl")
+        try (count("2026-10-04T20:00:00.000Z", 5_000) + "\n" + count("2026-10-06T10:00:00.000Z", 7_000) + "\n"
+             + count("2026-10-07T03:00:30.000Z", 9_000) + "\n").write(to: file, atomically: true, encoding: .utf8)
+        var raw = await collector.collect(now: at("2026-10-07T03:00:00Z"), calendar: kyiv)
+        XCTAssertEqual(raw.codexTokens, 2_000, "the count half a minute later is not this collection's")
+        raw = await collector.collect(now: at("2026-10-07T03:10:00Z"), calendar: kyiv)
+        XCTAssertEqual(raw.codexTokens, 4_000, "ten minutes on, the same file unchanged: its last count is in")
+    }
+
     // MARK: Pace
 
     func testThePaceComparesUseWithTheShareOfTheWindowGone() {

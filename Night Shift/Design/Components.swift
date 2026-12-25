@@ -200,23 +200,17 @@ struct StatusDot: View {
 struct PulseDot: View {
     var color: Color = Palette.green
     var size: CGFloat = 8
-    @Environment(\.motionEnabled) private var motionEnabled
-    @State private var expanded = false
 
     var body: some View {
         Circle()
             .fill(color)
             .frame(width: size, height: size)
+            // The ring goes out by Core Animation (see `LayerMotion`), in a frame it grows into.
             .overlay(
-                Circle()
-                    .stroke(color, lineWidth: 1.5)
-                    .scaleEffect(expanded ? 2.4 : 1)
-                    .opacity(expanded ? 0 : 0.5)
+                LayerMotion(kind: .ring(scale: 2.4, opacity: 0.5, lineWidth: 1.5), color: color, size: size)
+                    .frame(width: size * 2.4 + 4, height: size * 2.4 + 4)
+                    .allowsHitTesting(false)
             )
-            .onAppear {
-                guard motionEnabled else { return }
-                withAnimation(Motion.breathe.repeatForever(autoreverses: false)) { expanded = true }
-            }
     }
 }
 

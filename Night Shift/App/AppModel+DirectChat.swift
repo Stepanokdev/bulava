@@ -1782,8 +1782,14 @@ extension AppModel {
         // visible one, and its transcript must catch up like any other on screen.
         let visibleChatID = selectedProductID.flatMap { conversations.displayedChatID(for: $0) }
 
+        // A chat with no run of its own and not on screen changes only when something is done to
+        // it, so it is looked over once a minute, not on every refresh: hundreds of his chats each
+        // had their report files checked on disk and their last answer read every four seconds,
+        // most of what the app did at rest (24 Dec).
+        let everyChat = tick % 15 == 0
         for chat in conversations.chats {
             guard let binding = chat.session else { continue }
+            if !everyChat, chat.id != visibleChatID, matchingInstance(for: binding) == nil { continue }
             // A report that moved is found again here, so every place that shows it — the buttons,
             // the panel, search, the phone — reads the same, working path.
             if binding.reportPaths.contains(where: { !FileManager.default.fileExists(atPath: $0) }) {
@@ -1860,12 +1866,7 @@ extension AppModel {
     /// does not have. What happened is said once, in the app's own words, next to the message that
     /// went unanswered.
     func visibleEntries(inChat chatID: UUID) -> [ConversationEntry] {
-        conversations.entries(inChat: chatID).filter { entry in
-            guard entry.kind == .user || entry.kind == .foreman
-                    || entry.kind == .codex || entry.kind == .question
-                    || (entry.kind == .event && entry.shown == true) else { return false }
-            return entry.hiddenNotice != true
-        }
+        conversations.thread(inChat: chatID).entries
     }
 
     /// A start the engine stopped for something only the person can clear: Claude Code waiting for

@@ -20,8 +20,11 @@ struct BlockStack: View {
         blocks.contains { $0.id == AppModel.trailHeadBlockID }
     }
 
+    /// Between two groups of blocks — and between two parts of a long answer drawn as rows.
+    static let spacing: CGFloat = 10
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: Self.spacing) {
             ForEach(Self.grouped(blocks.renderable)) { group in
                 switch group.content {
                 case .single(let block):
@@ -199,8 +202,6 @@ private struct MarkdownBlock: View {
 
 struct ActivityBlock: View {
     let activity: BlockActivity
-    @Environment(\.motionEnabled) private var motionEnabled
-    @State private var pulse = false
 
     private var tint: Color {
         switch activity.status {
@@ -240,18 +241,15 @@ struct ActivityBlock: View {
             Spacer(minLength: 0)
         }
         .padding(.leading, 2)
-        .onAppear {
-            guard motionEnabled, activity.status == .running else { return }
-            withAnimation(Motion.breathe.repeatForever(autoreverses: true)) { pulse = true }
-        }
     }
 
     @ViewBuilder private var marker: some View {
         switch activity.status {
         case .running:
-            Circle().fill(Palette.accentEmphasis)
+            // Breathes by Core Animation (see `LayerMotion`): a SwiftUI animation drew the whole
+            // row of the answer again every frame for as long as the step ran.
+            LayerMotion(kind: .breathe(low: 0.35), color: Palette.accentEmphasis, size: 5)
                 .frame(width: 5, height: 5)
-                .opacity(pulse ? 0.35 : 1)
                 .padding(.top, 5)
         case .done:
             Image(systemName: "checkmark")

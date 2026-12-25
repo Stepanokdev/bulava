@@ -634,22 +634,17 @@ nonisolated final class AutomationJobTests: XCTestCase {
         }
         m.conversations.open(try XCTUnwrap(opened), for: product.id)
         m.navigate(to: .product(product.id))
-        for scheme in [ColorScheme.light, .dark] {
-            let view = VStack(spacing: 0) { ProductGroup(product: product, here: m.route.productID == product.id) }
-                .padding(8)
-                .frame(width: 280)
-                .background(Palette.chrome)
-                .environment(m)
-                .environment(\.colorScheme, scheme)
-            let renderer = ImageRenderer(content: view)
-            renderer.scale = 2
-            let image = try XCTUnwrap(renderer.nsImage, "the sidebar draws")
-            if let tiff = image.tiffRepresentation, let rep = NSBitmapImageRep(data: tiff),
-               let png = rep.representation(using: .png, properties: [:]) {
-                try png.write(to: FileManager.default.temporaryDirectory
-                    .appendingPathComponent("bulava-sidebar-runs-\(scheme == .dark ? "dark" : "light").png"))
-            }
-        }
+        let rows = SidebarRows.group(m, product: product, here: m.route.productID == product.id, folds: SidebarFolds())
+        let header = try XCTUnwrap(rows.first { if case .runsHeader = $0.kind { return true }; return false })
+        guard case .runsHeader(_, let count, _, let unfolded) = header.kind else { return XCTFail() }
+        XCTAssertEqual(count, 3, "all three runs are under the product")
+        XCTAssertTrue(unfolded, "the fold stays open while one of its runs is on screen")
+        let runs = rows.compactMap { row -> RunLine? in if case .run(let line) = row.kind { return line }; return nil }
+        XCTAssertEqual(runs.count, 3)
+        XCTAssertEqual(runs.filter(\.selected).map(\.chatID), [opened], "the one on screen is marked")
+        XCTAssertTrue(runs.contains { $0.mark == .failed }, "the failed run carries its mark")
+        let chats = rows.compactMap { row -> ChatLine? in if case .chat(let line) = row.kind { return line }; return nil }
+        XCTAssertEqual(chats.count, 1, "his own chat stays above, not among the runs")
     }
 
     // MARK: The phone

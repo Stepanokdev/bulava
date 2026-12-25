@@ -90,8 +90,8 @@ actor WeekCollector {
         static var standard: Sources {
             let home = FileManager.default.homeDirectoryForCurrentUser
             return Sources(
-                claudeProjects: home.appendingPathComponent(".claude/projects"),
-                codexSessions: home.appendingPathComponent(".codex/sessions"),
+                claudeProjects: AgentHome.root.appendingPathComponent(".claude/projects"),
+                codexSessions: AgentHome.root.appendingPathComponent(".codex/sessions"),
                 decisions: home.appendingPathComponent(".claude/supervisor/decisions.jsonl"),
                 conversations: home.appendingPathComponent("Library/Application Support/NightShift/conversations.json"))
         }
@@ -121,10 +121,31 @@ actor WeekCollector {
         var prices: [String: [Double]] = [:]
     }
 
-    private struct CodexRollout {
+    /// What a Codex rollout said so far: how far it was read, its last token count before the week
+    /// and its last one inside it. Read from there on when it grows — a review's rollout grows by a
+    /// line at a time and runs to megabytes, and was read whole each time it changed.
+    struct CodexRollout {
         var size: UInt64 = 0
         var modified = Date.distantPast
-        var growth = 0
+        var offset: UInt64 = 0
+        var before = 0
+        var inside: Int?
+        /// Counts read with a time past the end of the last collection (written while it read):
+        /// taken in by the collection whose end has passed them, without reading the file again.
+        var later: [(at: Date, count: Int)] = []
+        var growth: Int { inside.map { max(0, $0 - before) } ?? 0 }
+
+        mutating func take(_ count: Int, at: Date, from start: Date, to end: Date) {
+            if at < start { before = count } else if at < end { inside = count } else { later.append((at, count)) }
+        }
+
+        /// The counts kept for later whose time has come by `end`, in the order they were written.
+        mutating func settle(from start: Date, to end: Date) {
+            guard !later.isEmpty else { return }
+            let due = later.prefix { $0.at < end }
+            later.removeFirst(due.count)
+            for c in due { take(c.count, at: c.at, from: start, to: end) }
+        }
     }
 
     let sources: Sources
@@ -228,9 +249,17 @@ actor WeekCollector {
         iso.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
         let isoPlain = ISO8601DateFormatter()
         for line in whole.split(separator: 0x0A, omittingEmptySubsequences: true) {
+            // Only lines that can count are parsed: a week of his transcripts is gigabytes, most
+            // of it tool output and text no tally reads (the first lines give the folder and session).
+            guard t.cwd == nil || t.session == nil || Self.markers.contains(where: { line.range(of: $0) != nil })
+            else { continue }
             Self.parse(Data(line), into: &t, from: start, iso: iso, isoPlain: isoPlain)
         }
     }
+
+    /// What a line `parse` uses holds: an answer's usage, a turn's duration, the prices, a file edit.
+    nonisolated private static let markers: [Data] = ["\"assistant\"", "\"turn_duration\"", "\"cost-state\"",
+                                                      "\"filePath\""].map { Data($0.utf8) }
 
     nonisolated private static func parse(_ line: Data, into t: inout Transcript, from start: Date,
                               iso: ISO8601DateFormatter, isoPlain: ISO8601DateFormatter) {
@@ -524,8 +553,13 @@ actor WeekCollector {
                   let modified = values.contentModificationDate, modified >= start else { continue }
             let size = UInt64(values.fileSize ?? 0)
             seen.insert(file.path)
-            if let r = rollouts[file.path], r.size == size, r.modified == modified { continue }
-            rollouts[file.path] = CodexRollout(size: size, modified: modified, growth: Self.codexGrowth(file, from: start, to: end))
+            var r = rollouts[file.path] ?? CodexRollout()
+            r.settle(from: start, to: end)
+            if r.size == size, r.modified == modified { rollouts[file.path] = r; continue }
+            if size < r.offset { r = CodexRollout() }   // replaced or cut short: from the start
+            Self.readCodex(file, into: &r, from: start, to: end)
+            r.size = size; r.modified = modified
+            rollouts[file.path] = r
         }
         for gone in rollouts.keys where !seen.contains(gone) { rollouts[gone] = nil }
         raw.codexTokens = rollouts.values.reduce(0) { $0 + $1.growth }
@@ -533,20 +567,30 @@ actor WeekCollector {
 
     /// A rollout's `token_count` is cumulative for the session. What the week used is the last count
     /// inside it minus the last count before it — a session begun on Sunday does not bring Sunday in.
-    nonisolated static func codexGrowth(_ file: URL, from start: Date, to end: Date) -> Int {
-        guard let text = try? String(contentsOf: file, encoding: .utf8) else { return 0 }
-        let iso = ISO8601DateFormatter()
-        iso.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        var before = 0, inside: Int?
-        for line in text.split(separator: "\n") where line.contains("\"token_count\"") {
-            guard let r = (try? JSONSerialization.jsonObject(with: Data(line.utf8))) as? [String: Any],
-                  let ts = r["timestamp"] as? String, let at = iso.date(from: ts),
-                  let info = (r["payload"] as? [String: Any])?["info"] as? [String: Any],
+    /// Reads from where the last reading stopped; a last line without its newline is read but not
+    /// stepped past (it may still be being written, and reading a count twice changes nothing).
+    nonisolated static func readCodex(_ file: URL, into r: inout CodexRollout, from start: Date, to end: Date) {
+        guard let handle = try? FileHandle(forReadingFrom: file) else { return }
+        defer { try? handle.close() }
+        try? handle.seek(toOffset: r.offset)
+        guard let data = try? handle.readToEnd(), !data.isEmpty else { return }
+        let whole = data.lastIndex(of: 0x0A).map { data.distance(from: data.startIndex, to: $0) + 1 } ?? 0
+        r.offset += UInt64(whole)
+        let marker = Data("\"token_count\"".utf8)
+        for line in data.split(separator: 0x0A, omittingEmptySubsequences: true)
+        where line.range(of: marker) != nil {
+            guard let o = (try? JSONSerialization.jsonObject(with: Data(line))) as? [String: Any],
+                  let ts = o["timestamp"] as? String, let at = codexStamp.date(from: ts),
+                  let info = (o["payload"] as? [String: Any])?["info"] as? [String: Any],
                   let total = info["total_token_usage"] as? [String: Any] else { continue }
             let count = Int(num(total["input_tokens"]) + num(total["output_tokens"]))
-            if at < start { before = count } else if at < end { inside = count }
+            r.take(count, at: at, from: start, to: end)
         }
-        guard let inside else { return 0 }
-        return max(0, inside - before)
     }
+
+    private nonisolated(unsafe) static let codexStamp: ISO8601DateFormatter = {
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return f
+    }()
 }
