@@ -1,4 +1,5 @@
 import ActivityKit
+import Foundation
 
 /// The Live Activity, as both sides of it know it: the app starts, updates and ends it, and the
 /// widget extension draws it.
@@ -20,5 +21,15 @@ struct ShiftAttributes: ActivityAttributes {
         /// From the app itself, with the link open: the same story in the clear. It is handed to
         /// ActivityKit on this phone and goes nowhere else.
         var box: LiveBox? = nil
+        /// When the Mac was last heard from, in Unix seconds: what a card gone quiet dates itself by.
+        /// Absent from an older relay.
+        var at: Int64? = nil
+
+        /// This state, as read now.
+        func read(_ now: Date = .now) -> Self {
+            var state = self
+            state.at = Int64(now.timeIntervalSince1970)
+            return state
+        }
     }
 }

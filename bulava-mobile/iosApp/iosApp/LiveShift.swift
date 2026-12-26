@@ -19,6 +19,9 @@ final class LiveShift {
     /// How long a count is trusted without a fresh one. The Mac re-sends every ten minutes; past
     /// this the activity shows that the Mac has gone quiet.
     static let staleAfter: TimeInterval = 25 * 60
+    /// The same before the Mac holds this activity's token: with the app closed nobody could update
+    /// the card then, and it would go on saying "Working" for as long as it is trusted.
+    static let staleWithoutToken: TimeInterval = 5 * 60
     /// How long a finished activity stays, showing what is ready to read.
     static let lingers: TimeInterval = 60 * 60
 
@@ -30,6 +33,8 @@ final class LiveShift {
     private var lastLocal: (state: ShiftAttributes.ContentState, at: Date)?
     private var active = false
 
+    private var trusted: TimeInterval { handedUpdate == nil ? Self.staleWithoutToken : Self.staleAfter }
+
     /// Swiped away while work was going on: not started again from here until that work is over.
     private var dismissedDuringWork: Bool {
         get { UserDefaults.standard.bool(forKey: "bulava.activity.dismissed") }
@@ -40,6 +45,9 @@ final class LiveShift {
     /// the background because a push just started an activity.
     func start() {
         Task {
+            // The sequence can stay silent for a launch in which the token is already known, and
+            // the shared code then kept handing the Mac the one it had stored, dead or not.
+            if let token = ActivityKit.Activity<ShiftAttributes>.pushToStartToken { hand(kind: "start", token: token) }
             for await token in ActivityKit.Activity<ShiftAttributes>.pushToStartTokenUpdates {
                 hand(kind: "start", token: token)
             }
@@ -55,7 +63,12 @@ final class LiveShift {
             }
         }
         Task {
-            for activity in ActivityKit.Activity<ShiftAttributes>.activities { await watch(activity) }
+            let activities = ActivityKit.Activity<ShiftAttributes>.activities
+            // The card whose token the shared code still keeps ended while the app was not running.
+            if !activities.contains(where: { $0.activityState == .active || $0.activityState == .stale }) {
+                hand(kind: "update", token: nil)
+            }
+            for activity in activities { await watch(activity) }
         }
     }
 
@@ -63,11 +76,12 @@ final class LiveShift {
     private func watch(_ activity: ActivityKit.Activity<ShiftAttributes>) {
         guard watched.insert(activity.id).inserted else { return }
         Task { @MainActor in
-            for await token in activity.pushTokenUpdates {
-                tokens[activity.id] = token
-                handedUpdate = token
-                hand(kind: "update", token: token)
+            // As with the start token, the sequence may have nothing new to say about a card that
+            // was there before this launch. A card that has ended has only a spent one.
+            if activity.activityState == .active || activity.activityState == .stale, let token = activity.pushToken {
+                await take(token, of: activity)
             }
+            for await token in activity.pushTokenUpdates { await take(token, of: activity) }
         }
         Task { @MainActor in
             for await state in activity.activityStateUpdates where state == .ended || state == .dismissed {
@@ -84,42 +98,59 @@ final class LiveShift {
         }
     }
 
+    @MainActor
+    private func take(_ token: Data, of activity: ActivityKit.Activity<ShiftAttributes>) async {
+        tokens[activity.id] = token
+        let first = handedUpdate == nil
+        handedUpdate = token
+        hand(kind: "update", token: token)
+        // The Mac can keep the card now, so what it shows may be trusted for longer.
+        if first, let last = lastLocal {
+            await activity.update(ActivityContent(state: last.state.read(last.at), staleDate: last.at + Self.staleAfter))
+        }
+    }
+
     // MARK: From the app
 
     /// What the Mac just sent over the link, with the app open: the counts, and `live` — the Mac's
     /// `HomeDTO.live`, the work by name — from a Mac that sends it.
     @MainActor
     func show(working: Int, waiting: Int, ready: Int, live: Live?) {
-        let box = live.map(LiveBox.init)
+        // The Mac has just started and does not know yet what runs: the card stays as it was.
+        if live?.loading == true { return }
+        // A chat being answered is work even where the Mac counts no run for it.
+        let running = (live?.running ?? []).filter { $0.outcome == nil }.count
+        let working = live?.over == true ? 0 : max(working, running)
+        let box = live.map { LiveBox($0, working: working) }
         let state = ShiftAttributes.ContentState(working: working, waiting: waiting, ready: ready, box: box)
         // A Mac that names the work says when its stretch is over; an older one is judged by the counts.
         let over = live?.over ?? (working == 0 && waiting == 0)
         active = !over
         if over { dismissedDuringWork = false }
-        let running = ActivityKit.Activity<ShiftAttributes>.activities.filter { $0.activityState == .active || $0.activityState == .stale }
+        let cards = ActivityKit.Activity<ShiftAttributes>.activities.filter { $0.activityState == .active || $0.activityState == .stale }
 
         if over {
             lastLocal = nil
-            for activity in running {
-                Task { await activity.end(ActivityContent(state: state, staleDate: nil), dismissalPolicy: .after(.now + Self.lingers)) }
+            for activity in cards {
+                Task { await activity.end(ActivityContent(state: state.read(), staleDate: nil), dismissalPolicy: .after(.now + Self.lingers)) }
             }
             return
         }
-        if let current = running.first {
+        if let current = cards.first {
             // One at a time: anything older left over from a restart goes.
-            for extra in running.dropFirst() { Task { await extra.end(nil, dismissalPolicy: .immediate) } }
+            for extra in cards.dropFirst() { Task { await extra.end(nil, dismissalPolicy: .immediate) } }
             // Unchanged, it is re-sent only to keep the activity from going stale.
-            if let last = lastLocal, last.state == state, Date().timeIntervalSince(last.at) < Self.staleAfter / 3 { return }
+            if let last = lastLocal, last.state == state, Date().timeIntervalSince(last.at) < trusted / 3 { return }
             lastLocal = (state, Date())
-            Task { await current.update(ActivityContent(state: state, staleDate: .now + Self.staleAfter)) }
+            Task { await current.update(ActivityContent(state: state.read(), staleDate: .now + trusted)) }
             return
         }
         guard !dismissedDuringWork, ActivityAuthorizationInfo().areActivitiesEnabled else { return }
         // Nothing to show until something actually runs: a stretch that is only being settled has no line yet.
-        guard working > 0 || !(live?.running.isEmpty ?? true) else { return }
+        guard working > 0 || running > 0 else { return }
         do {
             _ = try ActivityKit.Activity<ShiftAttributes>.request(attributes: ShiftAttributes(),
-                                     content: ActivityContent(state: state, staleDate: .now + Self.staleAfter),
+                                     content: ActivityContent(state: state.read(), staleDate: .now + trusted),
                                      pushType: .token)
             lastLocal = (state, Date())
         } catch {
@@ -140,6 +171,7 @@ final class LiveShift {
         var running: [Line]
         var ended: [Line]
         var over: Bool
+        var loading: Bool?
     }
 
     // MARK: To the Mac
@@ -170,12 +202,12 @@ final class LiveShift {
 
 extension LiveBox {
     /// The app's own box from what the link said — the same trimming the Mac gives what it seals.
-    init(_ live: LiveShift.Live) {
+    init(_ live: LiveShift.Live, working: Int) {
         func line(_ l: LiveShift.Live.Line) -> Line {
             Line(title: String(l.title.prefix(60)), product: String(l.product.prefix(40)), sinceMs: l.sinceMs, outcome: l.outcome)
         }
         let first = live.running.first ?? live.ended.first
-        self.init(running: live.running.prefix(3).map(line), count: live.running.count,
+        self.init(running: live.running.prefix(3).map(line), count: live.over ? 0 : max(live.running.count, working),
                   ended: live.ended.prefix(3).map(line), over: live.over,
                   productID: first?.productID, chatID: first?.chatID)
     }

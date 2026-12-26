@@ -63,6 +63,32 @@ nonisolated final class LiveTrackerTests: XCTestCase {
         XCTAssertTrue(t.detail.over)
     }
 
+    func testTheBoxCountsARunNoLineNamesAndNothingOnceItIsOver() {
+        let live = LiveDTO(running: [line("chat:A")], ended: [], over: false)
+        XCTAssertEqual(LiveSeal.box(live, working: 3).count, 3)
+        XCTAssertEqual(LiveSeal.box(live, working: 0).count, 1)
+        XCTAssertEqual(LiveSeal.box(LiveDTO(running: [], ended: [line("chat:A")], over: true), working: 1).count, 0)
+    }
+
+    func testWhatIsWorkedOnIsNamedBeforeWhatWaitsForALimit() {
+        var t = LiveTracker()
+        var lines = (1...7).map { i in var l = line("chat:\(i)", since: Int64(100 + i)); l.outcome = "paused"; return l }
+        lines.append(line("chat:busy", since: 1))
+        _ = t.observe(lines, working: 1, now: Date(timeIntervalSince1970: 1_000)) { _ in ("done", nil) }
+        XCTAssertEqual(t.detail.running.first?.id, "chat:busy")
+        XCTAssertEqual(LiveSeal.box(t.detail, working: 1).running.map(\.outcome), [nil, "paused", "paused"])
+    }
+
+    func testWaitingForALimitIsNotWork() {
+        for phase in [WorkerPhase.starting, .working, .reviewing] { XCTAssertTrue(PowerKeeper.worksNow(phase: phase)) }
+        for phase in [WorkerPhase.pausedForLimit, .offline, .awaitingDecision, .done, .blocked, .stalled, .idle] {
+            XCTAssertFalse(PowerKeeper.worksNow(phase: phase), "\(phase)")
+        }
+        XCTAssertTrue(DirectChatPhase.waitingForLimit(nil).isPaused)
+        XCTAssertTrue(DirectChatPhase.waitingForCodex(nil).isPaused)
+        XCTAssertFalse(DirectChatPhase.working.isPaused)
+    }
+
     func testTheSealedBoxOpensOnlyWithItsKeyAndFitsALiveActivity() throws {
         let key = LiveSeal.key(Data(repeating: 7, count: 32).base64EncodedString())!
         let other = LiveSeal.key(Data(repeating: 8, count: 32).base64EncodedString())!

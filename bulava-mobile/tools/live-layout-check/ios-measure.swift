@@ -35,19 +35,19 @@ enum IOSMeasure {
         func require(_ cond: Bool, _ msg: String) { print((cond ? "  ok  " : "  FAIL ") + msg); if !cond { fail = true } }
 
 
-        // Header-only fallback fits at any size, including AX5 + stale + many runs.
+        // Header-only fallback fits at any size, including AX5 + many runs.
         for (label, size) in [("large", DynamicTypeSize.large), ("AX5", .accessibility5)] {
-            let h = natural(LockScreenShift(names: running(12), stale: true, working: 12).content(maxRows: 0, extras: false), type: size)
+            let h = natural(LockScreenShift(face: ShiftFace(names: running(12), working: 12, stale: false)).content(maxRows: 0, extras: false), type: size)
             require(h <= BUDGET, String(format: "header-only fallback @ %@ = %.0fpt <= %.0f", label, h, BUDGET))
         }
         // Dynamic Type is really applied: the same content is taller at AX5 than at large.
-        let full = LockScreenShift(names: running(3), stale: false, working: 3)
+        let full = LockScreenShift(face: ShiftFace(names: running(3), working: 3, stale: false))
         let hL = natural(full.content(maxRows: 3), type: .large)
         let hA = natural(full.content(maxRows: 3), type: .accessibility5)
         print(String(format: "  three rows: large=%.0fpt  AX5=%.0fpt", hL, hA))
         require(hA > hL + 20, "large text grows the layout (AX5 noticeably taller than large)")
         // Teeth: a tall layout is over budget.
-        let tall = natural(LockScreenShift(names: running(12), stale: true, working: 12).content(maxRows: 12), type: .accessibility5)
+        let tall = natural(LockScreenShift(face: ShiftFace(names: running(12), working: 12, stale: false)).content(maxRows: 12), type: .accessibility5)
         require(tall > BUDGET, String(format: "twelve rows @ AX5 = %.0fpt > %.0f (overflow is detectable)", tall, BUDGET))
 
         print(fail ? "IOS-LAYOUT: FAIL" : "IOS-LAYOUT: PASS")

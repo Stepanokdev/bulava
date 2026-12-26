@@ -1,8 +1,13 @@
-"live.working.one" = "Работает";
 "live.working" = "Работает · %lld";
-"live.done" = "Готово";
 "live.more" = "и ещё %lld";
-"live.stale" = "Mac давно не отзывался. Возможно, он уснул.";
+"live.paused" = "На паузе";
+"live.waits" = "Ждёт";
+"live.idle" = "Ничего не выполняется";
+"live.quiet" = "Mac не отвечает";
+"live.updated" = "Обновлено";
+"live.unknown" = "Статус неизвестен";
+"live.waiting" = "Ждут вас";
+"live.ready" = "К прочтению";
 "live.outcome.done" = "Готово";
 "live.outcome.attention" = "Нужен ваш ответ";
 "live.outcome.failed" = "Остановилось с ошибкой";

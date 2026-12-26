@@ -7989,6 +7989,22 @@
         }
       }
     },
+    "Adding…" : {
+      "localizations" : {
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Добавление…"
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Додавання…"
+          }
+        }
+      }
+    },
     "Advanced" : {
       "localizations" : {
         "ru" : {
@@ -33710,6 +33726,22 @@
         }
       }
     },
+    "Stop adding this file" : {
+      "localizations" : {
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Отменить добавление файла"
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Скасувати додавання файлу"
+          }
+        }
+      }
+    },
     "Stop and edit" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -36343,6 +36375,22 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Повідомлення могло вже дійти до агента, тож Bulava не надсилала його вдруге. Якщо відповіді не буде, надішли його сам."
+          }
+        }
+      }
+    },
+    "The message waits for its files" : {
+      "localizations" : {
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Сообщение ждёт добавления файлов"
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Повідомлення чекає на додавання файлів"
           }
         }
       }
@@ -43629,6 +43677,22 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Його можна читати. Щоб знову писати тут, поверніть його з архіву."
+          }
+        }
+      }
+    },
+    "You replied after the agent asked — checking with it whether the question still stands" : {
+      "localizations" : {
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ты ответил после вопроса агента — спрашиваю у него, актуален ли он ещё"
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ти відповів після питання агента — питаю в нього, чи воно ще стоїть"
           }
         }
       }

@@ -90,6 +90,29 @@ extension TestDrive {
                 try? await Task.sleep(for: .milliseconds(1500))
                 self?.note("usermessage: " + (self?.threadState() ?? ""))
             }
+        case "attachments":
+            // What the open chat's draft holds: {"do":"probe","probe":"attachments","product":"…"}.
+            // "incoming":"name" adds a file that never arrives, to see it waited for; "clear" empties.
+            guard let product = productNamed(obj["product"] as? String, model) else { return }
+            let slot = model.draftSlot(for: product.id)
+            if obj["clear"] as? Bool == true {
+                model.composerAttachments[slot] = nil
+                model.composerIncoming[slot] = nil
+                model.setDraftText("", slot: slot)
+            }
+            if let name = obj["incoming"] as? String {
+                model.composerIncoming[slot, default: []].append(IncomingAttachment(name: name.isEmpty ? nil : name))
+            }
+            if obj["activate"] as? Bool == true {
+                NSApp.activate(ignoringOtherApps: true)
+                window?.makeKeyAndOrderFront(nil)
+            }
+            if obj["focus"] as? Bool == true { window?.makeFirstResponder(composerText) }
+            note("attachments: \(model.draftAttachments(slot: slot).map(\.filename)) "
+                 + "incoming \(model.incomingAttachments(slot: slot).count) text “\(model.draftText(slot: slot))” "
+                 + "field \(composerText.flatMap { $0.window?.convertToScreen($0.convert($0.visibleRect, to: nil)) }.map { "\($0)" } ?? "none") "
+                 + "window \(window?.frame ?? .zero) active \(NSApp.isActive) key \(window?.isKeyWindow == true) "
+                 + "typing \(composerText.map { $0.window?.firstResponder === $0 } ?? false)")
         case "blur":       window?.makeFirstResponder(nil); note("blur: no field has the keyboard")
         case "send":
             // What a menu item does once chosen: its action, down the responder chain.

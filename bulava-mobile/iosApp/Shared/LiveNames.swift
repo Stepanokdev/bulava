@@ -10,7 +10,8 @@ struct LiveBox: Codable, Hashable {
         var product: String
         /// When it started, for a running line; the Lock Screen counts up from it by itself.
         var sinceMs: Int64?
-        /// For an ended line: done | attention | failed | stopped.
+        /// For an ended line: done | attention | failed | stopped. For an open one, "paused" while
+        /// it waits for a limit.
         var outcome: String?
 
         enum CodingKeys: String, CodingKey {

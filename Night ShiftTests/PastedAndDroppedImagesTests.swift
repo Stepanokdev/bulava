@@ -106,35 +106,19 @@ nonisolated final class PastedAndDroppedImagesTests: XCTestCase {
 
     // MARK: - What a drop is carrying
 
-    func testTheScreenshotDragIsReadAsPNG() {
-        let provider = NSItemProvider()
-        provider.registerDataRepresentation(forTypeIdentifier: UTType.png.identifier,
-                                            visibility: .all) { done in
-            done(self.pngBytes(), nil); return nil
-        }
-        XCTAssertEqual(AppModel.imageType(of: provider), .png,
-                       "the live drag registers exactly one type, public.png")
-    }
-
-    func testAPlainTextDragIsNotAnImage() {
-        let provider = NSItemProvider(object: "just words" as NSString)
-        XCTAssertNil(AppModel.imageType(of: provider))
-    }
-
     @MainActor func testDroppingAScreenshotThumbnailAttachesIt() async throws {
         let model = model()
         let product = UUID()
         let bytes = pngBytes()
 
-        // Exactly what screencaptureui hands over: PNG data plus a suggested name, no file URL.
-        let provider = NSItemProvider()
-        provider.suggestedName = "Screenshot 2026-09-11 at 4.04.47 PM.png"
-        provider.registerDataRepresentation(forTypeIdentifier: UTType.png.identifier,
-                                            visibility: .all) { done in
-            done(bytes, nil); return nil
-        }
+        // What screencaptureui hands over: PNG data plus a suggested name, no file URL.
+        let pb = scratchPasteboard(), item = NSPasteboardItem()
+        item.setData(bytes, forType: .png)
+        item.setString("Screenshot 2026-09-11 at 4.04.47 PM.png",
+                       forType: .init("com.apple.pasteboard.promised-suggested-file-name"))
+        pb.writeObjects([item])
 
-        XCTAssertTrue(model.importDrop([provider], into: product),
+        XCTAssertTrue(model.importDrop(from: pb, slot: model.draftSlot(for: product)),
                       "the drop must be accepted, or macOS animates the thumbnail back")
 
         let attachment = try await attachment(in: model, for: product)
@@ -152,8 +136,9 @@ nonisolated final class PastedAndDroppedImagesTests: XCTestCase {
         try "hello".data(using: .utf8)!.write(to: source)
         defer { try? FileManager.default.removeItem(at: source) }
 
-        let provider = NSItemProvider(contentsOf: source)!
-        XCTAssertTrue(model.importDrop([provider], into: product))
+        let pb = scratchPasteboard()
+        pb.writeObjects([source as NSURL])
+        XCTAssertTrue(model.importDrop(from: pb, slot: model.draftSlot(for: product)))
 
         let attachment = try await attachment(in: model, for: product)
         XCTAssertEqual(attachment.filename, source.lastPathComponent,
@@ -197,7 +182,7 @@ nonisolated final class PastedAndDroppedImagesTests: XCTestCase {
         XCTAssertEqual(Array(head), [0x89, 0x50, 0x4E, 0x47], "the saved bytes must really be a PNG")
     }
 
-    @MainActor func testPastingAFileAttachesTheFile() throws {
+    @MainActor func testPastingAFileAttachesTheFile() async throws {
         let model = model()
         let product = UUID()
         let source = FileManager.default.temporaryDirectory
@@ -209,6 +194,7 @@ nonisolated final class PastedAndDroppedImagesTests: XCTestCase {
         pb.writeObjects([source as NSURL])
 
         XCTAssertTrue(model.importPasteboard(pb, into: product))
+        try await settle(model, slot: model.draftSlot(for: product))
         XCTAssertEqual(model.draftAttachments(for: product).first?.filename, source.lastPathComponent)
     }
 
@@ -221,5 +207,352 @@ nonisolated final class PastedAndDroppedImagesTests: XCTestCase {
         XCTAssertFalse(model.importPasteboard(pb, into: product),
                        "⌘V of text must fall through to an ordinary paste")
         XCTAssertTrue(model.draftAttachments(for: product).isEmpty)
+    }
+
+    // MARK: - ⌘V, as AppKit gets to it
+
+    /// The field as the composer makes it: plain text, no graphics.
+    @MainActor private func field(clipboard: NSPasteboard) -> MessageTextView {
+        let field = MessageTextView(frame: NSRect(x: 0, y: 0, width: 200, height: 40))
+        field.isRichText = false
+        field.importsGraphics = false
+        field.clipboard = clipboard
+        return field
+    }
+
+    @MainActor private func pasteIsOffered(_ field: MessageTextView) -> Bool {
+        field.validateUserInterfaceItem(NSMenuItem(title: "Paste", action: #selector(NSText.paste(_:)),
+                                                   keyEquivalent: "v"))
+    }
+
+    @MainActor func testPasteIsOfferedWhenTheClipboardHoldsOnlyAPicture() {
+        // AppKit asks the field before it calls `paste(_:)`, and a plain text field says no to a
+        // picture: ⌘V beeped, and none of the code these tests call was ever reached.
+        for type in [NSPasteboard.PasteboardType.png, .tiff, .init("public.jpeg")] {
+            let pb = scratchPasteboard()
+            pb.setData(pngBytes(), forType: type)
+            XCTAssertTrue(AttachmentPasteboard.hasAttachments(pb), "\(type.rawValue) is not seen as a picture")
+            XCTAssertTrue(pasteIsOffered(field(clipboard: pb)), "⌘V is dead for \(type.rawValue)")
+        }
+    }
+
+    @MainActor func testWhatNobodyCanReadIsLeftToAppKit() {
+        let pb = scratchPasteboard()
+        pb.setData(Data([1, 2, 3]), forType: .init("com.example.private"))
+        // Asked of the pasteboard and not of the field: past our own answer the field asks AppKit,
+        // and AppKit looks at the real clipboard, whatever happens to be on it.
+        XCTAssertFalse(AttachmentPasteboard.hasAttachments(pb))
+    }
+
+    @MainActor func testTheFieldLeavesFilesAndPicturesToTheChatAndKeepsText() {
+        let types = field(clipboard: scratchPasteboard()).acceptableDragTypes.map(\.rawValue)
+        XCTAssertTrue(types.contains("NSStringPboardType") || types.contains("public.utf8-plain-text"),
+                      "words can still be dragged in: \(types)")
+        for taken in ["NSFilenamesPboardType", "public.file-url", "Apple PNG pasteboard type",
+                      "NeXT TIFF v4.0 pasteboard type", "Apple PDF pasteboard type"] {
+            XCTAssertFalse(types.contains(taken), "the field would swallow a dropped \(taken)")
+        }
+    }
+
+    // MARK: - What counts as a picture
+
+    @MainActor func testWordsWithAPictureOfThemselvesArePastedAsWords() {
+        // Word and Excel put a rendering of the selection beside the text.
+        let model = model(), product = UUID()
+        let pb = scratchPasteboard()
+        let item = NSPasteboardItem()
+        item.setString("Q1\t100\nQ2\t200", forType: .string)
+        item.setData(pngBytes(), forType: .png)
+        pb.writeObjects([item])
+
+        XCTAssertFalse(AttachmentPasteboard.hasAttachments(pb))
+        XCTAssertFalse(model.importPasteboard(pb, into: product))
+        XCTAssertTrue(model.draftAttachments(for: product).isEmpty)
+    }
+
+    @MainActor func testAPictureCopiedFromAWebPageIsThePictureAndNotItsAddress() {
+        let model = model(), product = UUID()
+        let pb = scratchPasteboard()
+        let item = NSPasteboardItem()
+        item.setString("https://example.com/cat.png", forType: .string)
+        item.setString("https://example.com/cat.png", forType: .init("public.url"))
+        item.setData(pngBytes(), forType: .png)
+        pb.writeObjects([item])
+
+        XCTAssertTrue(AttachmentPasteboard.hasAttachments(pb))
+        XCTAssertTrue(model.importPasteboard(pb, into: product))
+        XCTAssertEqual(model.draftAttachments(for: product).map(\.filename), ["cat.png"])
+    }
+
+    @MainActor func testOnePictureInSeveralFormsIsOneAttachmentAndSeveralPicturesAreSeveral() {
+        let model = model(), product = UUID()
+        let pb = scratchPasteboard()
+        pb.writeObjects((0..<3).map { _ in
+            let item = NSPasteboardItem()
+            item.setData(pngBytes(), forType: .png)
+            item.setData(NSBitmapImageRep(data: pngBytes())!.tiffRepresentation!, forType: .tiff)
+            return item
+        })
+        XCTAssertTrue(model.importPasteboard(pb, into: product))
+        XCTAssertEqual(model.draftAttachments(for: product).count, 3)
+    }
+
+    @MainActor func testACopiedFileWithAPreviewIsAttachedOnceAsTheFile() async throws {
+        let model = model(), product = UUID()
+        let source = FileManager.default.temporaryDirectory.appendingPathComponent("shot-\(UUID().uuidString).png")
+        try pngBytes(width: 9).write(to: source)
+        defer { try? FileManager.default.removeItem(at: source) }
+        let pb = scratchPasteboard()
+        let item = NSPasteboardItem()
+        item.setString(source.absoluteString, forType: .fileURL)
+        item.setString(source.lastPathComponent, forType: .string)
+        item.setData(pngBytes(), forType: .png)
+        pb.writeObjects([item])
+
+        XCTAssertTrue(model.importPasteboard(pb, into: product))
+        try await settle(model, slot: model.draftSlot(for: product))
+        XCTAssertEqual(model.draftAttachments(for: product).map(\.filename), [source.lastPathComponent])
+        let saved = try XCTUnwrap(model.capture.url(for: model.draftAttachments(for: product)[0]))
+        XCTAssertEqual(try Data(contentsOf: saved), pngBytes(width: 9), "the file, not its preview")
+    }
+
+    @MainActor func testAFileThatIsGoneLeavesItsPicture() {
+        let model = model(), product = UUID()
+        let pb = scratchPasteboard()
+        let item = NSPasteboardItem()
+        item.setString("file:///nowhere/gone.png", forType: .fileURL)
+        item.setData(pngBytes(), forType: .png)
+        pb.writeObjects([item])
+
+        XCTAssertTrue(model.importPasteboard(pb, into: product))
+        XCTAssertEqual(model.draftAttachments(for: product).map(\.filename), ["gone.png"])
+    }
+
+    @MainActor func testAPictureCopiedFromNotesIsTakenOutOfItsDocument() throws {
+        let model = model(), product = UUID()
+        let wrapper = FileWrapper(regularFileWithContents: pngBytes())
+        wrapper.preferredFilename = "sketch.png"
+        let text = NSAttributedString(attachment: NSTextAttachment(fileWrapper: wrapper))
+        let pb = scratchPasteboard()
+        pb.setData(try XCTUnwrap(text.rtfd(from: NSRange(location: 0, length: text.length))), forType: .rtfd)
+
+        XCTAssertTrue(AttachmentPasteboard.hasAttachments(pb))
+        XCTAssertTrue(model.importPasteboard(pb, into: product))
+        XCTAssertEqual(model.draftAttachments(for: product).map(\.filename), ["sketch.png"])
+    }
+
+    @MainActor func testAPictureDraggedFromFinderKeepsItsFileName() async throws {
+        // The names are where he writes what each screenshot shows.
+        let model = model(), slot = UUID()
+        let source = FileManager.default.temporaryDirectory
+            .appendingPathComponent("the button is cut off \(UUID().uuidString).png")
+        try pngBytes().write(to: source)
+        defer { try? FileManager.default.removeItem(at: source) }
+        let pb = scratchPasteboard()
+        pb.writeObjects([source as NSURL])
+        XCTAssertTrue(model.importDrop(from: pb, slot: slot))
+        try await settle(model, slot: slot)
+        XCTAssertEqual(model.draftAttachments(slot: slot).map(\.filename), [source.lastPathComponent])
+        XCTAssertTrue(model.incomingAttachments(slot: slot).isEmpty, "and only once")
+    }
+
+    // MARK: - A drop that takes its time
+
+    @MainActor private func settle(_ model: AppModel, slot: UUID) async throws {
+        for _ in 0..<300 where !model.incomingAttachments(slot: slot).isEmpty {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertTrue(model.incomingAttachments(slot: slot).isEmpty, "still waiting for it")
+    }
+
+    /// Holds the copy of a file until the test lets it go, as a large file or a slow disk does.
+    private final class HeldCopy: @unchecked Sendable {
+        private let gate = DispatchSemaphore(value: 0)
+        @MainActor init(_ model: AppModel) {
+            let copy = model.capture.copyFile, gate = gate
+            model.capture.copyFile = { url in gate.wait(); return copy(url) }
+        }
+        func letGo() { gate.signal() }
+    }
+
+    private func file(named name: String) throws -> URL {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: dir) }
+        let url = dir.appendingPathComponent(name)
+        try Data("hello".utf8).write(to: url)
+        return url
+    }
+
+    @MainActor func testACopiedFileIsShownAndWaitedForWhileItIsCopied() async throws {
+        let model = model(), product = UUID()
+        let first = model.conversations.newChat(for: product).id
+        let copy = HeldCopy(model)
+        let pb = scratchPasteboard()
+        pb.writeObjects([try file(named: "large.zip") as NSURL, try file(named: "second.txt") as NSURL])
+
+        // Returns at once: with the copy held, a paste that made it itself would never come back.
+        XCTAssertTrue(model.importPasteboard(pb, into: product))
+        XCTAssertEqual(model.incomingAttachments(slot: first).map(\.name), ["large.zip", "second.txt"])
+        XCTAssertTrue(model.draftAttachments(slot: first).isEmpty)
+
+        _ = model.conversations.newChat(for: product)
+        copy.letGo(); copy.letGo()
+        try await settle(model, slot: first)
+        XCTAssertEqual(model.draftAttachments(slot: first).map(\.filename), ["large.zip", "second.txt"])
+        XCTAssertTrue(model.draftAttachments(for: product).isEmpty, "not the chat he moved to")
+    }
+
+    @MainActor func testAFileTakenOffWhileItIsCopiedIsNotAttached() async throws {
+        let model = model(), slot = UUID()
+        let copy = HeldCopy(model)
+        let pb = scratchPasteboard()
+        pb.writeObjects([try file(named: "large.zip") as NSURL, try file(named: "kept.txt") as NSURL])
+        XCTAssertTrue(model.importPasteboard(pb, slot: slot))
+        model.dropIncomingAttachment(model.incomingAttachments(slot: slot)[0].id, slot: slot)
+        copy.letGo(); copy.letGo()
+        try await settle(model, slot: slot)
+        XCTAssertEqual(model.draftAttachments(slot: slot).map(\.filename), ["kept.txt"])
+    }
+
+    /// A drag, as AppKit tells the field about it.
+    @MainActor private final class Drag: NSObject, NSDraggingInfo {
+        let draggingPasteboard: NSPasteboard
+        init(_ pasteboard: NSPasteboard) { draggingPasteboard = pasteboard }
+        var draggingDestinationWindow: NSWindow? { nil }
+        var draggingSourceOperationMask: NSDragOperation { .copy }
+        var draggingLocation: NSPoint { .zero }
+        var draggedImageLocation: NSPoint { .zero }
+        var draggedImage: NSImage? { nil }
+        var draggingSource: Any? { nil }
+        var draggingSequenceNumber: Int { 1 }
+        var draggingFormation: NSDraggingFormation = .default
+        var animatesToDestination = false
+        var numberOfValidItemsForDrop = 1
+        var springLoadingHighlight: NSSpringLoadingHighlight { .none }
+        func slideDraggedImage(to screenPoint: NSPoint) {}
+        func resetSpringLoading() {}
+        func enumerateDraggingItems(options: NSDraggingItemEnumerationOptions, for view: NSView?,
+                                    classes: [AnyClass], searchOptions: [NSPasteboard.ReadingOptionKey: Any],
+                                    using block: (NSDraggingItem, Int, UnsafeMutablePointer<ObjCBool>) -> Void) {}
+    }
+
+    /// A promised file that is written when the test lets it.
+    private final class Promise: NSFilePromiseReceiver, @unchecked Sendable {
+        private var finish: (@MainActor (Bool) -> Void)?
+        override var fileTypes: [String] { [UTType.png.identifier] }
+        override func receivePromisedFiles(atDestination folder: URL, options: [AnyHashable: Any] = [:],
+                                           operationQueue: OperationQueue,
+                                           reader: @escaping (URL, Error?) -> Void) {
+            let url = folder.appendingPathComponent("promised.png")
+            nonisolated(unsafe) let reader = reader
+            finish = { kept in
+                if kept { try? Data("picture".utf8).write(to: url) }
+                reader(url, kept ? nil : CocoaError(.fileWriteUnknown))
+            }
+        }
+        @MainActor func settle(kept: Bool) { finish?(kept) }
+    }
+
+    private final class Names: NSObject, NSFilePromiseProviderDelegate {
+        func filePromiseProvider(_ provider: NSFilePromiseProvider, fileNameForType fileType: String) -> String { "promised.png" }
+        func filePromiseProvider(_ provider: NSFilePromiseProvider, writePromiseTo url: URL,
+                                 completionHandler: @escaping (Error?) -> Void) { completionHandler(nil) }
+    }
+
+    /// Drops a ready file, with its address as text beside it as a web page gives one, and a file
+    /// that is only promised.
+    @MainActor private func drop(on view: NSView) throws {
+        let ready = NSPasteboardItem(), url = try file(named: "ready.txt")
+        ready.setString(url.absoluteString, forType: .fileURL)
+        ready.setString("https://example.com/ready.txt", forType: .string)
+        let pb = scratchPasteboard(), names = Names()
+        defer { withExtendedLifetime(names) {} }
+        XCTAssertTrue(pb.writeObjects([ready, NSFilePromiseProvider(fileType: UTType.png.identifier, delegate: names)]))
+        XCTAssertEqual(AttachmentPasteboard.promises(pb).map { $0 != nil }, [false, true], "the promise is found in its place")
+        let drag = Drag(pb)
+        XCTAssertEqual(view.draggingEntered(drag), .copy)
+        XCTAssertTrue(view.prepareForDragOperation(drag))
+        XCTAssertTrue(view.performDragOperation(drag))
+        view.concludeDragOperation(drag)
+    }
+
+    @MainActor private func dropOnField(_ model: AppModel, slot: UUID, promise: Promise) throws {
+        let field = field(clipboard: scratchPasteboard())
+        field.onAttachmentDrop = { model.importDrop(from: $0, slot: slot) { _ in [nil, promise] } }
+        try drop(on: field)
+        XCTAssertEqual(field.string, "", "no path and no address typed in")
+    }
+
+    @MainActor private func bothArrive(_ model: AppModel, slot: UUID, promise: Promise) async throws {
+        XCTAssertEqual(model.incomingAttachments(slot: slot).count, 2)
+        for _ in 0..<300 where model.draftAttachments(slot: slot).isEmpty { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertEqual(model.draftAttachments(slot: slot).map(\.filename), ["ready.txt"])
+        XCTAssertEqual(model.incomingAttachments(slot: slot).count, 1, "the message still waits")
+
+        promise.settle(kept: true)
+        try await settle(model, slot: slot)
+        XCTAssertEqual(model.draftAttachments(slot: slot).map(\.filename), ["ready.txt", "promised.png"])
+        let saved = try XCTUnwrap(model.capture.url(for: model.draftAttachments(slot: slot)[1]))
+        XCTAssertEqual(try Data(contentsOf: saved), Data("picture".utf8))
+    }
+
+    @MainActor func testAFieldDropOfAReadyFileAndAPromisedOneTakesBothOnce() async throws {
+        let model = model(), slot = UUID(), promise = Promise()
+        try dropOnField(model, slot: slot, promise: promise)
+        try await bothArrive(model, slot: slot, promise: promise)
+    }
+
+    @MainActor func testADropOnTheChatOfAReadyFileAndAPromisedOneTakesBothOnce() async throws {
+        let model = model(), slot = UUID(), promise = Promise(), area = AttachmentDropView()
+        var over: [Bool] = []
+        area.accepts = true
+        area.onOver = { over.append($0) }
+        area.onDrop = { model.importDrop(from: $0, slot: slot, overText: true) { _ in [nil, promise] } }
+        try drop(on: area)
+        XCTAssertEqual(over, [true, false], "the overlay came and went")
+        try await bothArrive(model, slot: slot, promise: promise)
+    }
+
+    @MainActor func testAChatThatTakesNothingIsNotADropArea() {
+        let area = AttachmentDropView()
+        XCTAssertTrue(area.registeredDraggedTypes.isEmpty)
+        area.accepts = true
+        XCTAssertTrue(area.registeredDraggedTypes.contains(.fileURL))
+        area.accepts = false
+        XCTAssertTrue(area.registeredDraggedTypes.isEmpty)
+    }
+
+    @MainActor func testAPromiseOnTheFieldThatIsNotKeptIsSaidSo() async throws {
+        let model = model(), slot = UUID(), promise = Promise()
+        try dropOnField(model, slot: slot, promise: promise)
+        promise.settle(kept: false)
+        try await settle(model, slot: slot)
+        XCTAssertEqual(model.draftAttachments(slot: slot).map(\.filename), ["ready.txt"])
+        XCTAssertEqual(model.toast?.kind, .error)
+    }
+
+    @MainActor func testAFileThatCannotBeReadIsSaidSo() async throws {
+        let model = model(), slot = UUID(), pb = scratchPasteboard()
+        pb.writeObjects([URL(fileURLWithPath: "/nowhere/broken.png") as NSURL])
+        XCTAssertTrue(model.importPasteboard(pb, slot: slot))
+        try await settle(model, slot: slot)
+        XCTAssertTrue(model.draftAttachments(slot: slot).isEmpty)
+        XCTAssertEqual(model.toast?.kind, .error)
+        XCTAssertTrue(model.toast?.text.contains("broken.png") == true, "\(model.toast?.text ?? "nothing said")")
+    }
+
+    // MARK: - Where nothing can be sent
+
+    @MainActor func testAnArchivedChatTakesNothing() {
+        let model = model(), product = UUID()
+        let archived = model.conversations.newChat(for: product)
+        let live = model.conversations.newChat(for: product)
+        model.openChat(live)
+        XCTAssertTrue(model.takesAttachments(for: product))
+        model.archiveChat(archived)
+        model.viewArchivedChat(archived)
+        XCTAssertFalse(model.takesAttachments(for: product),
+                       "the file would wait in the live chat's draft, out of sight")
     }
 }

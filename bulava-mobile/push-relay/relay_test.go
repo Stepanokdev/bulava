@@ -293,8 +293,8 @@ func TestALiveActivityIsSentItsCountsAndNothingElse(t *testing.T) {
 		t.Fatalf("the counts carry when they were read and when they go stale, got %v", aps)
 	}
 	state := aps["content-state"].(map[string]any)
-	if len(state) != 3 || state["working"] != float64(2) || state["waiting"] != float64(1) || state["ready"] != float64(0) {
-		t.Fatalf("the content state is three counts, got %v", state)
+	if len(state) != 4 || state["at"] != float64(clock.Unix()) || state["working"] != float64(2) || state["waiting"] != float64(1) || state["ready"] != float64(0) {
+		t.Fatalf("the content state is three counts and when they were read, got %v", state)
 	}
 	alert := aps["alert"].(map[string]any)
 	if alert["title"].(map[string]any)["loc-key"] != "LIVE_START_TITLE" || alert["body"].(map[string]any)["loc-key"] != "LIVE_START_BODY" {
@@ -331,10 +331,10 @@ func TestTheNamesOfTheWorkTravelOnlySealed(t *testing.T) {
 	var sent map[string]map[string]any
 	_ = json.Unmarshal(apns.bodies[0], &sent)
 	state := sent["aps"]["content-state"].(map[string]any)
-	if state["sealed"] != sealed || len(state) != 4 {
+	if state["sealed"] != sealed || len(state) != 5 {
 		t.Fatalf("the sealed box goes into the content state as it came, got %v", state)
 	}
-	// An older Mac sends no box, and the content state stays the three counts.
+	// An older Mac sends no box, and the content state is the three counts and their time.
 	postTo(t, r, "/v1/activity", `{"token":"`+activityToken+`","event":"end","state":{"working":0,"waiting":0,"ready":0}}`)
 	_ = json.Unmarshal(apns.bodies[1], &sent)
 	if _, has := sent["aps"]["content-state"].(map[string]any)["sealed"]; has {

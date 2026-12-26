@@ -19,6 +19,7 @@ struct BusyChatView: View {
                     .overlay(alignment: .top) { status(for: chatID) }
             }
         }
+        .chatFileDrop(productID: productID)
         .task(id: chatID) { model.syncDirectChats() }
         .task(id: chatID) { await model.watchChatRun(chatID: chatID) }
     }

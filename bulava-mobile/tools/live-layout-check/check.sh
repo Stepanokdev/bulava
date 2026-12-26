@@ -10,14 +10,15 @@
 # size, so it always has a non-clipping choice.
 set -euo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-view="$here/../../iosApp/BulavaWidgets/LockScreenShift.swift"
+view=("$here/../../iosApp/BulavaWidgets/"{LockScreenShift,SmallShift,ShiftFace}.swift)
 strings="$here/../../iosApp/BulavaWidgets"
 out="$(mktemp -d)"; trap 'rm -rf "$out"' EXIT
+frames="${1:-$out}"; mkdir -p "$frames"   # a folder to keep the drawn frames in
 
 echo "— macOS: translations, frames, teeth —"
-swiftc -O "$view" "$here/LiveBoxDouble.swift" "$here/main.swift" -o "$out/mac-harness"
-cp -R "$strings/uk.lproj" "$strings/en.lproj" "$out/" 2>/dev/null || true
-"$out/mac-harness" "$out" -AppleLanguages "(uk)"
+swiftc -O "${view[@]}" "$here/LiveBoxDouble.swift" "$here/main.swift" -o "$out/mac-harness"
+cp -R "$strings/uk.lproj" "$strings/en.lproj" "$strings/ru.lproj" "$out/"
+for lang in en uk ru; do "$out/mac-harness" "$frames" "$lang" -AppleLanguages "($lang)"; done
 
 echo "— iOS simulator: Dynamic Type, fallback fits at AX5, teeth —"
 sdk="$(xcrun --sdk iphonesimulator --show-sdk-path 2>/dev/null || true)"
@@ -26,7 +27,7 @@ if [ -z "$sdk" ] || [ -z "$udid" ]; then
   echo "  (no iOS simulator available — skipping the Dynamic Type stage; macOS stage + the header-only guarantee stand)"
 else
   swiftc -sdk "$sdk" -target arm64-apple-ios17.0-simulator \
-    "$view" "$here/LiveBoxDouble.swift" "$here/ios-measure.swift" -o "$out/ios-harness" 2>/dev/null
+    "${view[@]}" "$here/LiveBoxDouble.swift" "$here/ios-measure.swift" -o "$out/ios-harness" 2>/dev/null
   xcrun simctl list devices | grep -q "$udid.*Booted" || { xcrun simctl boot "$udid" >/dev/null 2>&1 || true; sleep 8; }
   xcrun simctl spawn "$udid" "$out/ios-harness"
 fi

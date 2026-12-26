@@ -21,6 +21,11 @@ nonisolated struct PairedDevice: Codable, Identifiable, Equatable, Sendable {
     /// running now, if any. Both go to the relay, which knows nothing else.
     var activityStartToken: String? = nil
     var activityToken: String? = nil
+    /// The tokens of each kind Apple last refused, with their APNs environment (`refusal`). A phone
+    /// keeps the tokens iOS gave it and hands them over on every connection, so a dead one came back
+    /// each time it was forgotten: a start could not arrive, and an update stood in the way of one.
+    var refusedStartToken: String? = nil
+    var refusedActivityToken: String? = nil
     /// The key the iPhone made for what its Lock Screen says by name (`LiveSeal`), base64. What is
     /// sealed with it reaches the relay only as an opaque string. Nil for a phone older than this.
     var sealKey: String? = nil
@@ -55,6 +60,10 @@ final class LinkDevices {
         if let data = try? Data(contentsOf: url),
            let stored = try? JSONDecoder.iso.decode([PairedDevice].self, from: data) {
             devices = stored
+        }
+        // The same iPhone paired twice, as older versions kept it: the pairing it used last stays.
+        for device in devices.sorted(by: { ($0.lastSeenAt ?? $0.pairedAt) > ($1.lastSeenAt ?? $1.pairedAt) }) {
+            if let token = devices.first(where: { $0.id == device.id })?.pushToken { takeFromOthers(token, for: device.id) }
         }
     }
 
@@ -115,11 +124,30 @@ final class LinkDevices {
     }
 
     func setPushToken(_ token: String?, environment: String?, for id: String) {
+        if let token, takeFromOthers(token, for: id) { save() }
         guard let i = devices.firstIndex(where: { $0.id == id }) else { return }
         guard devices[i].pushToken != token || devices[i].pushEnvironment != environment else { return }
         devices[i].pushToken = token
         devices[i].pushEnvironment = environment
         save()
+    }
+
+    /// A push token belongs to one app on one iPhone. Another pairing that holds it is the same phone
+    /// paired earlier, and everything sent to both arrived twice: the pairing that spoke last keeps it.
+    @discardableResult
+    private func takeFromOthers(_ token: String, for id: String) -> Bool {
+        var changed = false
+        for i in devices.indices where devices[i].id != id && devices[i].pushToken == token {
+            devices[i].pushToken = nil
+            devices[i].activityStartToken = nil
+            devices[i].activityToken = nil
+            changed = true
+        }
+        return changed
+    }
+
+    private static func refusal(_ token: String, _ environment: String?) -> String {
+        "\(environment ?? "production"):\(token)"
     }
 
     /// What a phone said it can take, with its token: its sealing key and the pushes it has words
@@ -134,6 +162,10 @@ final class LinkDevices {
 
     func setActivityToken(_ token: String?, start: Bool, for id: String) {
         guard let i = devices.firstIndex(where: { $0.id == id }) else { return }
+        if let token {
+            let refused = start ? devices[i].refusedStartToken : devices[i].refusedActivityToken
+            if refused == Self.refusal(token, devices[i].pushEnvironment) { return }
+        }
         if start {
             guard devices[i].activityStartToken != token else { return }
             devices[i].activityStartToken = token
@@ -144,12 +176,21 @@ final class LinkDevices {
         save()
     }
 
-    /// A token the relay was told is gone — the activity ended, or the app was removed.
-    func forgetActivityToken(_ token: String) {
+    /// A token the relay was told is gone — the activity ended, or the app was removed. It is
+    /// not taken again from the phone, which then has to have another from iOS.
+    func refuseActivityToken(_ token: String, environment: String) {
         var changed = false
         for i in devices.indices {
-            if devices[i].activityToken == token { devices[i].activityToken = nil; changed = true }
-            if devices[i].activityStartToken == token { devices[i].activityStartToken = nil; changed = true }
+            if devices[i].activityToken == token {
+                devices[i].activityToken = nil
+                devices[i].refusedActivityToken = Self.refusal(token, environment)
+                changed = true
+            }
+            if devices[i].activityStartToken == token {
+                devices[i].activityStartToken = nil
+                devices[i].refusedStartToken = Self.refusal(token, environment)
+                changed = true
+            }
         }
         if changed { save() }
     }

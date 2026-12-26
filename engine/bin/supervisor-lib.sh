@@ -2329,6 +2329,11 @@ busy_chat_record() {  # $1=instance dir $2=JSON array from busy_chat_take
   tid="$(jq -r '.thread_id // empty' "$1/dispatch.json" 2>/dev/null)"
   printf '%s' "$2" | jq -c --arg t "$tid" '.[] | {thread_id:$t, message_id:.id, text:.text, at:(.seen_at // .at), via:"busy-chat"}' \
     >> "$(stop_followups_file "$1")" 2>/dev/null || true
+  # A run waiting for him that he has written to is not waiting any more, whichever way his message
+  # came in (reset_review_budget says it for the others). Left standing, the mark made the next stop
+  # read as "same tree, no new message", and the chat stayed parked on a question he had answered.
+  [ "$(tr -d '[:space:]' 2>/dev/null < "$1/done")" = needs-user ] && rm -f "$1/done" "$1/done-digest" 2>/dev/null
+  return 0
 }
 # What the worker is told when his messages reach it mid-work. $1=JSON array from busy_chat_take,
 # $2=instance dir, $3=mid (a tool call took it) | after (the turn had ended). Empty for an empty array.

@@ -1707,6 +1707,51 @@ if [ "$PLAIN_RUN" = 1 ]; then
   fi
 fi
 
+# The outcome in place is the worker's own question, blocker or failure of this run: something a
+# message of his may answer. Not a stop the engine declared (blocked_by_harness, or one with a
+# reason such as codex_unavailable): nothing he writes answers those.
+his_word_may_answer() {   # $1=instance dir
+  jq -e --arg rid "$(cat "$1/run-id" 2>/dev/null)" \
+    '(.result == "blocked" or .result == "needs_input" or .result == "failed")
+     and (.reason // "") == "" and (.run_id // "") == $rid and $rid != ""' "$1/outcome.json" >/dev/null 2>&1
+}
+
+# A question, a blocker or a failure declared BEFORE the director's last message reached the worker.
+#
+# A declaration does not expire with time: a question he has not answered is still a question. But he
+# wrote, the worker read it and went on, and the stop after that parked the chat again on the words
+# from before his answer, with no review of what was done since — "needs a look" came back whatever
+# he wrote (23 Dec: asked 17:20, answered 17:43, parked on the question of 17:20 at 17:45). The gate
+# cannot tell whether his message answered it; the worker can. So it is asked, once for that message,
+# before any verifier or review. The declaration stays where it is: a worker that stops again without
+# a new one is parked on it, as before.
+ask_if_still_standing() {   # $1 = the declared result; exits when the worker is asked
+  local oc="$IDIR_SCOPE/outcome.json" asked="$IDIR_SCOPE/restate-asked" said mark
+  his_word_may_answer "$IDIR_SCOPE" || return 0
+  said="$(python3 "$BIN_DIR/lib/director-words.py" last "$transcript" "$(stop_followups_file "$IDIR_SCOPE")" \
+          "$(jq -r '.thread_id // empty' "$IDIR_SCOPE/dispatch.json" 2>/dev/null)" 2>>"$LOG")"
+  [ -n "$said" ] || return 0
+  # Which declaration, and which message: the pair is asked about once. Empty when the declaration
+  # is the newer of the two — it was made knowing what he wrote.
+  mark="$(python3 -c 'import os, sys
+at, said = os.path.getmtime(sys.argv[1]), float(sys.argv[2])
+if said > at: print("%.3f %.3f" % (at, said))' "$oc" "$said" 2>/dev/null)"
+  [ -n "$mark" ] && [ "$(cat "$asked" 2>/dev/null)" != "$mark" ] || return 0
+  # Never asked without a note that it was: the same question at every stop would not let the turn end.
+  printf '%s\n' "$mark" > "$asked" 2>/dev/null || return 0
+  [ "$(tr -d '[:space:]' 2>/dev/null < "$IDIR_SCOPE/done")" = needs-user ] && rm -f "$IDIR_SCOPE/done" 2>/dev/null
+  log "outcome: $1 is older than the director's last message — the worker is asked whether it still stands"
+  gate_event gate done "Ти відповів після питання агента — питаю в нього, чи воно ще стоїть"
+  jq -n --arg r "🌙 Ти заявив «$1» до останнього повідомлення директора: «$(jq -r '.summary // ""' "$oc" 2>/dev/null | clip_utf8 600)».
+
+Чи це ще так після того, що він написав?
+- Так (він цього не розвʼязав, і без нього справді не рушити) — заяви ще раз, як є тепер: $IDIR_SCOPE/report-outcome $1 \"…\"
+- Ні — зроби, що лишилось, і заяви, чим робота закінчилась: $IDIR_SCOPE/report-outcome <result> \"…\"
+- Чекаєш на довгий прогін — дочекайся його блокуючою командою, а тоді заяви результат.
+Зупинишся без нової заяви — стара лишиться в силі, і чат чекатиме на директора." '{decision: "block", reason: $r}'
+  exit 0
+}
+
 # His messages that reached this stop, handed over before anything is reviewed: called here, and
 # again on every poll while the stop waits for the worker's background subagents (below), so a
 # message he writes during that wait reaches the worker at once instead of after the subagents.
@@ -1725,6 +1770,14 @@ if [ -n "${IDIR_SCOPE:-}" ] && busy_chat_waiting "$IDIR_SCOPE"; then
     busy_chat_record "$IDIR_SCOPE" "$_busy_msgs"
     log "Busy Chat: $(printf '%s' "$_busy_msgs" | jq 'length') message(s) handed over at the stop — no review this stop"
     gate_event gate done "Передав агентові твоє повідомлення з Busy Chat — рев'ю після його відповіді"
+    # A question he may have just answered is not "in force until something changes": the next stop
+    # asks whether it still stands (ask_if_still_standing), so the worker is told that here already.
+    if his_word_may_answer "$IDIR_SCOPE"; then
+      jq -n --arg r "$_busy_said
+
+Раніше ти заявив, що далі без нього не можеш. Якщо після цього повідомлення так і є — заяви це знову; якщо ні — продовжуй роботу і заяви результат ($IDIR_SCOPE/report-outcome …)." '{decision: "block", reason: $r}'
+      exit 0
+    fi
     jq -n --arg r "$_busy_said
 
 Якщо воно нічого не змінює в роботі — відповідай і зупинись знову: заява результату лишається в силі. Якщо змінює — зроби і заяви результат ще раз ($IDIR_SCOPE/report-outcome …)." '{decision: "block", reason: $r}'
@@ -1735,7 +1788,7 @@ fi
 # The director wrote while the worker was busy: at this stop his follow-up is handed over, before
 # the work is reviewed against the instruction it had before (`stop_followup_head` says why and
 # which message). It is prepared by the same pipeline as always and handed over as this stop's
-# reason. No review is spent on this stop — the work is about to change — and the outcome declared
+# reason. No review is spent on this stop — the work is about to change — and a result declared
 # before the message no longer stands: the worker declares again once it has taken it in. If it
 # cannot be prepared here (the pipeline is busy with it, it was taken back, a step failed), it is
 # left to the pump exactly as before.
@@ -1751,10 +1804,17 @@ if [ -n "${IDIR_SCOPE:-}" ] && _stop_env="$(stop_followup_head "$IDIR_SCOPE")"; 
     jq -nc --arg t "$(jq -r '.thread_id // empty' "$IDIR_SCOPE/dispatch.json" 2>/dev/null)" --arg id "$_stop_mid" \
        --arg m "$_stop_msg" --arg at "$(date '+%F %T')" '{thread_id:$t, message_id:$id, text:$m, at:$at}' \
        >> "$(stop_followups_file "$IDIR_SCOPE")" 2>/dev/null
-    [ -s "$IDIR_SCOPE/outcome.json" ] && mv -f "$IDIR_SCOPE/outcome.json" "$IDIR_SCOPE/outcome.before-followup.json" 2>/dev/null
+    # A question, a blocker or a failure stays declared: his message may not have answered it, and
+    # the next stop asks whether it still stands (ask_if_still_standing).
+    _stop_then="Попередню заяву результату скасовано: коли врахуєш, заяви результат ще раз"
+    if his_word_may_answer "$IDIR_SCOPE"; then
+      _stop_then="Раніше ти заявив, що далі без нього не можеш. Якщо після цього повідомлення так і є — заяви це знову; якщо ні — врахуй його й заяви результат"
+    elif [ -s "$IDIR_SCOPE/outcome.json" ]; then
+      mv -f "$IDIR_SCOPE/outcome.json" "$IDIR_SCOPE/outcome.before-followup.json" 2>/dev/null
+    fi
     log "director's follow-up $_stop_mid handed over at the stop, prepared — no review this stop"
     gate_event gate done "Передав агентові твоє уточнення — рев'ю після того, як він його врахує"
-    jq -n --arg r "📨 Поки ти працював, директор написав тобі. Це уточнення до поточної задачі — врахуй його зараз, у тій роботі, яку робиш; якщо воно змінює план чи критерії, зміни їх. Попередню заяву результату скасовано: коли врахуєш, заяви результат ще раз ($IDIR_SCOPE/report-outcome …).
+    jq -n --arg r "📨 Поки ти працював, директор написав тобі. Це уточнення до поточної задачі — врахуй його зараз, у тій роботі, яку робиш; якщо воно змінює план чи критерії, зміни їх. $_stop_then ($IDIR_SCOPE/report-outcome …).
 
 $_stop_prompt" '{decision: "block", reason: $r}'
     exit 0
@@ -1970,6 +2030,7 @@ if [ "${SUPERVISOR_OUTCOME_PROTOCOL:-1}" = 1 ] && [ -n "${IDIR_SCOPE:-}" ] && [ 
   cur_rid="$(cat "$IDIR_SCOPE/run-id" 2>/dev/null || true)"
   if outcome_valid "$oc_result" && outcome_short_circuit "$oc_result" \
      && [ -n "$oc_rid" ] && [ "$oc_rid" = "$cur_rid" ]; then
+    ask_if_still_standing "$oc_result"
     rounds=0; oc_mode="$(runspec_mode "${IDIR_SCOPE:-}")"
     oc_reset="rm -f $STATE_DIR/rounds-$RUN_KEY $STATE_DIR/outcome-nudge-$RUN_KEY"
     case "$oc_result" in
@@ -3247,24 +3308,17 @@ if [ -f "$transcript" ]; then
   last_msg=$(tail -r "$transcript" 2>/dev/null | jq -r 'select(.message.role=="assistant")
     | .message.content[]? | select(.type=="text") | .text' 2>/dev/null \
     | clip_utf8 4000)
-  recent_user_turns=$(jq -r '
-      select(.type=="user")
-      | .message.content as $content
-      | select(($content | type)=="string")
-      | select(($content | startswith("Stop hook feedback:")) | not)
-      | $content' "$transcript" 2>/dev/null | tail -n 6 | clip_utf8 8000)
 fi
-# A follow-up handed over at a stop reached the worker as Stop-hook feedback, which the turns above
-# leave out on purpose; it is the director's word all the same, and the newest one.
-if [ -n "${IDIR_SCOPE:-}" ] && [ -s "$(stop_followups_file "$IDIR_SCOPE")" ]; then
+# His last messages, whole and with their times, without the brief each was sent in — not the last
+# lines of the conversation, which are always that brief's own notes. What was handed over inside a
+# turn or at a stop reached the worker as a hook's words, so the conversation does not hold it as
+# his: it is added from the engine's own record.
+_fu_file=""; _fu_tid=""
+if [ -n "${IDIR_SCOPE:-}" ]; then
+  _fu_file="$(stop_followups_file "$IDIR_SCOPE")"
   _fu_tid="$(jq -r '.thread_id // empty' "$IDIR_SCOPE/dispatch.json" 2>/dev/null)"
-  _fu_turns="$(jq -r --arg t "$_fu_tid" 'select(.thread_id == $t) | .text' "$(stop_followups_file "$IDIR_SCOPE")" 2>/dev/null \
-    | tail -n 40 | clip_utf8 6000)"
-  [ -n "$_fu_turns" ] && recent_user_turns="${recent_user_turns:+$recent_user_turns
-}
-(The director's follow-ups, handed to the worker at its stops while it worked — the newest requests:)
-$_fu_turns"
 fi
+recent_user_turns="$(python3 "$BIN_DIR/lib/director-words.py" turns "$transcript" "$_fu_file" "$_fu_tid" 2>>"$LOG")"
 
 # The run's work is not only what is in `cwd`.
 #
@@ -3798,6 +3852,7 @@ if [ -n "$REVIEW_SNAPSHOT" ] && [ "$(review_snapshot)" != "$REVIEW_SNAPSHOT" ]; 
   log "the commits changed while the review ran ($_moved) — the answer is not taken for them"
   if [ "$_moved" -ge 2 ]; then
     rm -f "$_moved_f" 2>/dev/null
+    emit_review_json COMPLETE N/A needs-user "Код двічі змінювався, поки його читав рецензент — вердикт не можна привʼязати до жодного коміту"
     mark_done needs-user "Код двічі змінювався, поки його читав рецензент — вердикт не можна привʼязати до жодного коміту"
     exit 0
   fi
@@ -4055,6 +4110,9 @@ if [ "$state" = "BLOCKED" ]; then
   { echo ""; echo "## $(date '+%F %T') — session $session_id — BLOCKED"; echo "$review"; } | legacy_note "$BLOCKED_OUT" BLOCKED.md
   log "BLOCKED — needs user/access; parked as needs-user"
   _why="$(review_reason "$review")"
+  # Written before the run is settled, as on every other way out: the page and the receipt read the
+  # reason from this record, and without it they went on showing the stop before this one.
+  emit_review_json BLOCKED N/A needs-user "$review"
   mark_done needs-user "Codex зупинив рев'ю: ${_why:-потрібне твоє рішення}"
   exit 0
 fi
@@ -4072,6 +4130,7 @@ if [ "$state" = "HANDOFF" ]; then
       echo "$review"; } | legacy_note "$BLOCKED_OUT" BLOCKED.md
     log "repeated HANDOFF at round cap — parked as needs-user"
     journal_event "${IDIR_SCOPE:--}" escalation "repeated handoff — needs the director" '{"source":"gate"}'
+    emit_review_json HANDOFF N/A needs-user "$review"
     mark_done needs-user "Виконавець кілька разів поспіль віддав хід — потрібне твоє рішення"
     exit 0
   fi

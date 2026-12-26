@@ -184,6 +184,14 @@ nonisolated enum DirectChatPhase: Equatable, Sendable {
         }
     }
 
+    /// Active, and yet nobody works on it: it goes on by itself once a limit or Codex is back.
+    var isPaused: Bool {
+        switch self {
+        case .waitingForLimit, .waitingForCodex: true
+        default: false
+        }
+    }
+
     static func resolve(instance: SupervisorInstance, bindingHasOutcome: Bool,
                         revivalGaveUp: Bool = false) -> DirectChatPhase {
         if instance.pendingQuestion != nil { return .needsAttention }

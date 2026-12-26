@@ -309,6 +309,8 @@ type shiftState struct {
 	Waiting int    `json:"waiting"`
 	Ready   int    `json:"ready"`
 	Sealed  string `json:"sealed,omitempty"`
+	// Set here, never taken from the Mac.
+	At int64 `json:"at,omitempty"`
 }
 
 type activityRequest struct {
@@ -330,10 +332,12 @@ const activityLingers = time.Hour
 // the attributes type the app declares and a fixed alert the app localises.
 func activityPayload(event string, state shiftState, now time.Time) []byte {
 	aps := map[string]any{
-		"timestamp":     now.Unix(),
-		"event":         event,
-		"content-state": state,
+		"timestamp": now.Unix(),
+		"event":     event,
 	}
+	// When these counts were read: a card nobody has updated for a while says since when.
+	state.At = now.Unix()
+	aps["content-state"] = state
 	switch event {
 	case "start":
 		aps["attributes-type"] = "ShiftAttributes"

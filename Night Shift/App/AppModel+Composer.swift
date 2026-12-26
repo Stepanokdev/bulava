@@ -22,6 +22,12 @@ enum ComposerIntent: Equatable {
     }
 }
 
+/// A file dropped on a chat that has not finished arriving. The message it is for waits for it.
+nonisolated struct IncomingAttachment: Identifiable, Equatable, Sendable {
+    let id = UUID()
+    var name: String?
+}
+
 extension AppModel {
 
     // MARK: - Priming the composer
@@ -128,45 +134,95 @@ extension AppModel {
         takeDraftAttachments(slot: draftSlot(for: productID))
     }
 
-    func importDroppedFile(_ url: URL, into productID: UUID) {
-        guard url.isFileURL else { return }
-        var directory: ObjCBool = false
-        guard FileManager.default.fileExists(atPath: url.path, isDirectory: &directory),
-              !directory.boolValue else {
-            toast = ToastMessage(text: String(localized: "Drop files here; add folders as product resources."),
-                                 kind: .info)
-            return
+    // MARK: - Taking files and pictures in
+    //
+    // Everything below names the draft it is for, fixed when the gesture was made: a file can take
+    // a while to arrive, and he may be in another chat by then.
+
+    /// An archived or closed chat takes nothing: the files would wait in a draft he cannot see, for
+    /// a message that cannot be sent.
+    func takesAttachments(for productID: UUID) -> Bool {
+        conversations.viewedArchivedChat(for: productID) == nil
+            && chatClosure(conversations.currentChatID(for: productID)) == nil
+    }
+
+    /// Attaches files. Each is waited for in the draft until its copy is made.
+    func importFiles(_ urls: [URL], slot: UUID) {
+        attachFiles(urls.filter(\.isFileURL).map {
+            IncomingFile(url: $0, incoming: awaitAttachment(named: $0.lastPathComponent, slot: slot))
+        }, slot: slot)
+    }
+
+    private struct IncomingFile {
+        var url: URL
+        var incoming: IncomingAttachment
+    }
+
+    private func awaitAttachment(named name: String?, slot: UUID) -> IncomingAttachment {
+        let incoming = IncomingAttachment(name: name)
+        composerIncoming[slot, default: []].append(incoming)
+        return incoming
+    }
+
+    /// Copies the files of one gesture one after the other, so they stay in the order he gave them.
+    /// One he took off meanwhile is not attached.
+    private func attachFiles(_ files: [IncomingFile], slot: UUID, then done: (@MainActor () -> Void)? = nil) {
+        guard !files.isEmpty else { return }
+        let copy = capture.copyFile
+        _Concurrency.Task { @MainActor in
+            for file in files where self.incomingAttachments(slot: slot).contains(file.incoming) {
+                let url = file.url
+                let result = await _Concurrency.Task.detached(priority: .userInitiated) { copy(url) }.value
+                guard self.incomingAttachments(slot: slot).contains(file.incoming) else {
+                    if case .copied(let attachment) = result { self.capture.discard(attachment) }
+                    continue
+                }
+                self.dropIncomingAttachment(file.incoming.id, slot: slot)
+                switch result {
+                case .copied(let attachment): self.addDraftAttachment(attachment, slot: slot)
+                case .folder:
+                    self.toast = ToastMessage(text: String(localized: "Drop files here; add folders as product resources."),
+                                              kind: .info)
+                case .failed: self.reportNotAttached(url.lastPathComponent)
+                }
+            }
+            done?()
         }
-        let scoped = url.startAccessingSecurityScopedResource()
-        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-        guard let attachment = capture.importFile(from: url) else {
-            toast = ToastMessage(text: String(format: String(localized: "Could not attach %@"),
-                                               url.lastPathComponent), kind: .error)
-            return
-        }
-        addDraftAttachment(attachment, to: productID)
+    }
+
+    private func reportNotAttached(_ name: String?) {
+        let text = name.map { String(format: String(localized: "Could not attach %@"), $0) }
+            ?? String(localized: "Could not attach the image")
+        toast = ToastMessage(text: text, kind: .error)
     }
 
     /// Attaches whatever a pasteboard is actually carrying — the clipboard on ⌘V, or the drag
-    /// pasteboard on a drop.
+    /// pasteboard of a drop on the field.
     ///
     /// Answers `false` when there is nothing to attach, and that answer matters: ⌘V in the
     /// composer has to fall through to an ordinary text paste unless this took the contents.
-    /// Files win over pixels, because a copied image FILE carries both a file URL and a preview
-    /// image, and the file is the thing he meant to send.
+    @discardableResult
+    func importPasteboard(_ pasteboard: NSPasteboard, slot: UUID) -> Bool {
+        let items = AttachmentPasteboard.items(pasteboard)
+        attachFiles(items.compactMap { take($0, slot: slot) }, slot: slot)
+        return !items.isEmpty
+    }
+
+    /// Attaches the picture of an item now, or hands back its file, already waited for.
+    private func take(_ item: AttachmentPasteboard.Item, slot: UUID) -> IncomingFile? {
+        if let image = item.image {
+            importImageData(image.data, type: image.type,
+                            named: image.name ?? item.file?.lastPathComponent, slot: slot)
+            return nil
+        }
+        return item.file.map {
+            IncomingFile(url: $0, incoming: awaitAttachment(named: $0.lastPathComponent, slot: slot))
+        }
+    }
+
     @discardableResult
     func importPasteboard(_ pasteboard: NSPasteboard, into productID: UUID) -> Bool {
-        if pasteboard.availableType(from: [.fileURL]) != nil,
-           let urls = pasteboard.readObjects(forClasses: [NSURL.self],
-                                             options: [.urlReadingFileURLsOnly: true]) as? [URL],
-           !urls.isEmpty {
-            for url in urls { importDroppedFile(url, into: productID) }
-            return true
-        }
-        if let png = Self.pngData(from: pasteboard) {
-            return importImageData(png, named: Self.pasteboardName(from: pasteboard), into: productID)
-        }
-        return false
+        importPasteboard(pasteboard, slot: draftSlot(for: productID))
     }
 
     /// A name the clipboard is carrying for the pixels it hands over, if it is carrying one.
@@ -174,11 +230,12 @@ extension AppModel {
     /// A screenshot taken with ⌃⌘⇧4 has none — there is no file yet, and the generated name is the
     /// only honest answer. An image copied from a web page or a document usually does, and the
     /// name is often the only place the sender put a word about what the picture IS.
-    nonisolated static func pasteboardName(from pasteboard: NSPasteboard) -> String? {
-        guard let item = pasteboard.pasteboardItems?.first else { return nil }
-        if let name = item.string(forType: .init("public.url-name"))?
-            .trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty {
-            return name
+    nonisolated static func pasteboardName(from item: NSPasteboardItem) -> String? {
+        for type in ["public.url-name", "com.apple.pasteboard.promised-suggested-file-name"] {
+            if let name = item.string(forType: .init(type))?
+                .trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty {
+                return name
+            }
         }
         if let string = item.string(forType: .init("public.url")),
            let url = URL(string: string) {
@@ -197,28 +254,33 @@ extension AppModel {
     /// written into the attachment store here.
     @discardableResult
     func importImageData(_ data: Data, type: UTType = .png, named name: String? = nil,
-                         into productID: UUID) -> Bool {
-        // A provider that would only promise "some image" gets re-encoded rather than saved under
+                         slot: UUID) -> Bool {
+        // Bytes known only to be "some image" get re-encoded rather than saved under
         // a guessed extension.
         var data = data
         var type = type
-        if type == .image {
-            guard let rep = NSBitmapImageRep(data: data),
-                  let png = rep.representation(using: .png, properties: [:]) else {
-                toast = ToastMessage(text: String(localized: "Could not attach the image"), kind: .error)
+        if type == .image || type == .tiff {
+            guard let png = AttachmentPasteboard.pngData(from: data) else {
+                reportNotAttached(name)
                 return false
             }
             data = png
             type = .png
         }
         let filename = Self.uniqueFilename(Self.imageFilename(named: name, type: type),
-                                           taken: draftAttachments(for: productID).map(\.filename))
+                                           taken: draftAttachments(slot: slot).map(\.filename))
         guard let attachment = capture.writeData(data, filename: filename, kind: .image) else {
-            toast = ToastMessage(text: String(localized: "Could not attach the image"), kind: .error)
+            reportNotAttached(name)
             return false
         }
-        addDraftAttachment(attachment, to: productID)
+        addDraftAttachment(attachment, slot: slot)
         return true
+    }
+
+    @discardableResult
+    func importImageData(_ data: Data, type: UTType = .png, named name: String? = nil,
+                         into productID: UUID) -> Bool {
+        importImageData(data, type: type, named: name, slot: draftSlot(for: productID))
     }
 
     /// A name the attachment chip can show and a file the agent can open.
@@ -268,56 +330,79 @@ extension AppModel {
         return formatter.string(from: date)
     }
 
-    /// PNG bytes out of a pasteboard, whatever form the image arrived in. Screenshots reach the
-    /// clipboard as TIFF; everything downstream expects a normal image file, so TIFF is re-encoded
-    /// rather than attached under a name nothing opens.
-    nonisolated static func pngData(from pasteboard: NSPasteboard) -> Data? {
-        if let png = pasteboard.data(forType: .png) { return png }
-        if let tiff = pasteboard.data(forType: .tiff),
-           let rep = NSBitmapImageRep(data: tiff) {
-            return rep.representation(using: .png, properties: [:])
-        }
-        guard let image = NSImage(pasteboard: pasteboard),
-              let tiff = image.tiffRepresentation,
-              let rep = NSBitmapImageRep(data: tiff) else { return nil }
-        return rep.representation(using: .png, properties: [:])
+    // MARK: - Files still on their way
+
+    func incomingAttachments(slot: UUID) -> [IncomingAttachment] { composerIncoming[slot] ?? [] }
+
+    /// Stops waiting for a file that has not arrived. If it does later, it is not attached.
+    /// `false` when it was not waited for any more.
+    @discardableResult
+    func dropIncomingAttachment(_ id: UUID, slot: UUID) -> Bool {
+        guard composerIncoming[slot]?.contains(where: { $0.id == id }) == true else { return false }
+        composerIncoming[slot]?.removeAll { $0.id == id }
+        if composerIncoming[slot]?.isEmpty == true { composerIncoming[slot] = nil }
+        return true
     }
 
-    /// Takes everything a drop is carrying, in the order that keeps the most: a real file beats
-    /// the preview image of that same file, because the file is what he meant to send.
+    /// Takes a drop: each thing from the drag's own pasteboard, and what is not on it yet from the
+    /// drag's promise of it. `overText`: dropped where words cannot go, so a picture beside them
+    /// is what was meant.
+    ///
+    /// Called while the drop is being made: AppKit gives promised files at no other time, so a test
+    /// hands over its own `promises`.
     @discardableResult
-    func importDrop(_ providers: [NSItemProvider], into productID: UUID) -> Bool {
-        var accepted = false
-        for provider in providers {
-            if provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) {
-                accepted = true
-                _ = provider.loadObject(ofClass: URL.self) { url, _ in
-                    guard let url, url.isFileURL else { return }
-                    _Concurrency.Task { @MainActor in self.importDroppedFile(url, into: productID) }
+    func importDrop(from pasteboard: NSPasteboard, slot: UUID, overText: Bool = false,
+                    promises: (NSPasteboard) -> [NSFilePromiseReceiver?] = AttachmentPasteboard.promises) -> Bool {
+        let items = readyItems(pasteboard, overText: overText)
+        guard !items.isEmpty else { return importPasteboard(pasteboard, slot: slot) }
+        let promised = items.contains { $0 == nil } ? promises(pasteboard) : items.map { _ in nil }
+        var files: [IncomingFile] = []
+        for (item, promise) in zip(items, promised) {
+            if let item {
+                take(item, slot: slot).map { files.append($0) }
+            } else if let promise {
+                receive(promise, slot: slot)
+            } else {
+                reportNotAttached(nil)
+            }
+        }
+        attachFiles(files, slot: slot)
+        return true
+    }
+
+    /// What of a drag can be read now; `nil` for what cannot, a file not written yet included.
+    private func readyItems(_ pasteboard: NSPasteboard, overText: Bool) -> [AttachmentPasteboard.Item?] {
+        AttachmentPasteboard.eachItem(pasteboard, overText: overText).map { item in
+            guard let item, item.image == nil, let file = item.file else { return item }
+            return FileManager.default.fileExists(atPath: file.path) ? item : nil
+        }
+    }
+
+    /// Has a promised file written into a folder of its own, attaches it, and removes the folder.
+    private func receive(_ promise: NSFilePromiseReceiver, slot: UUID) {
+        let folder = FileManager.default.temporaryDirectory
+            .appendingPathComponent("promised-\(UUID().uuidString)", isDirectory: true)
+        guard (try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)) != nil else {
+            reportNotAttached(nil)
+            return
+        }
+        // One promise can be of several files; the reader is called once for each.
+        var waiting = promise.fileTypes.map { _ in awaitAttachment(named: nil, slot: slot) }
+        promise.receivePromisedFiles(atDestination: folder, options: [:], operationQueue: .main) { url, error in
+            MainActor.assumeIsolated {
+                guard !waiting.isEmpty else { return }
+                let incoming = waiting.removeFirst(), last = waiting.isEmpty
+                guard error == nil else {
+                    if self.dropIncomingAttachment(incoming.id, slot: slot) { self.reportNotAttached(url.lastPathComponent) }
+                    if last { try? FileManager.default.removeItem(at: folder) }
+                    return
                 }
-            } else if let type = Self.imageType(of: provider) {
-                accepted = true
-                let name = provider.suggestedName
-                provider.loadDataRepresentation(forTypeIdentifier: type.identifier) { data, _ in
-                    guard let data, !data.isEmpty else { return }
-                    _Concurrency.Task { @MainActor in
-                        self.importImageData(data, type: type, named: name, into: productID)
-                    }
+                self.attachFiles([IncomingFile(url: url, incoming: incoming)], slot: slot) {
+                    if last { try? FileManager.default.removeItem(at: folder) }
                 }
             }
         }
-        return accepted
     }
-
-    /// The image flavour a provider can actually hand over, preferring the lossless one.
-    nonisolated static func imageType(of provider: NSItemProvider) -> UTType? {
-        for candidate in [UTType.png, .tiff, .jpeg, .heic, .gif] where
-            provider.hasItemConformingToTypeIdentifier(candidate.identifier) {
-            return candidate
-        }
-        return provider.hasItemConformingToTypeIdentifier(UTType.image.identifier) ? .image : nil
-    }
-
 
     // MARK: - Sending
 

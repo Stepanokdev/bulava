@@ -93,20 +93,27 @@ extension MobileLink {
     private func watchHome() {
         guard pushWatching, let model else { return }
         let reading = withObservationTracking {
-            readForPush(model)
+            readingReady(model) ? readForPush(model) : nil
         } onChange: { [weak self] in
             Task { @MainActor in
                 try? await Task.sleep(for: .milliseconds(400))
                 self?.watchHome()
             }
         }
-        act(on: reading)
+        if let reading { act(on: reading) }
+    }
+
+    /// Whether the app has read its runs since it started. Until then every chat looks idle, so a
+    /// restart in the middle of work ended the Live Activity on the phone; and what already waited
+    /// for the director looked gone, then new again, and was pushed a second time.
+    func readingReady(_ model: AppModel) -> Bool {
+        runsLoaded?() ?? (model.loadedOnce || Self.isTestHost)
     }
 
     /// One reading of the app for the phones that are not listening. Registers nothing, so the
     /// settle check can take one without adding a second watch.
     func pushReading() {
-        guard pushWatching, let model else { return }
+        guard pushWatching, let model, readingReady(model) else { return }
         act(on: readForPush(model))
     }
 
@@ -152,6 +159,7 @@ extension MobileLink {
     /// Moves `live` on by one reading of the app: what it now tells, and what counts as stopped
     /// as of this reading — each of those is returned once, for `liveStopped`.
     func liveReading(_ model: AppModel, now: Date = Date()) -> (live: LiveDTO, stopped: [LiveLineDTO]) {
+        guard readingReady(model) else { return (.notRead, []) }
         let lines = LinkProjection.runningLines(model)
         let working = model.instances.filter { PowerKeeper.keepsAwake($0) }.count + model.codexTurns.count
         let stopped = live.observe(lines, working: working, now: now) { LinkProjection.outcome(of: $0, model: model) }
@@ -314,13 +322,16 @@ extension MobileLink {
     /// What this phone's activity should be sent now, if anything. Nothing here changes until the
     /// relay has accepted it: a start, an update or an end that did not get through is still due.
     private func activityDue(_ id: String) -> ActivityPush? {
-        guard let summary = lastSummary, let live = lastLive,
+        guard var summary = lastSummary, let live = lastLive,
               let device = devices.devices.first(where: { $0.id == id }), !listening(device) else { return nil }
         let environment = device.pushEnvironment ?? "production"
+        // A chat being answered is work even where no run is counted for it, and the counts are all
+        // a card without names has to go by.
+        summary.working = live.over ? 0 : max(summary.working, live.running.filter { $0.outcome == nil }.count)
         // The names go only to a phone that can open them; the comparison is by what they say,
         // never by the sealed string, which is new every time.
         let key = relayTakes.sealed && LiveSeal.key(device.sealKey) != nil ? device.sealKey : nil
-        let box = key == nil ? nil : LiveSeal.box(live)
+        let box = key == nil ? nil : LiveSeal.box(live, working: summary.working)
         if let token = device.activityToken {
             if live.over {
                 return ActivityPush(event: "end", token: token, environment: environment, state: summary, box: box, key: key)
@@ -359,6 +370,8 @@ extension MobileLink {
         let status = await sendActivity(push, relay: relay)
         activityInFlight.remove(id)
         let log = Logger(subsystem: "com.stepanok.bulava", category: "mobile-link")
+        // Never the token: which event, for which phone, and what came of it.
+        log.info("Live Activity \(push.event, privacy: .public) working=\(push.state.working) for \(id.prefix(6), privacy: .public): \(status)")
         switch status {
         case 202:
             // Only this marks it delivered.
@@ -371,7 +384,7 @@ extension MobileLink {
             // was due for it.
             activityFailures[id] = nil
             activityHeld[id] = nil
-            devices.forgetActivityToken(push.token)
+            devices.refuseActivityToken(push.token, environment: push.environment)
             if push.event == "end" { activitySent[id] = nil }
         case 0, 408, 429, 500...:
             // The relay or Apple could not take it now. Tried again, sooner rather than later,

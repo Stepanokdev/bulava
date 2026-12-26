@@ -9,7 +9,8 @@ import Foundation
 /// a moment — so it keeps its place until it has stayed out for `settle`. Only then is it ended,
 /// told as finished (the push, the Live Activity's last word), and the stretch over once nothing
 /// has run for as long. A Mac that just started begins with nothing running: what finished while
-/// it was not looking is not news.
+/// it was not looking is not news. The first reading is taken only once the app has read its runs
+/// (`MobileLink.readingReady`); before that, work going on would look like work that is over.
 nonisolated struct LiveTracker: Equatable, Sendable {
 
     /// How long a line has to stay out of "running" to count as stopped. Tests shorten it.
@@ -68,7 +69,10 @@ nonisolated struct LiveTracker: Equatable, Sendable {
     var settling: Bool { !missingSince.isEmpty || (!over && running.isEmpty) }
 
     var detail: LiveDTO {
-        let lines = running.values.sorted { ($0.sinceMs ?? 0) > ($1.sinceMs ?? 0) }
+        // What is being worked on before what waits for a limit: only the first are named.
+        let lines = running.values.sorted {
+            ($0.outcome == nil ? 1 : 0, $0.sinceMs ?? 0) > ($1.outcome == nil ? 1 : 0, $1.sinceMs ?? 0)
+        }
         return LiveDTO(running: Array(lines.prefix(Self.maxRunning)), ended: ended, over: over)
     }
 }
@@ -102,7 +106,8 @@ nonisolated enum LiveSeal {
             }
         }
         var running: [Line]
-        /// How many are running in all, when more than `running` names.
+        /// How many are running in all, when more than `running` names. Those that only wait for a
+        /// limit are among them, and their lines say "paused".
         var count: Int
         var ended: [Line]
         var over: Bool
@@ -115,13 +120,14 @@ nonisolated enum LiveSeal {
         }
     }
 
-    static func box(_ live: LiveDTO) -> Box {
+    /// `working` counts what runs, named or not: a run with no line of its own is still counted.
+    static func box(_ live: LiveDTO, working: Int = 0) -> Box {
         func line(_ l: LiveLineDTO) -> Box.Line {
             Box.Line(title: clip(l.title, titleLimit), product: clip(l.product, productLimit),
                      sinceMs: l.sinceMs, outcome: l.outcome)
         }
         let first = live.running.first ?? live.ended.first
-        return Box(running: live.running.prefix(3).map(line), count: live.running.count,
+        return Box(running: live.running.prefix(3).map(line), count: live.over ? 0 : max(live.running.count, working),
                    ended: live.ended.prefix(3).map(line), over: live.over,
                    productID: first?.productID, chatID: first?.chatID)
     }

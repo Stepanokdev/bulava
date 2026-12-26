@@ -234,6 +234,8 @@ data class Live(
     val running: List<LiveLine> = emptyList(),
     val ended: List<LiveLine> = emptyList(),
     val over: Boolean = true,
+    /** The Mac has just started and has not read its runs yet: nothing here is news. */
+    val loading: Boolean = false,
 )
 
 @Serializable
@@ -244,7 +246,7 @@ data class LiveLine(
     val title: String = "",
     val product: String = "",
     val sinceMs: Long? = null,
-    /** For an ended line: done | attention | failed | stopped. */
+    /** For an ended line: done | attention | failed | stopped; for an open one, "paused" on a limit. */
     val outcome: String? = null,
     /** For an ended line, the Mac's words for where it stopped: "Night Shift replied". */
     val label: String? = null,

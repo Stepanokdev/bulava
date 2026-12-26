@@ -5,6 +5,8 @@ import OSLog
 struct Composer: View {
     @Environment(AppModel.self) private var model
     @Environment(\.surfaceShown) private var surfaceShown
+    /// The chat's drop area, told when a drag is over the field — see `ChatFileDrop`.
+    @Environment(ChatFileDropState.self) private var fileDrop: ChatFileDropState?
     let productID: UUID
 
     @State private var voice = VoiceRecorder()
@@ -36,8 +38,11 @@ struct Composer: View {
     }
     private var isWorking: Bool { model.isDirectChatBusy(chatID) }
     private var isStopping: Bool { chatID.map { model.stoppingChatIDs.contains($0) } ?? false }
+    /// Dropped files still being read. The message waits for them: sent now, it would go without.
+    private var incoming: [IncomingAttachment] { model.incomingAttachments(slot: slot) }
     private var canSend: Bool {
-        !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !attachments.isEmpty
+        guard incoming.isEmpty else { return false }
+        return !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !attachments.isEmpty
     }
     private var commandQuery: SlashCommandQuery? { SlashCommandQuery(text) }
     private var matchingCommands: [ClaudeSlashCommand] {
@@ -118,7 +123,7 @@ struct Composer: View {
 
     private var composerSurface: some View {
         VStack(alignment: .leading, spacing: 0) {
-            if !attachments.isEmpty { attachmentChips }
+            if !attachments.isEmpty || !incoming.isEmpty { attachmentChips }
 
             ZStack(alignment: .topLeading) {
                 GrowingMessageEditor(text: textBinding,
@@ -128,7 +133,9 @@ struct Composer: View {
                                      yieldKeyboard: model.searchPresented,
                                      onSend: send,
                                      onAutocompleteKey: handleAutocompleteKey,
-                                     onPaste: paste)
+                                     onPaste: paste,
+                                     onAttachmentDrop: { model.importDrop(from: $0, slot: slot) },
+                                     onAttachmentDrag: { fileDrop?.overField = $0 })
                     .frame(height: editorHeight)
 
                 if text.isEmpty {
@@ -207,7 +214,9 @@ struct Composer: View {
             }
             .buttonStyle(.plain)
             .disabled(isWorking ? isStopping : (!canSend || isSending))
-            .help(Text(isWorking ? "Stop the answer" : "Send (↵) · New line (⇧↵ or ⌥↵)"))
+            .help(isWorking ? Text("Stop the answer") :
+                  incoming.isEmpty ? Text("Send (↵) · New line (⇧↵ or ⌥↵)") :
+                  Text("The message waits for its files"))
         }
     }
 
@@ -260,17 +269,17 @@ struct Composer: View {
                 ForEach(attachments) { attachment in
                     AttachmentThumb(attachment: attachment, compact: true)
                         .overlay(alignment: .topTrailing) {
-                            Button {
+                            attachmentDismissButton(Text("Remove this attachment")) {
                                 model.removeDraftAttachment(attachment.id, slot: slot)
-                            } label: {
-                                Image(systemName: "xmark.circle.fill")
-                                    .font(.system(size: 12))
-                                    .foregroundStyle(Palette.textSecondary)
-                                    .background(Circle().fill(Palette.panel))
                             }
-                            .buttonStyle(.plain)
-                            .help(Text("Remove this attachment"))
-                            .offset(x: 5, y: -5)
+                        }
+                }
+                ForEach(incoming) { file in
+                    incomingChip(file)
+                        .overlay(alignment: .topTrailing) {
+                            attachmentDismissButton(Text("Stop adding this file")) {
+                                model.dropIncomingAttachment(file.id, slot: slot)
+                            }
                         }
                 }
             }
@@ -280,6 +289,44 @@ struct Composer: View {
         }
         .scrollIndicators(.never)
         .frame(maxHeight: 62)
+    }
+
+    private func incomingChip(_ file: IncomingAttachment) -> some View {
+        let adding = Text("Adding…")
+        let name = file.name.flatMap { $0.isEmpty ? nil : $0 }
+        let title = name.map { Text(verbatim: $0) } ?? adding
+        let shape = RoundedRectangle(cornerRadius: Metrics.radiusChip, style: .continuous)
+
+        return HStack(spacing: 9) {
+            ProgressView()
+                .controlSize(.small)
+                .frame(width: 38, height: 38)
+            title
+                .font(Typo.panelRow)
+                .foregroundStyle(Palette.text)
+                .lineLimit(1)
+                .truncationMode(.middle)
+        }
+        .padding(6)
+        .frame(maxWidth: 210, alignment: .leading)
+        .background(shape.fill(Palette.panelMuted))
+        .overlay(shape.strokeBorder(Palette.line, lineWidth: 1))
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(title)
+        .accessibilityValue(name == nil ? Text("") : adding)
+    }
+
+    private func attachmentDismissButton(_ label: Text, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: "xmark.circle.fill")
+                .font(.system(size: 12))
+                .foregroundStyle(Palette.textSecondary)
+                .background(Circle().fill(Palette.panel))
+        }
+        .buttonStyle(.plain)
+        .help(label)
+        .accessibilityLabel(label)
+        .offset(x: 5, y: -5)
     }
 
     private func symbol(for kind: AttachmentKind) -> String {
@@ -336,7 +383,7 @@ struct Composer: View {
     }
 
     private func paste(_ pasteboard: NSPasteboard) -> Bool {
-        model.importPasteboard(pasteboard, into: productID)
+        model.importPasteboard(pasteboard, slot: slot)
     }
 
     private func handleAutocompleteKey(_ key: ComposerAutocompleteKey) -> Bool {
@@ -374,10 +421,10 @@ struct Composer: View {
         panel.canChooseFiles = true
         panel.canChooseDirectories = false
         panel.allowsMultipleSelection = true
+        // The chat the panel was opened from: the phone can switch the open one meanwhile.
+        let slot = slot
         guard panel.runModal() == .OK else { return }
-        for url in panel.urls {
-            model.importDroppedFile(url, into: productID)
-        }
+        model.importFiles(panel.urls, slot: slot)
     }
 
     private func startVoice() {
@@ -567,17 +614,78 @@ nonisolated enum ComposerAutocompleteKey: Equatable {
     case dismiss
 }
 
-private final class MessageTextView: NSTextView {
+final class MessageTextView: NSTextView {
+    /// The clipboard ⌘V reads. Only a test sets another one.
+    var clipboard = NSPasteboard.general
     var onSend: @MainActor () -> Void = {}
     var onAutocompleteKey: @MainActor (ComposerAutocompleteKey) -> Bool = { _ in false }
     var onPaste: @MainActor (NSPasteboard) -> Bool = { _ in false }
+    var onAttachmentDrop: @MainActor (NSPasteboard) -> Bool = { _ in false }
+    var onAttachmentDrag: @MainActor (Bool) -> Void = { _ in }
 
     // ⌘V of a screenshot or a file used to land on a text view that takes neither — it is plain
     // text only, by design — and so did nothing at all. The composer takes the contents as an
     // attachment instead; anything it does not claim is still an ordinary text paste.
     override func paste(_ sender: Any?) {
-        if onPaste(.general) { return }
+        if onPaste(clipboard) { return }
         super.paste(sender)
+    }
+
+    // A plain text view tells AppKit it cannot read a picture, and with only a picture on the
+    // clipboard AppKit then switches Paste off: ⌘V beeped and `paste(_:)` was never called, so
+    // the code above had nothing to do. Copied files passed only because a text view reads them
+    // as their paths.
+    override func validateUserInterfaceItem(_ item: any NSValidatedUserInterfaceItem) -> Bool {
+        if item.action == #selector(paste(_:)), isEditable,
+           AttachmentPasteboard.hasAttachments(clipboard) { return true }
+        return super.validateUserInterfaceItem(item)
+    }
+
+    // MARK: Drops
+    //
+    // With the keyboard in it the field is the drag's destination in place of the chat around it:
+    // a dropped file went in as the text of its path, a dropped picture was refused. The field
+    // leaves files and pictures to the chat, and takes them itself when they come with something it
+    // does accept — a picture from a web page brings its address along.
+
+    private var draggingAttachments = false {
+        didSet { if draggingAttachments != oldValue { onAttachmentDrag(draggingAttachments) } }
+    }
+
+    override var acceptableDragTypes: [NSPasteboard.PasteboardType] {
+        super.acceptableDragTypes.filter { !AttachmentPasteboard.isAttachmentType($0) }
+    }
+
+    override func draggingEntered(_ sender: any NSDraggingInfo) -> NSDragOperation {
+        draggingAttachments = AttachmentPasteboard.dragHasAttachments(sender.draggingPasteboard)
+        return draggingAttachments ? .copy : super.draggingEntered(sender)
+    }
+
+    override func draggingUpdated(_ sender: any NSDraggingInfo) -> NSDragOperation {
+        draggingAttachments ? .copy : super.draggingUpdated(sender)
+    }
+
+    override func draggingExited(_ sender: (any NSDraggingInfo)?) {
+        draggingAttachments = false
+        super.draggingExited(sender)
+    }
+
+    override func prepareForDragOperation(_ sender: any NSDraggingInfo) -> Bool {
+        draggingAttachments || super.prepareForDragOperation(sender)
+    }
+
+    override func performDragOperation(_ sender: any NSDraggingInfo) -> Bool {
+        guard draggingAttachments else { return super.performDragOperation(sender) }
+        guard onAttachmentDrop(sender.draggingPasteboard) else {
+            draggingAttachments = false
+            return false
+        }
+        return true
+    }
+
+    override func concludeDragOperation(_ sender: (any NSDraggingInfo)?) {
+        guard draggingAttachments else { return super.concludeDragOperation(sender) }
+        draggingAttachments = false
     }
 
     override func keyDown(with event: NSEvent) {
@@ -627,6 +735,8 @@ private struct GrowingMessageEditor: NSViewRepresentable {
     let onSend: @MainActor () -> Void
     let onAutocompleteKey: @MainActor (ComposerAutocompleteKey) -> Bool
     let onPaste: @MainActor (NSPasteboard) -> Bool
+    let onAttachmentDrop: @MainActor (NSPasteboard) -> Bool
+    let onAttachmentDrag: @MainActor (Bool) -> Void
 
     func makeCoordinator() -> Coordinator { Coordinator(parent: self) }
 
@@ -662,6 +772,8 @@ private struct GrowingMessageEditor: NSViewRepresentable {
         textView.onSend = onSend
         textView.onAutocompleteKey = onAutocompleteKey
         textView.onPaste = onPaste
+        textView.onAttachmentDrop = onAttachmentDrop
+        textView.onAttachmentDrag = onAttachmentDrag
         textView.setAccessibilityLabel(String(localized: "Message Night Shift…"))
         scrollView.documentView = textView
 
@@ -679,6 +791,8 @@ private struct GrowingMessageEditor: NSViewRepresentable {
         textView.onSend = onSend
         textView.onAutocompleteKey = onAutocompleteKey
         textView.onPaste = onPaste
+        textView.onAttachmentDrop = onAttachmentDrop
+        textView.onAttachmentDrag = onAttachmentDrag
         if textView.string != text {
             textView.string = text
             textView.setSelectedRange(NSRange(location: (text as NSString).length, length: 0))

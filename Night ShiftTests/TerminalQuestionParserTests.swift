@@ -162,17 +162,21 @@ nonisolated final class TerminalQuestionParserTests: XCTestCase {
         XCTAssertTrue(result.launched)
         XCTAssertEqual(result.exitCode, 0)
 
-        for _ in 0..<20 where !FileManager.default.fileExists(atPath: received.path) {
-            try await Task.sleep(for: .milliseconds(50))
+        // `dd` creates its output file when it opens it, before the first key has arrived: the
+        // file existing says nothing about what is in it. Wait for the bytes dd was told to take.
+        func written(to file: URL, count: Int) async throws -> Data {
+            for _ in 0..<100 {
+                if let data = try? Data(contentsOf: file), data.count >= count { return data }
+                try await Task.sleep(for: .milliseconds(50))
+            }
+            return try Data(contentsOf: file)
         }
-        let bytes = try Data(contentsOf: received)
+        let bytes = try await written(to: received, count: 4)
         XCTAssertEqual(bytes.last, 0x0D)
         XCTAssertTrue(bytes.starts(with: [0x1B, 0x4F, 0x42]) ||
                       bytes.starts(with: [0x1B, 0x5B, 0x42]))
-        for _ in 0..<20 where !FileManager.default.fileExists(atPath: submitted.path) {
-            try await Task.sleep(for: .milliseconds(50))
-        }
-        XCTAssertEqual(try Data(contentsOf: submitted).last, 0x0D)
+        let enter = try await written(to: submitted, count: 1)
+        XCTAssertEqual(enter.last, 0x0D)
     }
 
     /// Claude Code 2.1.289's permission dialog, captured from a live pane. It waited in a pane

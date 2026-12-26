@@ -292,6 +292,9 @@ nonisolated enum RunNoteWording {
         Template("Передав агентові твоє повідомлення з Busy Chat — рев'ю після його відповіді") { _, b in
             String(localized: "Passed your Busy Chat message to the agent — the review comes after its answer", bundle: b)
         },
+        Template("Ти відповів після питання агента — питаю в нього, чи воно ще стоїть") { _, b in
+            String(localized: "You replied after the agent asked — checking with it whether the question still stands", bundle: b)
+        },
         Template("Агент чекає на своїх фонових помічників — перевірки почнуться після них") { _, b in
             String(localized: "The agent is waiting for its background helpers — the checks start after them", bundle: b)
         },

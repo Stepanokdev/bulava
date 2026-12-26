@@ -267,6 +267,11 @@ nonisolated struct LiveDTO: Codable, Equatable, Sendable {
     var running: [LiveLineDTO]
     var ended: [LiveLineDTO]
     var over: Bool
+    /// This Mac has just started and has not read its runs yet: the rest says nothing, and a phone
+    /// leaves its Live Activity as it is. `over` stays false with it, or an older phone would end it.
+    var loading: Bool? = nil
+
+    static let notRead = LiveDTO(running: [], ended: [], over: false, loading: true)
 }
 
 nonisolated struct LiveLineDTO: Codable, Equatable, Sendable {
@@ -278,7 +283,8 @@ nonisolated struct LiveLineDTO: Codable, Equatable, Sendable {
     var product: String
     /// When this piece of work started — the message it answers, or the run.
     var sinceMs: Int64?
-    /// For an ended line: "done" | "attention" | "failed" | "stopped".
+    /// For an ended line: "done" | "attention" | "failed" | "stopped". For one still open,
+    /// "paused" while it waits for a limit, for Codex's window or for the network.
     var outcome: String?
     /// For an ended line, how the Mac words where it stopped — "Night Shift replied".
     var label: String? = nil

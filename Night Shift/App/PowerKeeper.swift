@@ -52,6 +52,21 @@ final class PowerKeeper {
         }
     }
 
+    /// Whether something is being done right now. A run that waits for a limit, for Codex's window
+    /// or for the network goes on by itself later and keeps the Mac awake, but nothing works on it
+    /// meanwhile, and a phone that said so would be wrong.
+    nonisolated static func worksNow(_ instance: SupervisorInstance) -> Bool {
+        guard keepsAwake(instance) else { return false }
+        return worksNow(phase: instance.phase)
+    }
+
+    nonisolated static func worksNow(phase: WorkerPhase) -> Bool {
+        switch phase {
+        case .starting, .working, .reviewing: true
+        default: false
+        }
+    }
+
     /// Whether the Mac is running on its battery right now.
     static var onBattery: Bool {
         guard let info = IOPSCopyPowerSourcesInfo()?.takeRetainedValue(),

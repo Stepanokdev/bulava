@@ -1,23 +1,14 @@
 import SwiftUI
 
-/// The Lock Screen face of the Live Activity — what the Mac is working on, by name.
+/// The Lock Screen face of the Live Activity: what the Mac is working on, by name, or that nothing
+/// runs, or that the Mac has gone quiet (`ShiftFace` decides which).
 ///
-/// Kept free of ActivityKit (it takes the names and a couple of flags, not the activity context) so
-/// the exact layout can be rendered and measured on any platform; `ShiftActivity` hands it
-/// `context.state`. The Lock Screen gives a Live Activity a fixed height and clips whatever runs
-/// past it — three runs drawn as two-line rows were cut off top and bottom (8 Oct). So each run is
-/// one line now (the project's mark, its name, and the time or how it ended), and the whole thing
-/// is wrapped in a `ViewThatFits(in: .vertical)`: it shows as many rows as the height the system
-/// gives allows — three, then two, then one, then none with a count — so it adapts to the number of
-/// runs AND to the reader's text size, and cannot overflow by construction.
+/// Kept free of ActivityKit so the exact layout can be rendered and measured on any platform. The
+/// system clips whatever runs past the height it gives, so each piece of work is one line and
+/// `ViewThatFits` takes as many as there is room for, down to the small card and then to a single
+/// line. A Mac's menu bar gives about 60 points: the header with nothing under it was all it showed.
 struct LockScreenShift: View {
-    let names: LiveBox?
-    let stale: Bool
-    /// The count when the Mac sent no names (an older Mac, or before the key is read).
-    var working: Int = 0
-
-    private var running: Int { names?.count ?? working }
-    private var over: Bool { names?.over ?? (working == 0) }
+    let face: ShiftFace
 
     var body: some View {
         ViewThatFits(in: .vertical) {
@@ -25,121 +16,204 @@ struct LockScreenShift: View {
             content(maxRows: 2)
             content(maxRows: 1)
             content(maxRows: 0)
-            // The last resort: just the headline, one line. A single line fits the Lock Screen's
-            // height at any text size, so `ViewThatFits` always has a choice that does not clip —
-            // this is the guarantee the layout check leans on.
             content(maxRows: 0, extras: false)
         }
         .padding(.horizontal, 14)
-        .padding(.vertical, 13)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .padding(.vertical, 6)
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    // Not private: the off-device layout check measures each variant's natural height to prove the
-    // smallest one (header only) fits the budget, so `ViewThatFits` always has a non-clipping choice.
+    // Not private: the layout check measures each variant's natural height.
     @ViewBuilder func content(maxRows: Int, extras: Bool = true) -> some View {
-        VStack(alignment: .leading, spacing: 9) {
-            HStack(alignment: .firstTextBaseline) {
-                BrandLabel()
-                Spacer(minLength: 8)
-                Headline(running: running, over: over, stale: stale)
+        if maxRows == 0 {
+            SmallShift(face: face, details: extras)
+        } else if face.state != .quiet && face.lines.isEmpty && face.total == 0
+                    && face.waiting == 0 && face.ready == 0 && face.heard == nil {
+            HStack(spacing: 8) {
+                Mark().fill(Palette.lime).frame(width: 11, height: 16)
+                    .accessibilityLabel("Bulava")
+                Headline(face: face)
             }
-            if let names, maxRows > 0 {
-                let ended = names.running.isEmpty
-                let lines = ended ? names.ended : names.running
-                let shown = Array(lines.prefix(maxRows))
-                if !shown.isEmpty {
-                    VStack(alignment: .leading, spacing: 6) {
-                        ForEach(Array(shown.enumerated()), id: \.offset) { _, line in
-                            Row(line: line, ended: ended)
-                        }
-                    }
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .center)
+            .padding(.vertical, 8)
+        } else {
+            VStack(alignment: .leading, spacing: 7) {
+                HStack {
+                    BrandLabel().lineLimit(1).minimumScaleFactor(0.7)
+                    Spacer(minLength: 4)
+                    Headline(face: face).layoutPriority(1)
                 }
+                ShiftDetails(face: face, rows: maxRows)
             }
-            if extras, let names {
-                let ended = names.running.isEmpty
-                let extra = (ended ? names.ended.count : names.count) - min(maxRows, ended ? names.ended.count : names.count)
-                if extra > 0 {
-                    Text(String(format: String(localized: "live.more"), extra))
-                        .font(.caption)
-                        .foregroundStyle(Palette.secondary)
-                        .lineLimit(1)
-                        .padding(.leading, maxRows > 0 ? 30 : 0)
-                }
-            }
-            if extras, stale {
-                Text("live.stale")
-                    .font(.caption)
-                    .foregroundStyle(Palette.secondary)
-                    .lineLimit(1)
-            }
+            .padding(.vertical, 6)
         }
     }
 }
 
-// MARK: - Pieces (shared with the Dynamic Island)
+// MARK: - Pieces (shared with the small card and the Dynamic Island)
 
-/// The corner word: working (and how many), or done. Without names, the count is all there is.
+/// What the card is about, in a word: how many work, a pause, nothing, or no word from the Mac.
 struct Headline: View {
-    let running: Int
-    let over: Bool
-    let stale: Bool
+    let face: ShiftFace
 
     var body: some View {
-        HStack(spacing: 6) {
-            if stale {
-                Image(systemName: "moon.zzz").foregroundStyle(Palette.secondary)
-            } else if over {
-                Image(systemName: "checkmark").foregroundStyle(Palette.green)
-            } else {
+        HStack(spacing: 5) {
+            switch face.state {
+            case .working(let count):
                 Circle().fill(Palette.lime).frame(width: 6, height: 6)
+                Text(String(format: String(localized: "live.working"), count))
+                    .monospacedDigit()
+            case .paused:
+                Image(systemName: "pause.fill").foregroundStyle(Palette.secondary)
+                Text("live.paused")
+            case .idle:
+                Text("live.idle")
+            case .quiet:
+                Image(systemName: "moon.zzz").foregroundStyle(Palette.secondary)
+                Text("live.quiet")
             }
-            Text(over ? String(localized: "live.done")
-                 : running > 1 ? String(format: String(localized: "live.working"), running) : String(localized: "live.working.one"))
-                .foregroundStyle(over ? Palette.green : Palette.text)
         }
         .font(.subheadline.weight(.semibold))
+        .foregroundStyle(Palette.text)
+        .lineLimit(1)
+        .minimumScaleFactor(0.65)
+        .accessibilityElement(children: .combine)
+    }
+}
+
+struct ShiftDetails: View {
+    let face: ShiftFace
+    let rows: Int
+
+    var body: some View {
+        let shown = face.state == .quiet ? [] : Array(face.lines.prefix(rows))
+        VStack(alignment: .leading, spacing: 5) {
+            ForEach(shown.indices, id: \.self) { index in
+                Row(line: shown[index], ended: face.ended)
+            }
+            if face.state != .quiet {
+                HStack(spacing: 10) {
+                    if face.total > shown.count {
+                        Text(String(format: String(localized: "live.more"), face.total - shown.count))
+                    }
+                    ShiftCounts(face: face)
+                }
+            }
+            if shown.isEmpty {
+                LastUpdate(face: face)
+            }
+        }
+        .font(.caption)
+        .foregroundStyle(Palette.secondary)
         .lineLimit(1)
     }
 }
 
-/// One piece of work on a single line: the project it belongs to drawn as a small mark, the work's
-/// name, and on the right either the time it has been going — counted up by the Lock Screen itself,
-/// no push needed — or how it ended.
+struct LastUpdate: View {
+    let face: ShiftFace
+
+    var body: some View {
+        if let heard = face.heard {
+            HStack(spacing: 4) {
+                Text("live.updated")
+                Text(heard, style: .time).monospacedDigit().layoutPriority(1)
+            }
+            .accessibilityElement(children: .combine)
+        } else if face.state == .quiet {
+            Text("live.unknown")
+        }
+    }
+}
+
+/// What waits for the director and what is ready to read. Not said once the Mac has gone quiet.
+struct ShiftCounts: View {
+    let face: ShiftFace
+    var icons = false
+
+    var body: some View {
+        if face.state != .quiet {
+            if face.waiting > 0 {
+                count(String(localized: "live.waiting"), face.waiting, "questionmark.circle.fill", Palette.orange)
+            }
+            if face.ready > 0 {
+                count(String(localized: "live.ready"), face.ready, "doc.text", Palette.green)
+            }
+        }
+    }
+
+    private func count(_ label: String, _ value: Int, _ symbol: String, _ tint: Color) -> some View {
+        HStack(spacing: 3) {
+            if icons {
+                Image(systemName: symbol)
+            } else {
+                Text(verbatim: label + " ·")
+            }
+            Text(value, format: .number).fontDesign(.rounded).monospacedDigit().bold()
+        }
+        .foregroundStyle(tint)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(Text(verbatim: "\(label), \(value)"))
+    }
+}
+
+/// One piece of work on one line: its project's mark, its name, and the time it has been going —
+/// counted up by the system, no push needed — or how it ended.
 struct Row: View {
     let line: LiveBox.Line
     let ended: Bool
+    var small = false
 
     var body: some View {
-        HStack(alignment: .center, spacing: 8) {
+        if small && ended {
+            ViewThatFits(in: .horizontal) {
+                row(symbolOnly: false)
+                row(symbolOnly: true)
+            }
+        } else {
+            row(symbolOnly: false)
+        }
+    }
+
+    private func row(symbolOnly: Bool) -> some View {
+        HStack(spacing: small ? 4 : 8) {
             ProjectChip(product: line.product, ended: ended, outcome: line.outcome)
+                .accessibilityLabel(Text(verbatim: line.product))
             Text(verbatim: line.title)
-                .font(.subheadline.weight(.medium))
+                .font(small ? .caption.weight(.medium) : .subheadline.weight(.medium))
                 .foregroundStyle(Palette.text)
-                .lineLimit(1)
-            Spacer(minLength: 6)
+                .frame(maxWidth: .infinity, alignment: .leading)
             if ended {
-                Text(verbatim: Outcome(line.outcome).word)
-                    .font(.caption.weight(.medium))
-                    .foregroundStyle(Outcome(line.outcome).tint)
-                    .lineLimit(1)
-            } else if let since = line.since {
+                let outcome = Outcome(line.outcome)
+                Group {
+                    if symbolOnly {
+                        Image(systemName: outcome.symbol).accessibilityLabel(Text(verbatim: outcome.word))
+                    } else {
+                        Text(verbatim: outcome.word).fixedSize()
+                    }
+                }
+                .foregroundStyle(outcome.tint)
+                .layoutPriority(1)
+            } else if line.outcome == "paused" {
+                Text("live.waits").layoutPriority(1)
+            } else if !small, let since = line.since {
                 Text(timerInterval: since...Date.distantFuture, countsDown: false)
                     .font(.system(.subheadline, design: .rounded).monospacedDigit())
-                    .foregroundStyle(Palette.secondary)
-                    .lineLimit(1)
-                    .frame(maxWidth: 64, alignment: .trailing)
+                    .minimumScaleFactor(0.75)
+                    .frame(width: 66, alignment: .trailing)
+                    .multilineTextAlignment(.trailing)
             }
         }
+        .font(.caption.weight(.medium))
+        .foregroundStyle(Palette.secondary)
+        .lineLimit(1)
         .accessibilityElement(children: .combine)
-        .accessibilityLabel(Text(verbatim: ended ? "\(line.product): \(line.title), \(Outcome(line.outcome).word)"
-                                               : "\(line.product): \(line.title)"))
     }
 }
 
 /// A project's mark, the way a Reminders list or a Shortcut carries its own: a rounded tile with
 /// the product's initials, so two chats of the same product read as one project at a glance and the
-/// row stays a single line. An amber tile marks the one still working; an ended one wears its
+/// row stays a single line. A lime tile marks the one still working; an ended one wears its
 /// outcome's colour.
 struct ProjectChip: View {
     let product: String
@@ -153,7 +227,10 @@ struct ProjectChip: View {
         return String(letters).uppercased()
     }
 
-    private var tint: Color { ended ? Outcome(outcome).tint : Palette.lime }
+    private var tint: Color {
+        if ended { return Outcome(outcome).tint }
+        return outcome == "paused" ? Palette.secondary : Palette.lime
+    }
 
     var body: some View {
         RoundedRectangle(cornerRadius: 6, style: .continuous)

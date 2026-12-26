@@ -134,6 +134,8 @@ final class AppModel {
     var composerFocusRequest = UUID()
 
     var composerAttachments: [UUID: [Attachment]] = [:]
+    /// Dropped files still being read, by the draft they are for.
+    var composerIncoming: [UUID: [IncomingAttachment]] = [:]
 
     var conversationTarget: UUID?
 

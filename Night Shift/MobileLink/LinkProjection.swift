@@ -106,6 +106,11 @@ extension LinkProjection {
     /// history is added to them.
     static func runningLines(_ model: AppModel) -> [LiveLineDTO] { Builder(model: model).runningLines() }
 
+    /// How many runs and Codex answers are being worked on at this moment.
+    static func workingNow(_ model: AppModel) -> Int {
+        model.instances.filter { PowerKeeper.worksNow($0) }.count + model.codexTurns.count
+    }
+
     /// How a line that stopped running stopped — finished, stopped on the director, failed — and
     /// the Mac's words for it.
     static func outcome(of line: LiveLineDTO, model: AppModel) -> (code: String, label: String?) {
@@ -190,7 +195,7 @@ private struct Builder {
         attention += taskAsks()
         attention.sort { $0.atMs > $1.atMs }
         let done = finishedItems()
-        let working = model.instances.filter { PowerKeeper.keepsAwake($0) }.count + model.codexTurns.count
+        let working = LinkProjection.workingNow(model)
         return HomeDTO(desktop: desktop, products: products, attention: attention,
                        composer: composerOptions(), readiness: readiness(), finished: done,
                        summary: SummaryDTO(working: working, waiting: attention.count, ready: done.count),
@@ -226,20 +231,24 @@ private struct Builder {
         for product in model.products.sorted {
             var listed = Set<UUID>()
             for chat in model.conversations.chats(for: product.id, includingAutomationRuns: true) {
-                guard model.directPhase(for: chat.id).isActive || model.codexTurns[chat.id] != nil else { continue }
+                let phase = model.directPhase(for: chat.id)
+                let answering = model.codexTurns[chat.id] != nil
+                guard phase.isActive || answering else { continue }
                 listed.insert(chat.id)
                 // The turn began with the director's last message; the chat itself may be months old.
                 let asked = model.visibleEntries(inChat: chat.id).last(where: { $0.kind == .user })?.at
                 out.append(LiveLineDTO(id: "chat:\(chat.id.uuidString)", productID: product.id.uuidString,
                                        chatID: chat.id.uuidString, title: chat.title, product: product.name,
-                                       sinceMs: LinkCoding.ms(asked ?? chat.updatedAt), outcome: nil))
+                                       sinceMs: LinkCoding.ms(asked ?? chat.updatedAt),
+                                       outcome: phase.isPaused && !answering ? "paused" : nil))
             }
             for task in model.openTasks(for: product.id) {
                 if let chatID = task.chatID, listed.contains(chatID) { continue }
                 guard let instance = model.liveInstance(for: task), PowerKeeper.keepsAwake(instance) else { continue }
                 out.append(LiveLineDTO(id: "task:\(task.id.uuidString)", productID: product.id.uuidString,
                                        chatID: task.chatID?.uuidString, title: task.title, product: product.name,
-                                       sinceMs: instance.startedAt.map(LinkCoding.ms), outcome: nil))
+                                       sinceMs: instance.startedAt.map(LinkCoding.ms),
+                                       outcome: PowerKeeper.worksNow(instance) ? nil : "paused"))
             }
         }
         return out.sorted { ($0.sinceMs ?? 0) > ($1.sinceMs ?? 0) }

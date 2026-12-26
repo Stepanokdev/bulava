@@ -111,6 +111,8 @@ final class MobileLink {
     var activityRetryCap: Duration = .seconds(60)
     var maxActivityRetries = 8
     var activityHeartbeat: Task<Void, Never>?
+    /// Whether the app has read its runs, set by a test in place of `AppModel.loadedOnce`.
+    var runsLoaded: (() -> Bool)?
     /// A relay address set by a test, in place of the defaults.
     var relayOverride: URL?
     /// What the relay said it takes, and when (`checkRelayFeatures`).
@@ -730,11 +732,12 @@ final class MobileLink {
                 return .success(LinkEmpty())
             }
             guard raw.range(of: "^[0-9a-f]{64,400}$", options: .regularExpression) != nil else { return bad("token") }
-            devices.setActivityToken(raw, start: start, for: id)
+            // The environment first: whether Apple refused this token is remembered with it.
             if let environment = args?["environment"]?.string {
                 devices.setPushToken(devices.devices.first { $0.id == id }?.pushToken,
                                      environment: environment == "development" ? "development" : "production", for: id)
             }
+            devices.setActivityToken(raw, start: start, for: id)
             startPushWatch()
             return .success(LinkEmpty())
 

@@ -1,13 +1,10 @@
 import SwiftUI
-import UniformTypeIdentifiers
 import os
 
 struct ConversationView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.surfaceShown) private var surfaceShown
     let productID: UUID
-
-    @State private var dropTargeted = false
 
     /// The thread's own scroll view, reached from here for what SwiftUI decides: a find jump, his
     /// own message taking him to the end. Following the end and keeping his place in every chat
@@ -89,22 +86,8 @@ struct ConversationView: View {
                         Composer(productID: productID)
                     }
                 }
-
-                if dropTargeted { fileDropOverlay }
             }
-            // Not `dropDestination(for: URL.self)`: a dragged screenshot thumbnail carries no file
-            // URL at all — the shot is still a promise on its way to the desktop — so that reading
-            // saw an empty drop and refused it. Taking the item providers instead lets the PNG the
-            // thumbnail really is carrying through.
-            .onDrop(of: [.fileURL, .image], isTargeted: Binding(
-                get: { dropTargeted },
-                // An archived chat takes nothing: the files would wait in the live chat's draft,
-                // out of sight, and the overlay would promise a message that cannot be sent.
-                set: { dropTargeted = $0 && archived == nil })) { providers in
-                guard archived == nil else { return false }
-                return model.importDrop(providers, into: productID)
-            }
-            .animation(Motion.hover, value: dropTargeted)
+            .chatFileDrop(productID: productID)
             .environment(\.findMark, findMark)
             .environment(\.chatReadOnly, archived != nil)
             .task(id: chatID) {
@@ -177,29 +160,6 @@ struct ConversationView: View {
         parts.append("\(phase)")
         parts.append("\(queueCount)")
         return parts.joined(separator: "|")
-    }
-
-    private var fileDropOverlay: some View {
-        ZStack {
-            Palette.content.opacity(0.72)
-                .background(.ultraThinMaterial)
-            RoundedRectangle(cornerRadius: Metrics.radiusModal, style: .continuous)
-                .strokeBorder(Palette.accent, style: StrokeStyle(lineWidth: 2, dash: [7, 5]))
-                .padding(18)
-            VStack(spacing: 9) {
-                Image(systemName: "doc.badge.plus")
-                    .font(.system(size: 24, weight: .medium))
-                    .foregroundStyle(Palette.accentEmphasis)
-                Text("Drop files to attach them")
-                    .font(Typo.cardTitle)
-                    .foregroundStyle(Palette.text)
-                Text("They will be added to this message")
-                    .font(Typo.caption)
-                    .foregroundStyle(Palette.textSecondary)
-            }
-        }
-        .allowsHitTesting(false)
-        .transition(.opacity)
     }
 
     // MARK: - Find in this conversation

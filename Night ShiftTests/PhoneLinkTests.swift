@@ -1226,6 +1226,122 @@ nonisolated final class PhoneLinkTests: XCTestCase {
         phone.close()
     }
 
+    /// Bulava restarted in the middle of work: until it has read its runs, every chat looks idle.
+    /// The activity was ended then, and what already waited was pushed again.
+    @MainActor
+    func testARestartedMacSendsNothingUntilItHasReadItsRuns() async throws {
+        useStubRelay(features: .current)
+        var loaded = false
+        link.runsLoaded = { loaded }
+        let running = String(repeating: "7b", count: 40)
+        let phone = try await closedIPhoneForActivities(start: String(repeating: "5a", count: 40), running: running)
+        try? JSONEncoder().encode(["question:still-here"]).write(to: link.attentionSeenFile)
+        link.pushReading()
+        try await Task.sleep(for: .milliseconds(500))
+        XCTAssertTrue(StubRelay.bodies.isEmpty, "nothing is known yet, so nothing is said")
+        XCTAssertEqual(link.liveReading(model).live, .notRead, "and a phone on the link is told exactly that")
+        XCTAssertFalse(LiveDTO.notRead.over, "an older phone would end its activity on it")
+        XCTAssertEqual(try? JSONDecoder().decode([String].self, from: Data(contentsOf: link.attentionSeenFile)),
+                       ["question:still-here"], "what already waited is not forgotten")
+
+        // Read, and a chat is being answered: the same activity goes on.
+        let product = model.products.add(name: "Narada")
+        let chat = model.conversations.newChat(for: product.id)
+        model.sendingChatIDs.insert(chat.id)
+        loaded = true
+        link.pushReading()
+        let push = try await activityPush()
+        XCTAssertEqual(push["event"] as? String, "update")
+        XCTAssertEqual(push["token"] as? String, running)
+        XCTAssertEqual((push["state"] as? [String: Any])?["working"] as? Int, 1,
+                       "a chat being answered counts, for a card that has no names to go by")
+        phone.close()
+    }
+
+    @MainActor
+    func testAStartTokenAppleRefusedIsNotTakenAgainAndANewOneIs() async throws {
+        useStubRelay()
+        let dead = String(repeating: "5a", count: 40), fresh = String(repeating: "6c", count: 40)
+        let phone = try await closedIPhoneForActivities(start: dead, running: nil)
+        StubRelay.reset(status: 410)
+        counts(1, 0, 0)
+        for _ in 0..<40 where link.devices.devices.first?.activityStartToken != nil { try await Task.sleep(for: .milliseconds(50)) }
+        XCTAssertNil(link.devices.devices.first?.activityStartToken)
+
+        // The phone hands over what it has stored on every connection.
+        StubRelay.reset(status: 202)
+        _ = try await phone.request("activity.register", ["kind": "start", "token": dead, "environment": "development"])
+        XCTAssertNil(link.devices.devices.first?.activityStartToken, "the same dead token is not taken back")
+        counts(2, 0, 0)
+        try await Task.sleep(for: .milliseconds(300))
+        XCTAssertTrue(activityEvents().isEmpty)
+
+        // The same token for the other APNs is another matter, and so is a new token.
+        _ = try await phone.request("activity.register", ["kind": "start", "token": dead, "environment": "production"])
+        XCTAssertEqual(link.devices.devices.first?.activityStartToken, dead)
+        _ = try await phone.request("activity.register", ["kind": "start", "token": fresh, "environment": "development"])
+        XCTAssertEqual(link.devices.devices.first?.activityStartToken, fresh)
+        phone.close()
+    }
+
+    /// An update token Apple refused, saved on the phone and handed over again, stood in the way of
+    /// starting the next card.
+    @MainActor
+    func testAnUpdateTokenAppleRefusedIsNotTakenAgainAndANewOneIs() async throws {
+        useStubRelay()
+        let dead = String(repeating: "7b", count: 40), fresh = String(repeating: "8d", count: 40)
+        let phone = try await closedIPhoneForActivities(start: String(repeating: "5a", count: 40), running: dead)
+        StubRelay.reset(status: 410)
+        counts(1, 0, 0)
+        for _ in 0..<40 where link.devices.devices.first?.activityToken != nil { try await Task.sleep(for: .milliseconds(50)) }
+        XCTAssertNil(link.devices.devices.first?.activityToken)
+        StubRelay.reset(status: 202)
+        _ = try await phone.request("activity.register", ["kind": "update", "token": dead, "environment": "development"])
+        XCTAssertNil(link.devices.devices.first?.activityToken, "the same dead token is not taken back")
+        _ = try await phone.request("activity.register", ["kind": "update", "token": fresh, "environment": "development"])
+        XCTAssertEqual(link.devices.devices.first?.activityToken, fresh)
+        counts(2, 0, 0)
+        for _ in 0..<40 where !activityEvents().contains("update") { try await Task.sleep(for: .milliseconds(50)) }
+        XCTAssertTrue(activityEvents().contains("update"), "and the new card is kept up to date")
+        phone.close()
+    }
+
+    @MainActor
+    func testAnIPhonePairedTwiceIsWokenOnce() async throws {
+        useStubRelay()
+        let token = String(repeating: "ab", count: 32)
+        let first = try await closedIPhoneForActivities(start: String(repeating: "5a", count: 40),
+                                                        running: String(repeating: "7b", count: 40))
+        let second = try await closedIPhoneForActivities(start: String(repeating: "5a", count: 40), running: nil)
+        let holders = link.devices.devices.filter { $0.pushToken == token }
+        XCTAssertEqual(link.devices.devices.count, 2)
+        XCTAssertEqual(holders.count, 1, "the pairing that spoke last has the phone's token")
+        XCTAssertEqual(link.devices.devices.filter { $0.activityStartToken != nil }.map(\.id), holders.map(\.id))
+        XCTAssertTrue(link.devices.devices.allSatisfy { $0.activityToken == nil })
+        StubRelay.reset(status: 202)
+        link.finishedChanged([])
+        link.finishedChanged(["done:1"])
+        try await Task.sleep(for: .milliseconds(400))
+        XCTAssertEqual(StubRelay.bodies.filter { $0["kind"] as? String == "finished" }.count, 1)
+        first.close(); second.close()
+    }
+
+    /// Two pairings of one iPhone already on disk, from a Bulava that kept both.
+    @MainActor
+    func testAnIPhoneStoredTwiceIsMendedWhenTheListIsRead() throws {
+        let url = dir.appendingPathComponent("stored-twice.json")
+        func device(_ id: String, seen: TimeInterval) -> PairedDevice {
+            var d = PairedDevice(id: id, name: "iPhone", platform: "ios", appVersion: "1.1", secretHash: "x",
+                                 pairedAt: Date(timeIntervalSince1970: 1), lastSeenAt: Date(timeIntervalSince1970: seen))
+            d.pushToken = "same"; d.activityStartToken = "start"
+            return d
+        }
+        try JSONEncoder.iso.encode([device("old", seen: 10), device("used", seen: 20)]).write(to: url)
+        let read = LinkDevices(url: url).devices
+        XCTAssertEqual(read.filter { $0.pushToken != nil }.map(\.id), ["used"])
+        XCTAssertEqual(read.count, 2, "the pairing itself stays")
+    }
+
     // MARK: - The run control and a finished chat
 
     @MainActor
