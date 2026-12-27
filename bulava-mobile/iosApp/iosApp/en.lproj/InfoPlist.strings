@@ -1,3 +1,3 @@
 "NSCameraUsageDescription" = "Bulava uses the camera only to read the pairing code on your Mac.";
-"NSLocalNetworkUsageDescription" = "Bulava talks to Bulava on your Mac directly over this Wi‑Fi. Nothing goes through the internet.";
+"NSLocalNetworkUsageDescription" = "Bulava uses this network to talk to your Mac directly when both are on the same Wi‑Fi.";
 "NSMicrophoneUsageDescription" = "Bulava records only after you tap the microphone in a chat. Your Mac turns the recording into text, and it goes nowhere else.";

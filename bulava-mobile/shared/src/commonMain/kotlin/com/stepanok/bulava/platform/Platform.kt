@@ -4,6 +4,8 @@ package com.stepanok.bulava.platform
  * Everything the shared code needs from the phone it runs on. One implementation per platform:
  * Android in `androidMain`, iOS in `iosMain` (backed by Swift in the iosApp target).
  */
+class WebAnswer(val status: Int, val body: String)
+
 interface PlatformServices {
     /** "android" or "ios" — what the Mac shows next to the phone's name. */
     val platformName: String
@@ -30,6 +32,16 @@ interface PlatformServices {
 
     fun openUrl(url: String)
 
+    /**
+     * Opens a page this app itself serves ([openLocalDoor]). True when that leaves the app, which
+     * then has to stay awake behind the browser; an iPhone shows it in the app instead, because
+     * behind another one it would be put to sleep.
+     */
+    fun openPage(url: String): Boolean { openUrl(url); return true }
+
+    /** Listens on 127.0.0.1, on [port] or on any free one for 0. Null when it cannot. */
+    suspend fun openLocalDoor(port: Int): LocalDoor? = null
+
     /** Opens the camera to read a pairing code. Null when the person backed out. */
     fun scanCode(onResult: (String?) -> Unit)
 
@@ -38,6 +50,15 @@ interface PlatformServices {
 
     /** Finds a Mac on this network by its Bonjour name when its address changed. host:port pairs. */
     fun discover(desktopID: String, onFound: (List<String>) -> Unit)
+
+    /** Whether the system says there is internet at all: no in airplane mode, or on a Wi-Fi that leads nowhere. */
+    fun hasInternet(): Boolean = true
+
+    /** An ordinary HTTPS GET, for the one question asked of the link relay itself. Null when nobody answered. */
+    suspend fun ask(url: String, headers: Map<String, String>): WebAnswer? = null
+
+    /** Calls [onChange] whenever the phone moves to another network or gets one back. */
+    fun watchNetwork(onChange: () -> Unit) = Unit
 
     /**
      * Whether the link should keep running while the app is in the background. Android keeps it in
@@ -86,6 +107,22 @@ interface PlatformServices {
      * still there.
      */
     val voice: VoiceRecorder? get() = null
+}
+
+/** A listener only this phone can reach. */
+interface LocalDoor {
+    val port: Int
+    /** The next connection; null once the door is shut, by [close] or by the system. */
+    suspend fun accept(): LocalConnection?
+    fun close()
+}
+
+interface LocalConnection {
+    /** What came, or null at the end. */
+    suspend fun read(): ByteArray?
+    /** Returns when the other side took it all; false when it is gone. */
+    suspend fun write(bytes: ByteArray): Boolean
+    fun close()
 }
 
 /**
@@ -192,6 +229,12 @@ class PickedFile(
 interface LinkTransport {
     fun open(url: String, pin: String, listener: TransportListener)
     fun send(text: String): Boolean
+    /**
+     * The same frame made small: raw DEFLATE in a binary message. Only to a Mac that offers
+     * `frames.packed`. A binary message that comes in is always one of these, and is handed to
+     * [TransportListener.onText] unpacked.
+     */
+    fun sendPacked(text: String): Boolean = send(text)
     fun close()
 }
 

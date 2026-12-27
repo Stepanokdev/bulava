@@ -11,6 +11,10 @@ import OSLog
 final class LinkSession: Identifiable {
     let id = UUID()
     let peer: String
+    /// How the phone got here: over the home network, or through the link relay.
+    enum Origin: Equatable { case localNetwork, relay }
+    let origin: Origin
+    let openedAt = ContinuousClock.now
     private let connection: NWConnection
     private weak var link: MobileLink?
     private let log = Logger(subsystem: "com.stepanok.bulava", category: "mobile-link")
@@ -27,7 +31,9 @@ final class LinkSession: Identifiable {
 
     /// The address of this Mac the phone reached it at. A link made for this phone uses it: it is
     /// the one address known to work from where the phone is.
+    /// Nil for a phone on another network, which can reach none of them.
     var localHost: String? {
+        guard origin == .localNetwork else { return nil }
         guard case .hostPort(let host, _)? = connection.currentPath?.localEndpoint else { return nil }
         let text: String
         switch host {
@@ -60,6 +66,17 @@ final class LinkSession: Identifiable {
 
     var uploads: [String: LinkUpload] = [:]
 
+    // MARK: A slow network
+
+    /// Set for a phone that came through the relay and can count what it receives.
+    private var window: LinkWindow?
+    private var packs = false
+    /// What there was no room to send: only ever the newest.
+    private var held: (next: LinkProjection, visibleIDs: [UUID: Set<String>])?
+    private var homeSentAt: ContinuousClock.Instant?
+    /// A phone that has acknowledged nothing for this long is not there any more.
+    var silence: Duration = .seconds(90)
+
     /// Buttons handed over outside a projection — a report's final actions. Each checks for itself
     /// that what it acts on is still as it was when the report was opened.
     var extraActions: [String: LinkActionHandler] = [:]
@@ -78,9 +95,13 @@ final class LinkSession: Identifiable {
         return built.cards
     }
 
-    init(connection: NWConnection, peer: String, link: MobileLink) {
+    /// The port the connection comes from.
+    var peerPort: UInt16? { LinkServer.peerPort(connection.endpoint) }
+
+    init(connection: NWConnection, peer: String, origin: Origin, link: MobileLink) {
         self.connection = connection
         self.peer = peer
+        self.origin = origin
         self.link = link
     }
 
@@ -100,9 +121,10 @@ final class LinkSession: Identifiable {
 
     func close() {
         guard phase != .closed else { return }
-        phase = .closed
-        uploads.values.forEach { $0.discard() }
+        if let deviceID { link?.keep(uploads, for: deviceID) } else { uploads.values.forEach { $0.discard() } }
         uploads.removeAll()
+        phase = .closed
+        held = nil
         connection.cancel()
         link?.sessionClosed(self)
     }
@@ -126,7 +148,13 @@ final class LinkSession: Identifiable {
                 if meta?.opcode == .close { self.close(); return }
                 if let data, !data.isEmpty {
                     guard data.count <= LinkProtocol.maximumFrame else { self.close(); return }
-                    self.handle(data)
+                    // Unpacked only for a phone that has proved who it is.
+                    if meta?.opcode == .binary, self.packs, self.deviceID != nil {
+                        guard let plain = LinkPacking.unpack(data) else { self.close(); return }
+                        self.handle(plain)
+                    } else {
+                        self.handle(data)
+                    }
                 }
                 if self.phase != .closed { self.receive() }
             }
@@ -144,6 +172,10 @@ final class LinkSession: Identifiable {
         case .ready:
             guard let request = try? JSONDecoder().decode(LinkRequest.self, from: data),
                   request.type == "request" else {
+                if window != nil, let ack = try? JSONDecoder().decode(LinkAck.self, from: data), ack.type == "ack" {
+                    window?.received(ack.count)
+                    sendHeld()
+                }
                 return
             }
             Task { await self.respond(to: request) }
@@ -161,14 +193,18 @@ final class LinkSession: Identifiable {
         case .failure(let error):
             send(LinkResponse<AnyLinkEncodable>(id: request.id, ok: false, result: nil, error: error))
         }
+        link.answered()
     }
 
     // MARK: Handshake outcomes
 
-    func accept(deviceID: String, app: LinkClientApp, welcome: LinkWelcome) {
-        self.app = app
+    func accept(deviceID: String, hello: LinkHello, welcome: LinkWelcome) {
+        app = hello.app
         phase = .ready(deviceID: deviceID)
         send(welcome)
+        guard origin == .relay, let features = hello.features else { return }
+        packs = features.contains("deflate")
+        if features.contains("ack") { window = LinkWindow() }
     }
 
     func refuse(_ code: String, _ message: String, desktopVersion: String? = nil, phoneApps: PhoneAppsDTO? = nil) {
@@ -195,8 +231,11 @@ final class LinkSession: Identifiable {
     // MARK: Sending
 
     func send<T: Encodable>(_ value: T) {
-        guard phase != .closed, let data = try? LinkCoding.encoder().encode(value) else { return }
-        let meta = NWProtocolWebSocket.Metadata(opcode: .text)
+        guard phase != .closed, let plain = try? LinkCoding.encoder().encode(value) else { return }
+        let packed = packs ? LinkPacking.pack(plain) : nil
+        let data = packed ?? plain
+        window?.sent(data.count)
+        let meta = NWProtocolWebSocket.Metadata(opcode: packed == nil ? .text : .binary)
         let context = NWConnection.ContentContext(identifier: "frame", metadata: [meta])
         connection.send(content: data, contentContext: context, isComplete: true,
                         completion: .contentProcessed { [weak self] error in
@@ -229,11 +268,25 @@ final class LinkSession: Identifiable {
         projection = next
         remember(next.files)
         reports.merge(next.reports) { _, new in new }
-        if subscribedHome, next.home != sentHome {
+        held = nil
+        if let window, !window.hasRoom, let since = window.waitingSince, .now - since > silence { close(); return }
+        // Answers to what the phone asked go out all the same; a picture of things waits its turn,
+        // and the next one takes its place. Asked before each: one alone can fill the window.
+        func mustWait() -> Bool {
+            guard let window, !window.hasRoom || link?.answerFirst == true else { return false }
+            held = (next, visibleIDs)
+            return true
+        }
+        if mustWait() { return }
+        if subscribedHome, next.home != sentHome, homeIsDue(next.home) {
             sentHome = next.home
+            homeSentAt = .now
             send(LinkEvent(event: "home", data: next.home))
         }
+        // Nobody is reading a chat on a phone in a pocket. It gets what it missed on the way back.
+        if origin == .relay, !foreground { return }
         for chatID in openChats {
+            if mustWait() { return }
             guard let chat = next.chats[chatID] else {
                 if sentChats[chatID] != nil || visibleIDs[chatID] == nil {
                     sentChats[chatID] = nil
@@ -251,6 +304,21 @@ final class LinkSession: Identifiable {
             }
             sentChats[chatID] = chat
         }
+    }
+
+    func sendHeld() {
+        if let held, window?.hasRoom == true { apply(held.next, visibleIDs: held.visibleIDs) }
+    }
+
+    /// The list counts minutes and seconds, so while anything runs it changes every second. Over
+    /// somebody's mobile data only what matters goes out at once: something that needs an answer,
+    /// something finished, work begun or over. The rest can wait a little, and with the phone in a
+    /// pocket, longer.
+    private func homeIsDue(_ next: HomeDTO) -> Bool {
+        guard origin == .relay, let sentHome, let homeSentAt else { return true }
+        if next.attention != sentHome.attention || next.finished != sentHome.finished || next.summary != sentHome.summary
+            || next.remote != sentHome.remote || next.products.map(\.id) != sentHome.products.map(\.id) { return true }
+        return .now - homeSentAt >= (foreground ? .seconds(2) : .seconds(60))
     }
 
     nonisolated static func delta(from old: ChatDTO, to new: ChatDTO, visible: Set<String>) -> ChatDeltaDTO? {
@@ -291,6 +359,12 @@ final class LinkSession: Identifiable {
     }
 
     func rememberReportRoot(_ ref: String, _ url: URL) { remember([ref: url]) }
+}
+
+/// How many frames the phone has had since the handshake.
+nonisolated struct LinkAck: Codable, Equatable, Sendable {
+    var type: String
+    var count: Int
 }
 
 nonisolated struct ChatGoneDTO: Codable, Equatable, Sendable {

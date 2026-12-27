@@ -1,5 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <!-- The language of this file, for dates among its words. -->
+    <string name="language_tag">en</string>
     <string name="app_name">Bulava</string>
 
     <!-- Onboarding -->
@@ -7,8 +9,8 @@
     <string name="onboarding_lede">Your Mac keeps doing the work. From here you can start a chat, answer a question or stop a run, and pick up at the desk where you left off.</string>
     <string name="step_install_title">Install Bulava on your Mac</string>
     <string name="step_install_body">Download it from bulava.app. The phone does nothing by itself: every task runs on the Mac.</string>
-    <string name="step_wifi_title">Use the same Wi‑Fi</string>
-    <string name="step_wifi_body">The phone talks to the Mac directly over your local network. It cannot connect from another network, and that is deliberate: your work never goes through the internet.</string>
+    <string name="step_wifi_title">Pair from any network</string>
+    <string name="step_wifi_body">At home, your phone connects directly to your Mac. Away from home, Bulava’s link server passes encrypted data it can’t read. You can turn this off on the Mac.</string>
     <string name="step_scan_title">Scan the code on the Mac</string>
     <string name="step_scan_body">Click the phone icon in the toolbar on the Mac. It shows a code. Scan it from here.</string>
     <string name="action_scan">Scan the code</string>
@@ -22,7 +24,7 @@
     <string name="action_cancel">Cancel</string>
     <string name="pairing_with">Pairing with %1$s…</string>
     <string name="pairing_unreachable_title">%1$s is out of reach</string>
-    <string name="pairing_unreachable_body">Make sure the phone is on the same Wi‑Fi as the Mac and that Bulava is open there. Guest networks often keep devices apart. Allow local network access if the phone asks.</string>
+    <string name="pairing_unreachable_body">This code only works on the Mac’s home network. Join the same Wi‑Fi as the Mac and try again, or allow connections from any network on the Mac and scan a new code.</string>
     <string name="pairing_failed_title">Pairing did not go through</string>
     <string name="action_try_again">Try again</string>
     <string name="action_scan_again">Scan again</string>
@@ -32,7 +34,32 @@
     <string name="status_connected">Connected to %1$s</string>
     <string name="status_connecting">Connecting to %1$s…</string>
     <string name="status_offline">%1$s is out of reach</string>
-    <string name="status_offline_body">This is what it showed last time. Check that the Mac is awake, Bulava is open and both are on the same Wi‑Fi.</string>
+    <string name="file_offline_body">Your phone lost the way to it. Reload the page when it is back.</string>
+    <string name="status_offline_body">This is what the Mac showed last time. Check that it’s awake and Bulava is open.</string>
+    <string name="away_title">Away from home</string>
+    <string name="away_question">Allow connections to your Mac from any network?</string>
+    <string name="away_power">When plugged in, your Mac will stay awake for your phone. You can change this on the Mac.</string>
+    <string name="away_allow">Allow</string>
+    <string name="away_home">Home network only</string>
+    <string name="away_connected">Connected over the internet to %1$s</string>
+    <string name="away_switch">Connect from any network</string>
+    <string name="away_confirm">Turn off access away from home?</string>
+    <string name="away_cut">This phone is connected over the internet. It will disconnect now. To reconnect, join the Mac’s Wi‑Fi or turn access back on at the Mac.</string>
+    <string name="away_disable">Turn off</string>
+    <string name="pairing_silent">Check that the Mac is awake and Bulava is open, then try again.</string>
+    <string name="older_mac_body">Check that it’s awake and Bulava is open. To reach it away from home, update Bulava on the Mac to 1.25 or newer, then connect once at home.</string>
+    <string name="no_net">No internet on this phone</string>
+    <string name="no_net_body">Check mobile data or Wi‑Fi. At home, you can still connect over the Mac’s Wi‑Fi.</string>
+    <string name="server_down">Bulava’s link server isn’t responding</string>
+    <string name="server_down_body">We’ll keep trying. At home, join the same Wi‑Fi as the Mac to connect directly.</string>
+    <string name="mac_gone">Your Mac is offline</string>
+    <string name="mac_since">Your Mac has been offline since %1$s</string>
+    <string name="mac_gone_body">It may be asleep, turned off or without internet. Access away from home may also have been turned off on the Mac.</string>
+    <string name="home_pending">Access away from home needs your approval</string>
+    <string name="home_only">Access away from home is off</string>
+    <string name="home_body">Open the phone menu in Bulava on your Mac and allow connections from any network. Or join the Mac’s Wi‑Fi.</string>
+    <string name="slow_title">Still connecting…</string>
+    <string name="slow_body">A weak connection can take a little longer.</string>
     <string name="status_incompatible">Update needed</string>
     <string name="action_retry_now">Retry now</string>
 
@@ -115,7 +142,7 @@
     <string name="action_turn_on">Turn on</string>
     <string name="settings_readiness">Mac readiness</string>
     <string name="settings_readiness_ok">Everything the Mac needs is in place.</string>
-    <string name="settings_privacy">Everything goes straight between this phone and your Mac, encrypted. Nothing passes through bulava.app or any other server.</string>
+    <string name="settings_privacy">Your phone connects directly at home. Away from home, Bulava’s link server passes encrypted data it can’t read. It sees both network addresses, when you connect and how much data you send and receive.</string>
     <string name="settings_unpair">Unpair this phone</string>
     <string name="unpair_title">Unpair from %1$s?</string>
     <string name="unpair_body">The phone forgets this Mac. To use it again, scan a new code.</string>
@@ -124,6 +151,7 @@
 
     <!-- Notices -->
     <string name="notice_stale">That was already handled on the Mac.</string>
+    <string name="notice_page_failed">Could not open the page on this phone. Restart Bulava here and try again.</string>
     <string name="notice_offline">The Mac is out of reach. Nothing was sent.</string>
     <string name="notice_failed">The Mac could not do that: %1$s</string>
     <string name="notice_failed_plain">The Mac could not do that.</string>

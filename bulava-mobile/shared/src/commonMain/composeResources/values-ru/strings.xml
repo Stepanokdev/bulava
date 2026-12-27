@@ -1,12 +1,14 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <!-- The language of this file, for dates among its words. -->
+    <string name="language_tag">ru</string>
     <string name="app_name">Bulava</string>
     <string name="onboarding_title">Bulava на телефоне</string>
     <string name="onboarding_lede">Работу по-прежнему делает Mac. Отсюда можно начать чат, ответить на вопрос или остановить прогон, а потом продолжить за столом с того же места.</string>
     <string name="step_install_title">Установите Bulava на Mac</string>
     <string name="step_install_body">Её можно скачать с bulava.app. Сам телефон ничего не выполняет: каждая задача работает на Mac.</string>
-    <string name="step_wifi_title">Одна сеть Wi‑Fi</string>
-    <string name="step_wifi_body">Телефон говорит с Mac напрямую, через вашу локальную сеть. Из другой сети он не подключится, и это сделано намеренно: ваша работа никогда не идёт через интернет.</string>
+    <string name="step_wifi_title">Подключайтесь из любой сети</string>
+    <string name="step_wifi_body">Дома телефон соединяется с Mac напрямую. Вне дома сервер связи Bulava передаёт зашифрованные данные, которые не может прочитать. Эту возможность можно отключить на Mac.</string>
     <string name="step_scan_title">Отсканируйте код на Mac</string>
     <string name="step_scan_body">На Mac нажмите значок телефона на панели инструментов. Появится код. Отсканируйте его отсюда.</string>
     <string name="action_scan">Сканировать код</string>
@@ -20,7 +22,7 @@
     <string name="action_cancel">Отмена</string>
     <string name="pairing_with">Подключаюсь к %1$s…</string>
     <string name="pairing_unreachable_title">%1$s недоступен</string>
-    <string name="pairing_unreachable_body">Проверьте, что телефон в той же сети Wi‑Fi, что и Mac, и что там открыта Bulava. Гостевые сети часто изолируют устройства друг от друга. Если телефон спросит о доступе к локальной сети, разрешите.</string>
+    <string name="pairing_unreachable_body">Этот код работает только в домашней сети Mac. Подключитесь к той же сети Wi‑Fi и попробуйте снова или разрешите на Mac подключения из любой сети и отсканируйте новый код.</string>
     <string name="pairing_failed_title">Не удалось подключиться</string>
     <string name="action_try_again">Попробовать ещё</string>
     <string name="action_scan_again">Сканировать снова</string>
@@ -28,7 +30,32 @@
     <string name="status_connected">Подключено к %1$s</string>
     <string name="status_connecting">Подключаюсь к %1$s…</string>
     <string name="status_offline">%1$s недоступен</string>
-    <string name="status_offline_body">Показываю то, что он прислал в последний раз. Проверьте, что Mac не спит, Bulava открыта, а оба устройства в одной сети Wi‑Fi.</string>
+    <string name="file_offline_body">Телефон потерял связь с ним. Обнови страницу, когда связь вернётся.</string>
+    <string name="status_offline_body">Показываю то, что Mac прислал в последний раз. Проверьте, не спит ли он и открыта ли Bulava.</string>
+    <string name="away_title">Вне дома</string>
+    <string name="away_question">Разрешить подключения к вашему Mac из любой сети?</string>
+    <string name="away_power">Когда Mac подключён к питанию, он не будет засыпать, чтобы вы могли подключиться с телефона. Это можно изменить на Mac.</string>
+    <string name="away_allow">Разрешить</string>
+    <string name="away_home">Только домашняя сеть</string>
+    <string name="away_connected">Подключено через интернет к %1$s</string>
+    <string name="away_switch">Подключаться из любой сети</string>
+    <string name="away_confirm">Отключить доступ вне дома?</string>
+    <string name="away_cut">Этот телефон подключён через интернет. Сейчас связь прервётся. Чтобы восстановить её, подключитесь к сети Wi‑Fi вашего Mac или снова включите доступ на Mac.</string>
+    <string name="away_disable">Отключить</string>
+    <string name="pairing_silent">Проверьте, не спит ли Mac и открыта ли Bulava, затем попробуйте снова.</string>
+    <string name="older_mac_body">Проверьте, не спит ли Mac и открыта ли Bulava. Чтобы подключаться вне дома, обновите на нём Bulava до 1.25 или новее и один раз подключитесь дома.</string>
+    <string name="no_net">На телефоне нет интернета</string>
+    <string name="no_net_body">Проверьте мобильные данные или Wi‑Fi. Дома можно подключиться через ту же сеть Wi‑Fi, что и Mac.</string>
+    <string name="server_down">Сервер связи Bulava не отвечает</string>
+    <string name="server_down_body">Попробую снова автоматически. Дома подключитесь к той же сети Wi‑Fi, что и Mac, чтобы соединиться напрямую.</string>
+    <string name="mac_gone">Ваш Mac не в сети</string>
+    <string name="mac_since">Ваш Mac не в сети с %1$s</string>
+    <string name="mac_gone_body">Возможно, Mac спит, выключен или остался без интернета. Также на нём могли отключить доступ вне дома.</string>
+    <string name="home_pending">Для доступа вне дома нужно ваше разрешение</string>
+    <string name="home_only">Доступ вне дома отключён</string>
+    <string name="home_body">На Mac откройте меню телефона в Bulava и разрешите подключения из любой сети. Или подключитесь к той же сети Wi‑Fi, что и Mac.</string>
+    <string name="slow_title">Всё ещё подключаюсь…</string>
+    <string name="slow_body">При слабом сигнале это может занять немного больше времени.</string>
     <string name="status_incompatible">Нужно обновление</string>
     <string name="action_retry_now">Попробовать сейчас</string>
     <string name="drawer_search">Поиск чатов</string>
@@ -99,13 +126,14 @@
     <string name="action_turn_on">Включить</string>
     <string name="settings_readiness">Готовность Mac</string>
     <string name="settings_readiness_ok">На Mac всё готово к работе.</string>
-    <string name="settings_privacy">Всё идёт напрямую между этим телефоном и вашим Mac, в зашифрованном виде. Ничего не проходит через bulava.app или любой другой сервер.</string>
+    <string name="settings_privacy">Дома телефон соединяется с Mac напрямую. Вне дома сервер связи Bulava передаёт зашифрованные данные, которые не может прочитать. Он видит оба сетевых адреса, время подключения и объём переданных данных.</string>
     <string name="settings_unpair">Отключить этот телефон</string>
     <string name="unpair_title">Отключиться от %1$s?</string>
     <string name="unpair_body">Телефон забудет этот Mac. Чтобы пользоваться снова, отсканируйте новый код.</string>
     <string name="action_unpair">Отключить</string>
     <string name="settings_about">Bulava для %1$s, версия %2$s</string>
     <string name="notice_stale">Это уже решили на Mac.</string>
+    <string name="notice_page_failed">Не удалось открыть страницу на этом телефоне. Перезапусти здесь Bulava и попробуй ещё раз.</string>
     <string name="notice_offline">Mac недоступен. Ничего не отправлено.</string>
     <string name="notice_failed">Mac не смог это сделать: %1$s</string>
     <string name="notice_failed_plain">Mac не смог это сделать.</string>

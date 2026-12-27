@@ -1,5 +1,12 @@
 package com.stepanok.bulava.ui.settings
 
+import com.stepanok.bulava.ui.main.connectedLine
+import com.stepanok.bulava.ui.main.offlineCopy
+import com.stepanok.bulava.resources.away_title
+import com.stepanok.bulava.resources.away_switch
+import com.stepanok.bulava.resources.away_confirm
+import com.stepanok.bulava.resources.away_cut
+import com.stepanok.bulava.resources.away_disable
 import com.stepanok.bulava.ui.system.AlertButton
 import com.stepanok.bulava.ui.system.SystemAlert
 import com.stepanok.bulava.ui.system.SystemSwitch
@@ -85,6 +92,8 @@ fun SettingsScreen(controller: AppController, onBack: () -> Unit, onOpenSkills: 
     val mac = controller.link.paired
     val android = controller.platform.platformName == "android"
     val demo = onExitDemo != null
+    val away = if (demo) null else controller.awayAccess(home, link)
+    var confirmingAwayOff by remember(away) { mutableStateOf(false) }
 
     Column(Modifier.fillMaxSize().background(c.background).statusBarsPadding()) {
         ScreenBar(stringResource(Res.string.settings_title), onBack)
@@ -96,10 +105,11 @@ fun SettingsScreen(controller: AppController, onBack: () -> Unit, onOpenSkills: 
                 Column(Modifier.weight(1f)) {
                     Text(mac?.name ?: "", style = Bulava.type.bodyStrong, color = c.text)
                     val (tone, line) = when (val s = link) {
-                        is LinkState.Connected -> "good" to (stringResource(Res.string.status_connected, s.desktop.name) +
+                        is LinkState.Connected -> "good" to (connectedLine(s) +
                             " · " + stringResource(Res.string.settings_mac_version, s.desktop.version))
                         is LinkState.Connecting -> "neutral" to stringResource(Res.string.status_connecting, mac?.name ?: "")
                         is LinkState.Incompatible -> "problem" to (stringResource(Res.string.status_incompatible) + " · " + s.message)
+                        is LinkState.Offline -> "attention" to offlineCopy(s.why, s.macName).first
                         else -> "attention" to stringResource(Res.string.status_offline, mac?.name ?: "")
                     }
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -107,6 +117,20 @@ fun SettingsScreen(controller: AppController, onBack: () -> Unit, onOpenSkills: 
                         Spacer(Modifier.width(6.dp))
                         Text(line, style = Bulava.type.meta, color = c.textSecondary)
                     }
+                }
+            }
+            if (away != null) {
+                SectionHeader(stringResource(Res.string.away_title))
+                Row(Modifier.fillMaxWidth().padding(horizontal = Metrics.gutter),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    Text(stringResource(Res.string.away_switch), style = Bulava.type.callout,
+                        color = c.text, modifier = Modifier.weight(1f))
+                    Spacer(Modifier.width(12.dp))
+                    SystemSwitch(checked = away == "on", onCheckedChange = { on ->
+                        if (!on && (link as? LinkState.Connected)?.away == true)
+                            confirmingAwayOff = true
+                        else controller.setAwayAccess(on)
+                    })
                 }
             }
             Spacer(Modifier.height(10.dp))
@@ -223,6 +247,20 @@ fun SettingsScreen(controller: AppController, onBack: () -> Unit, onOpenSkills: 
         }
     }
 
+    if (confirmingAwayOff && away == "on") {
+        SystemAlert(
+            title = stringResource(Res.string.away_confirm),
+            message = stringResource(Res.string.away_cut),
+            buttons = listOf(
+                AlertButton(stringResource(Res.string.action_cancel), AlertButton.Style.Cancel) { confirmingAwayOff = false },
+                AlertButton(stringResource(Res.string.away_disable), AlertButton.Style.Destructive) {
+                    confirmingAwayOff = false
+                    controller.setAwayAccess(false)
+                },
+            ),
+            onDismiss = { confirmingAwayOff = false },
+        )
+    }
     if (unpairing) {
         SystemAlert(
             title = stringResource(Res.string.unpair_title, mac?.name ?: ""),

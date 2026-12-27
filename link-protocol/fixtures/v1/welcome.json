@@ -18,18 +18,22 @@
     "entry.retry",
     "entry.takeBack",
     "files",
+    "files.away",
     "files.open",
     "finished",
+    "frames.packed",
     "home",
     "liveActivity",
     "products.addFolder",
     "products.manage",
     "push",
     "questions",
+    "remote",
     "reports",
     "reports.decide",
     "settings.models",
-    "skills"
+    "skills",
+    "upload.resume"
   ],
   "credential" : {
     "deviceID" : "D1",

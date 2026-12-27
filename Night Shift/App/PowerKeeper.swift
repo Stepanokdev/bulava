@@ -67,6 +67,11 @@ final class PowerKeeper {
         }
     }
 
+    /// Whether the Mac waits up for a phone that may call from another network.
+    nonisolated static func staysForPhone(wanted: Bool, access: MobileLink.RemoteAccess, phones: Int, onBattery: Bool) -> Bool {
+        wanted && access == .on && phones > 0 && !onBattery
+    }
+
     /// Whether the Mac is running on its battery right now.
     static var onBattery: Bool {
         guard let info = IOPSCopyPowerSourcesInfo()?.takeRetainedValue(),
@@ -93,8 +98,10 @@ extension AppModel {
 
     /// Brings the assertion in line with the work, and notes whether the Mac is on battery.
     func updatePower() {
-        power.hold(settings.keepAwakeWhileWorking && workContinuesUnattended)
         let battery = PowerKeeper.onBattery
+        power.hold((settings.keepAwakeWhileWorking && workContinuesUnattended)
+            || PowerKeeper.staysForPhone(wanted: settings.keepAwakeForPhone, access: mobileLink.remoteAccess,
+                                         phones: mobileLink.devices.devices.count, onBattery: battery))
         if battery != runningOnBattery { runningOnBattery = battery }
     }
 }

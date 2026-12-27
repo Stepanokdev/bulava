@@ -9,7 +9,7 @@
 		<string>_bulava-link._tcp</string>
 	</array>
 	<key>NSLocalNetworkUsageDescription</key>
-	<string>Bulava talks to the Bulava app on your phone over this Wi-Fi, directly — nothing goes through the internet.</string>
+	<string>Bulava uses your local network to connect directly to your phone when both devices are on the same Wi-Fi.</string>
 	<key>SUEnableAutomaticChecks</key>
 	<true/>
 	<key>SUFeedURL</key>

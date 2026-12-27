@@ -561,7 +561,7 @@ struct SettingsView: View {
             Hairline()
 
             toggleRow("Links to the phone",
-                      help: "Sites, pages, notes and files an agent shares, or that you open from a chat, open on your phone over this Wi-Fi only. A link opens only what it was made for. Off, nothing answers.",
+                      help: "Open shared sites, pages, notes and files in the Bulava phone app, even away from home when you allow it. Each link opens only what was shared. Turn this off to stop serving links.",
                       isOn: $draft.shareLinksEnabled)
             if !model.shares.store.links.isEmpty {
                 SharedLinksList(shares: model.shares)
@@ -766,7 +766,7 @@ private struct SettingsSection<Trailing: View, Content: View>: View {
 
 // MARK: - Row
 
-private struct SettingRow<Trailing: View>: View {
+struct SettingRow<Trailing: View>: View {
     private let title: LocalizedStringKey
     private let help: LocalizedStringKey?
     private let trailing: Trailing

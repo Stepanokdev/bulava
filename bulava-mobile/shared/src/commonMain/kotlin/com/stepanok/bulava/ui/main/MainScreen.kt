@@ -70,8 +70,8 @@ import com.stepanok.bulava.resources.menu_unarchive
 import com.stepanok.bulava.resources.menu_unpin
 import com.stepanok.bulava.resources.rename_title
 import com.stepanok.bulava.resources.status_connecting
-import com.stepanok.bulava.resources.status_offline
-import com.stepanok.bulava.resources.status_offline_body
+import com.stepanok.bulava.resources.slow_title
+import com.stepanok.bulava.resources.slow_body
 import com.stepanok.bulava.state.AppController
 import com.stepanok.bulava.ui.chat.ChatPane
 import com.stepanok.bulava.ui.chat.Composer
@@ -156,6 +156,10 @@ fun MainScreen(
 ) {
     val home by controller.home.collectAsState()
     val link by controller.link.state.collectAsState()
+    if (controller.awayAccess(home, link) == "ask") {
+        AwayQuestion(controller::setAwayAccess)
+        return
+    }
     val drawer = rememberDrawerState(if (selection.productID == null) DrawerValue.Open else DrawerValue.Closed)
     // The keyboard belongs to the composer; it does not stay up over the list of chats.
     val focus = androidx.compose.ui.platform.LocalFocusManager.current
@@ -336,10 +340,7 @@ private fun TopBar(
 private fun ConnectionBanner(controller: AppController, link: LinkState) {
     val c = Bulava.colors
     val mac = controller.link.paired?.name ?: ""
-    // One attempt tries every address and then looks the Mac up on the network, which can take
-    // half a minute. "Connecting…" for that long, with no hint, is how the phone sat there while
-    // Settings already said the Mac was out of reach (22.10). Past a few seconds it says what the
-    // Settings screen says, and keeps trying underneath.
+    // A slow attempt is still in progress. Only Offline has a reason to show.
     var slow by remember { mutableStateOf(false) }
     LaunchedEffect(link is LinkState.Connecting) {
         slow = false
@@ -349,12 +350,16 @@ private fun ConnectionBanner(controller: AppController, link: LinkState) {
         }
     }
     val (title, body, retry) = when {
-        link is LinkState.Offline || (link is LinkState.Connecting && slow) ->
-            Triple(stringResource(Res.string.status_offline, mac), stringResource(Res.string.status_offline_body), true)
+        link is LinkState.Offline -> {
+            val copy = offlineCopy(link.why, link.macName)
+            Triple(copy.first, copy.second, true)
+        }
+        link is LinkState.Connecting && slow ->
+            Triple(stringResource(Res.string.slow_title), stringResource(Res.string.slow_body), false)
         link is LinkState.Connecting -> Triple(stringResource(Res.string.status_connecting, mac), null, false)
         else -> Triple(null, null, false)
     }
-    val quiet = link is LinkState.Connecting && !slow
+    val quiet = link is LinkState.Connecting
     AnimatedVisibility(visible = title != null) {
         Column(Modifier.fillMaxWidth().background(if (quiet) c.surfaceMuted else c.orangeSoft)
             .padding(horizontal = 16.dp, vertical = 10.dp)) {

@@ -92,19 +92,19 @@
         "en" : {
           "stringUnit" : {
             "state" : "new",
-            "value" : "Bulava talks to the Bulava app on your phone over this Wi-Fi, directly — nothing goes through the internet."
+            "value" : "Bulava uses your local network to connect directly to your phone when both devices are on the same Wi-Fi."
           }
         },
         "ru" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Bulava соединяется с Bulava на твоём телефоне напрямую, через эту сеть Wi-Fi, — через интернет ничего не идёт."
+            "value" : "Bulava использует локальную сеть, чтобы подключаться к твоему телефону напрямую, когда оба устройства в одной сети Wi-Fi."
           }
         },
         "uk" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Bulava зʼєднується з Bulava на твоєму телефоні напряму, через цю мережу Wi-Fi, — через інтернет нічого не йде."
+            "value" : "Bulava використовує локальну мережу, щоб зʼєднуватися з твоїм телефоном напряму, коли обидва пристрої в одній мережі Wi-Fi."
           }
         }
       }

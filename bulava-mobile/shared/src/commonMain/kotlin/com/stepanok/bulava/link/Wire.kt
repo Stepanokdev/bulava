@@ -28,6 +28,7 @@ object LinkProtocol {
         "chat.pin", "chat.stop", "entry.retry", "entry.takeBack", "actions", "questions",
         "attachments.upload", "files", "reports", "settings.models", "attention", "products.manage", "commands", "context", "skills", "push",
         "finished", "liveActivity", "audio.transcribe", "files.open", "reports.decide", "chat.busy",
+        "remote", "frames.packed", "upload.resume", "files.away",
     )
 }
 
@@ -49,6 +50,8 @@ data class Hello(
     val app: ClientApp,
     val pairing: Pairing? = null,
     val credential: Credential? = null,
+    /** What this app can do with frames on a slow network; a Mac uses it only through the relay. */
+    val features: List<String> = listOf("deflate", "ack"),
 ) {
     @Serializable
     data class Pairing(val token: String)
@@ -181,7 +184,26 @@ data class Home(
     val phoneApps: PhoneApps? = null,
     /** This calendar week as the Mac's widgets show it, every word in the Mac's language. Null until the Mac has counted it, and from an older Mac. */
     val week: Week? = null,
+    /** Whether this phone can reach the Mac from another network, and where. Null from an older Mac. */
+    val remote: Remote? = null,
 )
+
+/**
+ * Reaching the Mac from another network. [state] is "on"; "off"; or "ask" — the Mac had phones when
+ * the link was for the home network only, and nobody has said yet whether it may go further. The
+ * address is the Mac's own route at the relay, and is kept for when the phone is away.
+ */
+@Serializable
+data class Remote(
+    val state: String = "",
+    val host: String? = null,
+    val port: Int? = null,
+) {
+    val address: RemoteAddress? get() = if (state == "on" && host != null) RemoteAddress(host, port ?: 443) else null
+}
+
+@Serializable
+data class RemoteAddress(val host: String, val port: Int = 443)
 
 /** The sidebar's "Limits", in the Mac's words: each engine it has heard from, with its windows. */
 @Serializable
@@ -487,9 +509,21 @@ data class Activity(
     val kind: String? = null,
 )
 
-/** What `file.open` answers: where the phone opens it, on the Mac's home Wi-Fi. */
+/** What `file.open` answers: where the phone opens it on the Mac's home Wi-Fi, and the path alone for anywhere else. */
 @Serializable
-data class FileOpen(val url: String = "", val title: String = "", val scope: String = "file")
+data class FileOpen(val url: String = "", val title: String = "", val scope: String = "file", val path: String? = null)
+
+/** A piece of what the Mac's share server would answer (`share.fetch`). */
+@Serializable
+data class ShareFetched(
+    val status: Int = 200,
+    val headers: List<List<String>> = emptyList(),
+    val data: String = "",
+    /** The whole body's length. */
+    val total: Long = 0,
+    /** Changes when the file does. */
+    val version: String = "",
+)
 
 @Serializable
 data class FileRef(
@@ -590,6 +624,9 @@ data class Sent(val entryID: String = "", val duplicate: Boolean = false)
 data class TakenBack(val text: String = "", val attachments: List<FileRef> = emptyList())
 
 @Serializable
+data class UploadProgress(val received: Long = 0)
+
+@Serializable
 data class UploadStarted(val uploadID: String = "", val chunkSize: Int = 256 * 1024)
 
 /** The words of a recording, heard by the Mac's Whisper, for the composer of [chatID]. */
@@ -660,7 +697,13 @@ data class PairingCode(
     val h: List<String> = emptyList(),
     val t: String = "",
     val e: Long = 0,
-)
+    /** Where the Mac is reached from another network: a host, with a port when it is not 443. */
+    val r: String? = null,
+) {
+    val remote: RemoteAddress?
+        get() = r?.takeIf { it.isNotBlank() }
+            ?.let { RemoteAddress(it.substringBefore(':'), it.substringAfter(':', "443").toIntOrNull() ?: 443) }
+}
 
 // MARK: Context of a product
 

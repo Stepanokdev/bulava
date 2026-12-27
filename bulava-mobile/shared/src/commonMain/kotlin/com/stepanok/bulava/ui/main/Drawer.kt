@@ -123,15 +123,16 @@ fun Drawer(
                 Text(stringResource(Res.string.app_name), style = Bulava.type.bodyStrong, color = c.text)
                 val mac = controller.link.paired?.name ?: ""
                 val (tone, line) = when (link) {
-                    is LinkState.Connected -> "good" to stringResource(Res.string.status_connected, link.desktop.name)
+                    is LinkState.Connected -> "good" to connectedLine(link)
                     is LinkState.Connecting -> "neutral" to stringResource(Res.string.status_connecting, mac)
                     is LinkState.Incompatible -> "problem" to stringResource(Res.string.status_incompatible)
+                    is LinkState.Offline -> "attention" to offlineCopy(link.why, link.macName).first
                     else -> "attention" to stringResource(Res.string.status_offline, mac)
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     StatusDot(tone, size = 6.dp)
                     Spacer(Modifier.width(6.dp))
-                    Text(line, style = Bulava.type.meta, color = c.textSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(line, style = Bulava.type.meta, color = c.textSecondary, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 }
             }
         }

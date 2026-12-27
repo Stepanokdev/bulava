@@ -17,6 +17,7 @@ import androidx.compose.ui.viewinterop.UIKitInteropProperties
 import androidx.compose.ui.viewinterop.UIKitView
 import com.stepanok.bulava.ui.theme.Bulava
 import kotlinx.cinterop.ExperimentalForeignApi
+import kotlinx.cinterop.useContents
 import kotlinx.cinterop.ObjCAction
 import platform.Foundation.NSSelectorFromString
 import platform.UIKit.UIAlertAction
@@ -125,6 +126,8 @@ actual fun SystemSwitch(checked: Boolean, onCheckedChange: (Boolean) -> Unit, mo
     // UISwitch gives its own haptic as it flips.
     val target = remember { ControlTarget { control -> latest.value((control as UISwitch).on) } }
     val tint = Bulava.colors.accent
+    val behind = Bulava.colors.background
+    val own = remember { UISwitch().frame.useContents { size.width to size.height } }
     UIKitView(
         factory = {
             UISwitch().apply {
@@ -136,10 +139,12 @@ actual fun SystemSwitch(checked: Boolean, onCheckedChange: (Boolean) -> Unit, mo
             if (control.on != checked) control.setOn(checked, animated = true)
             control.enabled = enabled
             control.onTintColor = tint.toUIColor()
+            // The canvas is open under it, and the window there is white.
+            control.backgroundColor = behind.toUIColor()
         },
         onRelease = { control -> control.removeTarget(target, valueChanged, UIControlEventValueChanged) },
-        // UISwitch's own size; its artwork is never stretched.
-        modifier = modifier.size(51.dp, 31.dp),
+        // UISwitch's own size, wider since iOS 26; its artwork is never stretched or cut.
+        modifier = modifier.size(own.first.dp, own.second.dp),
         properties = UIKitInteropProperties(isNativeAccessibilityEnabled = true),
     )
 }

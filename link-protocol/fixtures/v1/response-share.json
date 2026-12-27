@@ -1,0 +1,21 @@
+{
+  "id" : "R13",
+  "ok" : true,
+  "result" : {
+    "data" : "SGVsbG8=",
+    "headers" : [
+      [
+        "Content-Type",
+        "video/mp4"
+      ],
+      [
+        "Content-Range",
+        "bytes 0-4/9"
+      ]
+    ],
+    "status" : 206,
+    "total" : 5,
+    "version" : "9-1"
+  },
+  "type" : "response"
+}

@@ -128,7 +128,8 @@ nonisolated final class LinkContractTests: XCTestCase {
                 EngineLimitsDTO(name: "Codex", used: nil, pressure: "comfortable", windows: [],
                                 note: "Not known yet — it fills in when something runs", stale: true, readAgo: "2 hours ago"),
             ]),
-            phoneApps: Self.phoneApps, week: Self.week)), "home")
+            phoneApps: Self.phoneApps, week: Self.week,
+            remote: RemoteDTO(state: "on", host: "56zxghgia7mfaug5lwtol7uppq.bulava-link.stepanok.com", port: 443))), "home")
     }
 
     /// A week as `WeekPresenter` says it, in English, from fixed numbers: every face filled, one day
@@ -214,8 +215,13 @@ nonisolated final class LinkContractTests: XCTestCase {
                                error: nil), "response-commands")
         try check(LinkResponse(id: "R10", ok: true,
                                result: FileOpenDTO(url: "http://192.168.1.20:47292/s/p7ubM5qb0saPxViWboo6Ag/index.html",
-                                                   title: "index.html", scope: "site"),
+                                                   title: "index.html", scope: "site",
+                                                   path: "/s/p7ubM5qb0saPxViWboo6Ag/index.html"),
                                error: nil), "response-open")
+        try check(LinkResponse(id: "R13", ok: true,
+                               result: ShareFetchDTO(status: 206, headers: [["Content-Type", "video/mp4"], ["Content-Range", "bytes 0-4/9"]],
+                                                     data: "SGVsbG8=", total: 5, version: "9-1"),
+                               error: nil), "response-share")
         try check(LinkResponse(id: "R9", ok: true,
                                result: TranscriptDTO(requestID: "V1", chatID: "C1", text: "Зроби експорт сірим, поки немає транскрипту"),
                                error: nil), "response-transcript")

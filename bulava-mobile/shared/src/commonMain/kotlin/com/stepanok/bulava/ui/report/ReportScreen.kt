@@ -190,7 +190,7 @@ fun ReportScreen(
             message = stringResource(Res.string.report_link_body, url.take(300)),
             buttons = listOf(
                 AlertButton(stringResource(Res.string.action_cancel), AlertButton.Style.Cancel) { leaving = null },
-                AlertButton(stringResource(Res.string.report_link_open)) { leaving = null; controller.platform.openUrl(url) },
+                AlertButton(stringResource(Res.string.report_link_open)) { leaving = null; controller.openLink(url) },
             ),
             onDismiss = { leaving = null },
         )

@@ -1,0 +1,46 @@
+# The link relay on the Stepanok server, behind Traefik.
+#   https://bulava-link.stepanok.com      Macs register and pick up here; Traefik ends the TLS.
+#   <route>.bulava-link.stepanok.com:443  phones dial here. Traefik reads the name and passes the
+#                                         bytes on as they are: that TLS ends on the Mac.
+services:
+  relay:
+    build: .
+    container_name: bulava-link
+    restart: unless-stopped
+    environment:
+      API_HOST: bulava-link.stepanok.com
+      ZONE: bulava-link.stepanok.com
+      PROXY_PROTOCOL: "1"
+    networks:
+      - web
+    mem_limit: 768m
+    cpus: 2
+    pids_limit: 256
+    ulimits:
+      nofile: 65536
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    labels:
+      - "traefik.enable=true"
+      - "traefik.docker.network=web"
+      - "traefik.http.routers.bulava-link.rule=Host(`bulava-link.stepanok.com`)"
+      - "traefik.http.routers.bulava-link.entrypoints=websecure"
+      - "traefik.http.routers.bulava-link.tls.certresolver=letsencrypt"
+      - "traefik.http.routers.bulava-link.service=bulava-link"
+      - "traefik.http.services.bulava-link.loadbalancer.server.port=8080"
+      - "traefik.tcp.routers.bulava-link-phones.rule=HostSNIRegexp(`^[a-z2-7]{26}\\.bulava-link\\.stepanok\\.com$$`)"
+      - "traefik.tcp.routers.bulava-link-phones.entrypoints=websecure"
+      - "traefik.tcp.routers.bulava-link-phones.tls.passthrough=true"
+      - "traefik.tcp.routers.bulava-link-phones.service=bulava-link-phones"
+      - "traefik.tcp.services.bulava-link-phones.loadbalancer.server.port=8443"
+      - "traefik.tcp.services.bulava-link-phones.loadbalancer.proxyprotocol.version=2"
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+networks:
+  web:
+    external: true

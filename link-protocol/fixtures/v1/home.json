@@ -303,6 +303,11 @@
         "title" : "The work engine is installed"
       }
     ],
+    "remote" : {
+      "host" : "56zxghgia7mfaug5lwtol7uppq.bulava-link.stepanok.com",
+      "port" : 443,
+      "state" : "on"
+    },
     "summary" : {
       "ready" : 1,
       "waiting" : 1,

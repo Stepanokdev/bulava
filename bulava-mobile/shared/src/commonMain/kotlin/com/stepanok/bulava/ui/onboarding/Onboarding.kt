@@ -1,5 +1,6 @@
 package com.stepanok.bulava.ui.onboarding
 
+import com.stepanok.bulava.ui.main.offlineCopy
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -238,22 +239,27 @@ private fun Failed(
 ) {
     val c = Bulava.colors
     val unreachable = failed?.code == ErrorCodes.OFFLINE
+    val copy = when {
+        failed == null || !unreachable -> null
+        failed.homeOnly -> stringResource(Res.string.pairing_unreachable_title, failed.macName) to
+            stringResource(Res.string.pairing_unreachable_body)
+        else -> offlineCopy(failed.why, failed.macName, pairing = true)
+    }
     Column(
         Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().padding(horizontal = 24.dp),
     ) {
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.Center) {
+        Column(Modifier.weight(1f).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.Center) {
             Box(Modifier.size(48.dp).clip(CircleShape).background(c.orangeSoft), contentAlignment = Alignment.Center) {
                 Icon(if (unreachable) Icons.Wifi else Icons.Warning, null, tint = c.orange, modifier = Modifier.size(24.dp))
             }
             Spacer(Modifier.height(24.dp))
             Text(
-                if (unreachable) stringResource(Res.string.pairing_unreachable_title, failed.macName)
-                else stringResource(Res.string.pairing_failed_title),
+                copy?.first ?: stringResource(Res.string.pairing_failed_title),
                 style = Bulava.type.title, color = c.text, modifier = Modifier.semantics { heading() },
             )
             Spacer(Modifier.height(12.dp))
             Text(
-                if (unreachable) stringResource(Res.string.pairing_unreachable_body) else failed?.message.orEmpty(),
+                copy?.second ?: failed?.message.orEmpty(),
                 style = Bulava.type.body, color = c.textSecondary,
             )
         }

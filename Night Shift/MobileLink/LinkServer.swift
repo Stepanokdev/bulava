@@ -3,13 +3,18 @@ import Network
 import OSLog
 import SystemConfiguration
 
-/// The listening half: TLS 1.3 and WebSocket on one port of this Mac's local network.
+/// The listening half: TLS 1.3 and WebSocket on a port of this Mac.
 ///
-/// It accepts nothing from outside the local network. Two fences, because either alone leaks:
-/// the listener refuses cellular and "other" interfaces — which is where VPN tunnels live — and a
-/// connection whose peer address is not private, link-local or loopback is dropped before a byte
-/// is read. Neither is authentication; the pairing credential is. They keep the door off the
-/// internet, which is what "the same Wi-Fi only" promises.
+/// There are two of these. The one on the local network accepts nothing from outside it. Two
+/// fences, because either alone leaks: the listener refuses cellular and "other" interfaces —
+/// which is where VPN tunnels live — and a connection whose peer address is not private,
+/// link-local or loopback is dropped before a byte is read. Neither is authentication; the pairing
+/// credential is.
+///
+/// The other listens on the loopback only, for the phones the link relay brings (`LinkRelay`). They
+/// have a door of their own so that where a session came from is never a guess: a phone on another
+/// network can be told apart, slowed down and shut out without touching the ones at home, and the
+/// local network's fences stay exactly as they were.
 @MainActor
 final class LinkServer {
     enum State: Equatable {
@@ -18,6 +23,12 @@ final class LinkServer {
         case listening(port: UInt16)
         case failed(String)
     }
+
+    /// Whom this one is for.
+    enum Door { case localNetwork, relay }
+    let door: Door
+
+    init(door: Door = .localNetwork) { self.door = door }
 
     private(set) var state: State = .stopped {
         didSet { if state != oldValue { onState?(state) } }
@@ -54,8 +65,11 @@ final class LinkServer {
         ws.autoReplyPing = true
         ws.maximumMessageSize = LinkProtocol.maximumFrame
         parameters.defaultProtocolStack.applicationProtocols.insert(ws, at: 0)
-        parameters.prohibitedInterfaceTypes = [.cellular, .other]
         parameters.includePeerToPeer = false
+        switch door {
+        case .localNetwork: parameters.prohibitedInterfaceTypes = [.cellular, .other]
+        case .relay: parameters.requiredLocalEndpoint = .hostPort(host: .ipv4(.loopback), port: .any)
+        }
         parameters.allowLocalEndpointReuse = true
 
         let made: NWListener
@@ -66,11 +80,13 @@ final class LinkServer {
                                    error.localizedDescription))
             return
         }
-        var txt = NWTXTRecord()
-        txt["id"] = desktopID
-        txt["v"] = String(LinkProtocol.version)
-        made.service = NWListener.Service(name: serviceName, type: LinkProtocol.bonjourType,
-                                          domain: nil, txtRecord: txt)
+        if door == .localNetwork {
+            var txt = NWTXTRecord()
+            txt["id"] = desktopID
+            txt["v"] = String(LinkProtocol.version)
+            made.service = NWListener.Service(name: serviceName, type: LinkProtocol.bonjourType,
+                                              domain: nil, txtRecord: txt)
+        }
         made.stateUpdateHandler = { [weak self] newState in
             MainActor.assumeIsolated { self?.listenerChanged(newState) }
         }
@@ -137,6 +153,12 @@ final class LinkServer {
             return
         }
         onConnection?(connection, peer)
+    }
+
+    /// The port a connection comes from: how the relay's own ones are told apart (`LinkRelay.tag`).
+    nonisolated static func peerPort(_ endpoint: NWEndpoint) -> UInt16? {
+        guard case .hostPort(_, let port) = endpoint else { return nil }
+        return port.rawValue
     }
 
     // MARK: Who may knock

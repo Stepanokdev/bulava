@@ -25,9 +25,9 @@ struct PhoneLinkButton: View {
                 }
         }
         .buttonStyle(.icon)
-        .help(Text(verbatim: PhoneLinkPanel.statusLine(link.status)))
+        .help(Text(verbatim: description))
         .accessibilityLabel(Text("Bulava on your phone"))
-        .accessibilityValue(Text(verbatim: PhoneLinkPanel.statusLine(link.status)))
+        .accessibilityValue(Text(verbatim: description))
         .popover(isPresented: $open, arrowEdge: .bottom) {
             PhoneLinkPanel()
                 .environment(model)
@@ -43,8 +43,15 @@ struct PhoneLinkButton: View {
         }
     }
 
+    private var description: String {
+        let status = PhoneLinkPanel.statusLine(link.status)
+        guard link.remoteAccess == .ask else { return status }
+        return status + " · " + String(localized: "Allow connections from any network?")
+    }
+
     private var tint: Color? {
-        switch link.status {
+        if link.remoteAccess == .ask { return Palette.orange }
+        return switch link.status {
         case .connected: Palette.green
         case .unavailable: Palette.orange
         case .noPhone, .offline: nil
@@ -52,29 +59,40 @@ struct PhoneLinkButton: View {
     }
 }
 
+extension EnvironmentValues {
+    /// How tall the phone panel is: fits above the Dock of a 13-inch laptop, the rest scrolls.
+    @Entry var phonePanelHeight: CGFloat = 580
+}
+
 struct PhoneLinkPanel: View {
     @Environment(AppModel.self) private var model
+    @Environment(\.phonePanelHeight) private var height
     @State private var confirmingRemoval: PairedDevice?
 
     private var link: MobileLink { model.mobileLink }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            header
-                .padding(16)
-            Hairline()
-            pairing
-                .padding(16)
-            Hairline()
-            download
-                .padding(16)
-            if !link.devices.devices.isEmpty {
-                Hairline()
-                phones
+        ScrollView {
+            VStack(alignment: .leading, spacing: 0) {
+                header
                     .padding(16)
+                Hairline()
+                away
+                    .padding(16)
+                Hairline()
+                pairing
+                    .padding(16)
+                Hairline()
+                download
+                    .padding(16)
+                if !link.devices.devices.isEmpty {
+                    Hairline()
+                    phones
+                        .padding(16)
+                }
             }
         }
-        .frame(width: 372)
+        .frame(width: 372, height: height)
         .background(Palette.panel)
         .onAppear { link.beginPairing() }
         .onDisappear { link.endPairing() }
@@ -125,6 +143,70 @@ struct PhoneLinkPanel: View {
         }
     }
 
+    private var away: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Eyebrow("Away from home")
+            if link.remoteAccess == .ask {
+                Text("Allow connections from any network?")
+                    .font(Typo.panelRow)
+                    .foregroundStyle(Palette.text)
+            } else {
+                SettingRow("Connect from any network") {
+                    phoneSwitch("Connect from any network", Binding(
+                        get: { link.remoteAccess == .on },
+                        set: { link.setRemoteAccess($0) }))
+                }
+            }
+            Text("Bulava’s link server connects your phone to this Mac and passes encrypted data it can’t read. It sees both network addresses, when you connect and how much data you send and receive.")
+                .fixedSize(horizontal: false, vertical: true)
+            if link.remoteAccess == .ask {
+                Text("Until you allow this, phones can only connect over the same Wi-Fi.")
+                HStack(spacing: 8) {
+                    Button("Allow") { link.setRemoteAccess(true) }
+                        .buttonStyle(.bulava(.primary))
+                    Button("Home network only") { link.setRemoteAccess(false) }
+                        .buttonStyle(.bulava(.secondary))
+                }
+            } else if link.remoteAccess == .on {
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    switch link.relayState {
+                    case .online:
+                        StatusDot(color: Palette.green, size: 5)
+                        Text("Ready for connections from any network")
+                    case .connecting, .off:
+                        Text("Connecting to Bulava’s link server…")
+                    case .unreachable:
+                        StatusDot(color: Palette.orange, size: 5)
+                        Text("Bulava’s link server isn’t responding. We’ll keep trying. Phones can still connect at home.")
+                    }
+                }
+                .foregroundStyle(Palette.text)
+                Hairline()
+                SettingRow("Keep this Mac awake for the phone",
+                           help: "Only while plugged in with a phone paired. Closing the lid still puts the Mac to sleep.") {
+                    phoneSwitch("Keep this Mac awake for the phone", Binding(
+                        get: { model.settings.keepAwakeForPhone },
+                        set: { model.settings.keepAwakeForPhone = $0; model.updatePower() }))
+                }
+                if model.runningOnBattery {
+                    Text("On battery now. This setting only works on power.")
+                        .foregroundStyle(Palette.orange)
+                }
+            }
+        }
+        .font(Typo.caption)
+        .foregroundStyle(Palette.textSecondary)
+        .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private func phoneSwitch(_ label: LocalizedStringKey, _ value: Binding<Bool>) -> some View {
+        Toggle(isOn: value) { Text(label) }
+            .labelsHidden()
+            .toggleStyle(.switch)
+            .controlSize(.small)
+            .tint(Palette.accent)
+    }
+
     // MARK: Pairing
 
     private var pairing: some View {
@@ -136,7 +218,9 @@ struct PhoneLinkPanel: View {
                     .font(Typo.body)
                     .foregroundStyle(Palette.text)
                     .fixedSize(horizontal: false, vertical: true)
-                Text("The phone and this Mac have to be on the same Wi-Fi. From another network the phone cannot reach the Mac, and that is on purpose.")
+                Text(link.remoteAccess == .on
+                    ? LocalizedStringKey("You can pair the phone from any network.")
+                    : LocalizedStringKey("Connect the phone to the same Wi-Fi as this Mac to pair it."))
                     .font(Typo.caption)
                     .foregroundStyle(Palette.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)

@@ -10,6 +10,7 @@ import androidx.compose.material3.Snackbar
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -21,6 +22,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.backhandler.BackHandler
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.platform.UriHandler
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
@@ -33,6 +36,7 @@ import com.stepanok.bulava.resources.notice_failed
 import com.stepanok.bulava.resources.notice_failed_plain
 import com.stepanok.bulava.resources.notice_not_on_phone
 import com.stepanok.bulava.resources.notice_offline
+import com.stepanok.bulava.resources.notice_page_failed
 import com.stepanok.bulava.resources.notice_stale
 import com.stepanok.bulava.resources.notice_too_large
 import com.stepanok.bulava.resources.copied
@@ -71,7 +75,11 @@ fun App(
     onExitDemo: (() -> Unit)? = null,
     contentInsets: Modifier = Modifier,
 ) {
-    BulavaTheme {
+    // A tapped link in a text: one to the Mac's own home network goes over the link when that is far.
+    val links = remember(controller) {
+        object : UriHandler { override fun openUri(uri: String) = controller.openLink(uri) }
+    }
+    CompositionLocalProvider(LocalUriHandler provides links) { BulavaTheme {
         val state by controller.link.state.collectAsState()
         val stack = remember { mutableStateListOf<Screen>() }
         val selection = remember { Selection(controller) }
@@ -87,6 +95,7 @@ fun App(
                     AppController.Notice.Kind.NotOnPhone -> getString(Res.string.notice_not_on_phone)
                     AppController.Notice.Kind.TooLarge -> getString(Res.string.notice_too_large)
                     AppController.Notice.Kind.Copied -> getString(Res.string.copied)
+                    AppController.Notice.Kind.PageFailed -> getString(Res.string.notice_page_failed)
                     AppController.Notice.Kind.PdfFailed -> getString(Res.string.report_pdf_failed)
                     AppController.Notice.Kind.DecisionsSent -> getString(Res.string.decisions_sent)
                     AppController.Notice.Kind.Failed -> notice.message?.takeIf { it.isNotBlank() }
@@ -168,7 +177,7 @@ fun App(
                 ) { Text(data.visuals.message, style = Bulava.type.caption) }
             }
         }
-    }
+    } }
 }
 
 /** Tells the controller when the app is on screen, and reconnects at once when it comes back. */

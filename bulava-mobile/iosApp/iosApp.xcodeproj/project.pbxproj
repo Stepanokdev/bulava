@@ -369,7 +369,7 @@
 				INFOPLIST_FILE = iosApp/Info.plist;
 				INFOPLIST_KEY_ITSAppUsesNonExemptEncryption = NO;
 				INFOPLIST_KEY_NSCameraUsageDescription = "Bulava uses the camera only to read the pairing code on your Mac.";
-				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "Bulava talks to Bulava on your Mac directly over this Wi‑Fi. Nothing goes through the internet.";
+				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "Bulava uses this network to talk to your Mac directly when both are on the same Wi‑Fi.";
 				INFOPLIST_KEY_NSMicrophoneUsageDescription = "Bulava records only after you tap the microphone in a chat. Your Mac turns the recording into text, and it goes nowhere else.";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES;
@@ -460,7 +460,7 @@
 				INFOPLIST_FILE = iosApp/Info.plist;
 				INFOPLIST_KEY_ITSAppUsesNonExemptEncryption = NO;
 				INFOPLIST_KEY_NSCameraUsageDescription = "Bulava uses the camera only to read the pairing code on your Mac.";
-				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "Bulava talks to Bulava on your Mac directly over this Wi‑Fi. Nothing goes through the internet.";
+				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "Bulava uses this network to talk to your Mac directly when both are on the same Wi‑Fi.";
 				INFOPLIST_KEY_NSMicrophoneUsageDescription = "Bulava records only after you tap the microphone in a chat. Your Mac turns the recording into text, and it goes nowhere else.";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES;

@@ -86,6 +86,8 @@ class AndroidPlatform(
         context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
     }
 
+    override suspend fun openLocalDoor(port: Int): LocalDoor? = SocketDoor.open(port)
+
     override fun scanCode(onResult: (String?) -> Unit) {
         launcher?.scan(onResult) ?: onResult(null)
     }
@@ -130,7 +132,48 @@ class AndroidPlatform(
         PickedFile(name, kind, bytes)
     }.getOrNull()
 
+    override fun hasInternet(): Boolean {
+        val manager = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? android.net.ConnectivityManager ?: return true
+        val now = manager.getNetworkCapabilities(manager.activeNetwork ?: return false) ?: return false
+        return now.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+    }
+
+    override suspend fun ask(url: String, headers: Map<String, String>): WebAnswer? =
+        kotlinx.coroutines.suspendCancellableCoroutine { waiting ->
+            val request = okhttp3.Request.Builder().url(url).apply { headers.forEach { (k, v) -> header(k, v) } }.build()
+            val call = web.newCall(request)
+            waiting.invokeOnCancellation { call.cancel() }
+            call.enqueue(object : okhttp3.Callback {
+                override fun onFailure(call: okhttp3.Call, e: java.io.IOException) { waiting.resumeWith(Result.success(null)) }
+                override fun onResponse(call: okhttp3.Call, response: okhttp3.Response) {
+                    waiting.resumeWith(Result.success(runCatching { response.use { WebAnswer(it.code, it.body?.string().orEmpty()) } }.getOrNull()))
+                }
+            })
+        }
+
+    private val web by lazy { okhttp3.OkHttpClient() }
+
+    override fun watchNetwork(onChange: () -> Unit) {
+        val manager = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? android.net.ConnectivityManager ?: return
+        runCatching {
+            manager.registerDefaultNetworkCallback(object : android.net.ConnectivityManager.NetworkCallback() {
+                private var current: android.net.Network? = null
+                override fun onAvailable(network: android.net.Network) {
+                    // Called once at the start too, for the network the phone is already on.
+                    val before = current
+                    current = network
+                    if (before != network) main.post(onChange)
+                }
+            })
+        }
+    }
+
     override fun discover(desktopID: String, onFound: (List<String>) -> Unit) {
+        // Without the permission Android 17 puts up a list of devices to choose from. This looks
+        // around by itself, on the street too, and may not interrupt anybody.
+        if (android.os.Build.VERSION.SDK_INT >= 37 &&
+            context.checkSelfPermission("android.permission.ACCESS_LOCAL_NETWORK") != android.content.pm.PackageManager.PERMISSION_GRANTED
+        ) return onFound(emptyList())
         val nsd = context.getSystemService(Context.NSD_SERVICE) as? NsdManager ?: return onFound(emptyList())
         val found = mutableListOf<String>()
         var done = false

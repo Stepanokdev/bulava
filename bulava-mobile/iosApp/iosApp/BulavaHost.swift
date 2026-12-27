@@ -2,6 +2,7 @@ import UIKit
 import WebKit
 import Network
 import PhotosUI
+import SafariServices
 import Security
 import UniformTypeIdentifiers
 import UserNotifications
@@ -27,7 +28,41 @@ final class BulavaHost: NSObject, IosHost {
     // MARK: The link
 
     func openSocket(url: String, pin: String, listener: TransportListener) -> IosSocket {
-        PinnedSocket(url: url, pin: pin, listener: listener)
+        // A name is the relay's; at home the Mac is dialled by its address.
+        if let target = URL(string: url), let host = target.host(), IPv4Address(host) == nil, !host.contains(":") {
+            return RelaySocket(url: target, host: host, pin: pin, listener: listener)
+        }
+        return PinnedSocket(url: url, pin: pin, listener: listener)
+    }
+
+    private var paths: NWPathMonitor?
+
+    /// Wi-Fi to LTE and back. The first report is about the network the phone is already on.
+    func watchNetwork(onChange: @escaping () -> Void) {
+        let monitor = NWPathMonitor()
+        var last: String?
+        monitor.pathUpdateHandler = { path in
+            let now = path.status == .satisfied
+                ? path.availableInterfaces.map(\.name).joined(separator: ",") + "|" + path.gateways.map { "\($0)" }.joined(separator: ",")
+                : ""
+            defer { last = now }
+            if let last, last != now, !now.isEmpty { onChange() }
+        }
+        monitor.start(queue: .main)
+        paths = monitor
+    }
+
+    func hasInternet() -> Bool { paths.map { $0.currentPath.status == .satisfied } ?? true }
+
+    func ask(url: String, headers: [String: String], onAnswer: @escaping (KotlinInt, String) -> Void) {
+        guard let target = URL(string: url) else { onAnswer(0, ""); return }
+        var request = URLRequest(url: target, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 10)
+        headers.forEach { request.setValue($1, forHTTPHeaderField: $0) }
+        URLSession.shared.dataTask(with: request) { data, response, _ in
+            let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+            let body = data.flatMap { String(data: $0, encoding: .utf8) } ?? ""
+            DispatchQueue.main.async { onAnswer(KotlinInt(int: Int32(status)), body) }
+        }.resume()
     }
 
     // MARK: Keychain
@@ -199,6 +234,11 @@ final class BulavaHost: NSObject, IosHost {
     func openURL(url: String) {
         guard let target = URL(string: url) else { return }
         UIApplication.shared.open(target)
+    }
+
+    func openPage(url: String) {
+        guard let target = URL(string: url) else { return }
+        Self.top()?.present(SFSafariViewController(url: target), animated: true)
     }
 
     func openSettings() {

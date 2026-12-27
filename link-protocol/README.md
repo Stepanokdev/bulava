@@ -23,16 +23,73 @@ implementations of what is written here, and the tests on both sides read the sa
 - **The phone trusts one key.** The pairing code carries the SHA-256 of the certificate's
   SubjectPublicKeyInfo (base64url, no padding). The phone checks it inside the TLS handshake and
   sends nothing to a server that does not match. No certificate authority is consulted.
-- **Local network only.** The listener refuses cellular and "other" interfaces (VPN tunnels), and a
+- **Two doors.** The one on the local network lets nobody in from outside it: that listener refuses cellular and "other" interfaces (VPN tunnels), and a
   peer whose address is not private IPv4 (RFC 1918), link-local, loopback or IPv6 unique-local is
   dropped before anything is read. Carrier-grade NAT space (`100.64/10`, where VPN overlays live) is
-  refused. Nothing of the work travels through bulava.app or any other server; the one exception
-  is an iPhone's wake-up, which carries a device token and no content (see below).
+  refused. A phone on another network comes through the other door, below. Besides that, the only
+  thing that leaves the local network is an iPhone's wake-up, which carries a device token and no
+  content (see below).
 - **Found again by Bonjour.** The Mac advertises `_bulava-link._tcp` with TXT `id=<desktopID>` and
   `v=<protocol>`. A phone that cannot reach the addresses it remembers browses for that id.
 - **Listening only when needed.** The Mac opens the port once a phone is paired, or when the pairing
   panel is opened. A Mac that never met a phone never listens (and never asks for Local Network
   access). The XCTest host never listens unless a test asks for it.
+
+## From another network
+
+A Mac behind a router cannot be called, so both ends call the **link relay**
+(`bulava-mobile/link-relay`, `wss://bulava-link.stepanok.com`; `BulavaLinkRelayURL` in the app's
+defaults or `BULAVA_LINK_RELAY` names another).
+
+- **The route** is 26 characters: the lowercase base32 of `SHA256("bulava-route-v1\n" + pin)`, cut to
+  length. Pin `AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8` gives `56zxghgia7mfaug5lwtol7uppq`. The Mac is then
+  `<route>.<zone>:443`.
+- **The Mac's line.** It opens `/v1/mac`, is sent `{"type":"challenge","nonce"}`, and answers
+  `{"type":"register","key","signature"}`: its public key (x963, base64) and an ECDSA P-256 signature
+  (DER, base64) of `bulava-link-register-v1\n<relay host>\n<nonce>`. The relay works the route out from
+  the key and answers `{"type":"ready","host","port"}`. The newest line for a route wins; the older one
+  is told `replaced`. The line is pinged both ways and made again after a loss, a wake or a change of
+  network.
+- **A phone** opens an ordinary TLS connection to `<route>.<zone>` and speaks the protocol of this
+  page. The relay reads the server name from the handshake, tells the Mac
+  `{"type":"incoming","id","peer"}`, and the Mac picks up at `/v1/stream/<id>` and joins the bytes to a
+  listener of its own on the loopback. **TLS ends on the Mac**, under the pinned key: the relay carries
+  ciphertext, and one that led elsewhere fails the pin before `hello`. `peer` is a tag for the phone's
+  address, good for counting failed attempts and nothing else.
+- **Who may use it.** Off until the Mac allows it: `home.remote.state` is `on`, `off`, or `ask` on a Mac
+  that had phones before this existed. `remote.set` (`remote`) changes it. Off tells
+  the phones that came by it first (the event `remote`, `{"state":"off"}`), then closes the line and their
+  sessions, so a phone far from home knows why it was let go. A Mac without `remote` in its
+  capabilities is shown no switch.
+- **The phone** learns the address from the code (`r`) or from `home.remote`, dials the addresses at home
+  first, 250 ms apart, and the relay after 400 ms, all side by side; `hello` goes to the first that
+  opens. Connected through the relay, it looks for the Mac at home again after a change of network
+  and moves over. `ping` (any answer will do) tells a connection that survived such a change from a dead
+  one.
+- **A slow network.** `hello.features` says what the phone can do, and the Mac uses it only on this
+  way (`frames.packed`). `deflate`: a frame of 512 bytes or more travels as raw DEFLATE in a binary
+  message, both ways. `ack`: the phone answers every frame after the handshake with
+  `{"type":"ack","count":<frames so far>}`, and the Mac sends its next `home`, `chat` or `chat.delta` only
+  while less than 32 KB and four frames are unanswered. What waits is replaced by what is newer, so a
+  slow phone gets the latest state and no backlog; answers to requests never wait, and leave before
+  the state the request changed. Nothing answered
+  for 90 seconds closes the session. `home` goes out at most every two seconds, or once a minute with
+  the app off screen, unless a request, a finished piece of work or the counts changed; an open chat
+  is not sent to an app off screen.
+- **Files** go in pieces the phone sizes by how long the last one took. An upload the connection
+  dropped under is kept ten minutes: `upload.status` says how much is here (`-1`: all of it, finished),
+  and `upload.finish` may be asked twice (`upload.resume`).
+- **Shared files** (`files.away`). The Mac's share server stays on its home network. `file.open` also
+  answers `path` (`/s/<key>/…`), and `share.fetch` answers what that server would, by the same rules
+  (`ShareHTTP`), a piece at a time: `{target, method, from?, range?, accept?, gzip?, offset, length}` →
+  `{status, headers, data, total, version}`. `offset` counts within the answer's body, `version` changes
+  with the file, and nothing is remembered between pieces. The phone's browser asks the app on
+  127.0.0.1 (`FileDoor.kt`), which passes it on; an iPhone shows the page inside the app, since behind
+  another one it would be put to sleep. A `phone-link` address in a text goes the same way.
+- **`GET /v1/status`** with the pin in `X-Bulava-Pin` answers `{"online","lastSeenMs"}`. A phone that cannot
+  reach its Mac asks it, and says which of these it is: no internet on the phone, the relay not
+  answering (anything but that JSON counts: the proxy before it answers 404 while it is down), the Mac
+  not on the line and since when, or the way in turned off.
 
 ## Pairing
 
@@ -42,7 +99,8 @@ The phone icon in the Mac's toolbar opens a panel with a QR code. It encodes
 https://bulava.app/pair#<base64url(JSON)>
 ```
 
-with `{"v":1,"n":macName,"k":pin,"p":port,"h":[hosts…],"t":token}`. It is kept short because every
+with `{"v":1,"n":macName,"k":pin,"p":port,"h":[hosts…],"t":token,"r":"<route>.<zone>"}` (`r` only when the
+Mac may be reached from another network; with `:port` when that is not 443). It is kept short because every
 character makes the code denser on screen; the desktop id is not in it (it is the first 22
 characters of `k`).
 The fragment never reaches a server, so scanning the code with the phone's own camera opens the
@@ -74,7 +132,8 @@ codes: `pairing_expired`, `pairing_used`, `unauthorized` (bad secret), `revoked`
 Mac's version so the phone can say which side to update, and — from a Mac that has read it —
 `phoneApps`, the newest phone app (below), so a phone too old can name the version to get and
 where. Five failed handshakes from one address within a minute close further attempts from it for
-that minute.
+that minute; through the relay it is twenty for one `peer`, and strangers who say nothing make room
+for the next caller.
 
 ## After the handshake
 
@@ -110,6 +169,10 @@ safe to show.
 | `context.diff` | `ref` (from a change `context.get` sent) | `{text}` |
 | `skills.get` | `productID`?, `full`? | skills and MCP servers; `full` counts use in the transcripts |
 | `push.register` | `token` (hex), `environment` (`development` \| `production`), `seal`? (32 bytes, base64), `kinds`? | empty; an iPhone's APNs token, the key its Lock Screen reads names with, and the pushes it has words for |
+| `ping` | — | empty |
+| `upload.status` | `uploadID` | `{received}` |
+| `share.fetch` | `target`, `method`, `offset`, `length`, … | a piece of a shared file, above |
+| `remote.set` | `on` | empty; the way in from other networks, on or off (`remote`) |
 | `presence.set` | `foreground` | empty; whether the app is on screen |
 | `activity.register` | `kind` (`start` \| `update`), `token` (hex, or empty to forget), `environment` | empty; an iPhone's Live Activity tokens |
 | `device.forget` | — | empty; the Mac removes this phone |
@@ -378,6 +441,12 @@ settings.
 - `BULAVA_LINK_HARNESS_PORT=0` takes any free port — the Mac's own Bulava may hold the usual one.
 - `BULAVA_LINK_HARNESS_REPORT=<report.html>` adds a chat whose report is that file, pictures beside
   it: a long one is how the phone's PDF is tried.
+- `BULAVA_LINK_HARNESS_ACCESS=ask` (or `off`) starts it as a Mac that has not said yet whether phones may
+  come from other networks.
+- `BULAVA_LINK_HARNESS_FILES=<folder>` adds a chat whose answer names what is in its `artifacts/` and
+  links to the first of it as `phone-link` would.
+- `BULAVA_LINK_HARNESS_AWAY=1` with `BULAVA_LINK_RELAY=wss://bulava-link.stepanok.com` answers nobody on
+  the local network: the phone in your hand is in another city, and the relay is the only way.
 - "ask to commit" stops the message on uncommitted work (the engine's exit 77) and "task asks to
   commit" does the same to a new task — the Mac's commit sheet and its task dialog, on the phone.
 - "start work" and "finish work" also carry the chat they were sent in through working and its

@@ -425,6 +425,11 @@ nonisolated struct AppSettings: Codable, Equatable {
     /// night shift on a Mac that dozes off after twenty minutes is a night shift of twenty minutes.
     var keepAwakeWhileWorking: Bool = true
 
+    /// Whether a Mac on mains power is kept from idle sleep for a phone that may call from another
+    /// network. An idle Mac dozes off after some minutes, and then there is nobody to answer in the
+    /// street. Never on a battery.
+    var keepAwakeForPhone: Bool = true
+
     /// Whether Bulava opens what agents share — and what is tapped in a chat — to the phone over
     /// the home Wi-Fi (`ShareCenter`). Off, the share server is stopped and no link answers.
     var shareLinksEnabled: Bool = true
@@ -677,6 +682,7 @@ nonisolated extension AppSettings {
         workersMayDriveApps = (try? c.decodeIfPresent(Bool.self,
                                                       forKey: .workersMayDriveApps)) ?? true
         keepAwakeWhileWorking = (try? c.decodeIfPresent(Bool.self, forKey: .keepAwakeWhileWorking)) ?? true
+        keepAwakeForPhone = (try? c.decodeIfPresent(Bool.self, forKey: .keepAwakeForPhone)) ?? true
         shareLinksEnabled = (try? c.decodeIfPresent(Bool.self, forKey: .shareLinksEnabled)) ?? true
         accountBrowserEnabled = (try? c.decodeIfPresent(Bool.self, forKey: .accountBrowserEnabled)) ?? true
         autoRepair = (try? c.decodeIfPresent(Bool.self, forKey: .autoRepair)) ?? true

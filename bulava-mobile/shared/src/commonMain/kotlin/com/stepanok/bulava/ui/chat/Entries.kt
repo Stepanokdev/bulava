@@ -507,7 +507,7 @@ private fun FileChip(file: FileRef, ctx: ChatContext) {
         Modifier.widthIn(max = 300.dp).clip(RoundedCornerShape(Metrics.radiusControl)).border(1.dp, c.line, RoundedCornerShape(Metrics.radiusControl))
             .then(
                 when (val tap = FileTap.of(file, ctx.controller.can("files.open"))) {
-                    is FileTap.Web -> Modifier.systemClickable(role = Role.Button) { ctx.controller.platform.openUrl(tap.url) }
+                    is FileTap.Web -> Modifier.systemClickable(role = Role.Button) { ctx.controller.openLink(tap.url) }
                     is FileTap.Shared -> Modifier.systemClickable(role = Role.Button) { ctx.controller.openFile(tap.ref) }
                     is FileTap.Picture -> Modifier.systemClickable(role = Role.Image) { ctx.onOpenImage(tap.ref, tap.name) }
                     is FileTap.Report -> Modifier.systemClickable(role = Role.Button) { ctx.onOpenReport(tap.target, tap.name) }

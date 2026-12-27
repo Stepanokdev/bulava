@@ -38,22 +38,45 @@ nonisolated final class PhoneLinkLiveHarness: XCTestCase {
         }
 
         let model = AppModel()
+        // `BULAVA_LINK_HARNESS_ACCESS=ask` is a Mac whose phones were paired before there was a way
+        // from other networks: it asks. `off` is one that said no.
+        if let access = env["BULAVA_LINK_HARNESS_ACCESS"], !access.isEmpty {
+            let folder = dir.appendingPathComponent("mobile-link")
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            try Data("{\"access\":\"\(access)\"}".utf8).write(to: folder.appendingPathComponent("remote.json"))
+        }
+        // `BULAVA_LINK_HARNESS_LANGUAGE=uk`: the Mac's interface language, which the phone speaks too.
+        if let language = env["BULAVA_LINK_HARNESS_LANGUAGE"].flatMap(AppLanguage.init(rawValue:)) {
+            model.settings.interfaceLanguage = language
+        }
         let link = MobileLink(root: dir.appendingPathComponent("mobile-link"))
         // `BULAVA_LINK_HARNESS_PORT=0` takes any free port: the Mac's own Bulava may hold the usual one.
         if let port = env["BULAVA_LINK_HARNESS_PORT"].flatMap(UInt16.init) { link.preferredPort = port }
+        // `BULAVA_LINK_HARNESS_AWAY=1` answers nobody on the local network, as if the phone were in
+        // another city: with `BULAVA_LINK_RELAY` naming a relay, only the way through it is left.
+        link.answersAtHome = env["BULAVA_LINK_HARNESS_AWAY"] != "1"
         link.attach(model, allowInTests: true)
         seed(model)
+
+        if let folder = env["BULAVA_LINK_HARNESS_FILES"] { await offer(folder, model) }
 
         _ = link.beginPairing()
         for _ in 0..<100 {
             if case .listening = link.serverState { break }
             try await Task.sleep(for: .milliseconds(50))
         }
+        if link.linkRelayURL != nil {
+            for _ in 0..<200 {
+                if case .online(let host, _) = link.relayState { print("REACHABLE \(host)"); break }
+                try await Task.sleep(for: .milliseconds(50))
+            }
+        }
         let url = try XCTUnwrap(link.pairingPayload?.url)
         if let out = env["BULAVA_LINK_HARNESS_OUT"] {
             try url.write(toFile: out, atomically: true, encoding: .utf8)
         }
         print("PAIRING \(url)")
+        var offered = url
 
         var answered: Set<UUID> = Set(model.conversations.entries.map(\.id))
         let end = Date().addingTimeInterval(seconds)
@@ -65,11 +88,11 @@ nonisolated final class PhoneLinkLiveHarness: XCTestCase {
             if ticks % 5 == 0 { await model.refresh() }
             // A code lasts five minutes and is spent by the first phone; a fresh one is always open,
             // so a second phone — or the same one after a reinstall — can pair too.
-            if link.pairingPayload == nil {
-                _ = link.beginPairing()
-                if let out = env["BULAVA_LINK_HARNESS_OUT"], let fresh = link.pairingPayload?.url {
-                    try? fresh.write(toFile: out, atomically: true, encoding: .utf8)
-                }
+            // The Mac also makes a new one when its address on the internet changes.
+            if link.pairingPayload == nil { _ = link.beginPairing() }
+            if let out = env["BULAVA_LINK_HARNESS_OUT"], let fresh = link.pairingPayload?.url, fresh != offered {
+                offered = fresh
+                try? fresh.write(toFile: out, atomically: true, encoding: .utf8)
             }
             for entry in model.conversations.entries where entry.kind == .user && !answered.contains(entry.id) {
                 answered.insert(entry.id)
@@ -77,6 +100,30 @@ nonisolated final class PhoneLinkLiveHarness: XCTestCase {
             }
         }
         link.shutdown()
+    }
+
+    /// `BULAVA_LINK_HARNESS_FILES=<folder>`: a chat whose answer names everything in that folder's
+    /// `artifacts/`, and gives the address of the first as an agent's `phone-link` would.
+    @MainActor
+    private func offer(_ folder: String, _ model: AppModel) async {
+        let artifacts = URL(fileURLWithPath: folder).appendingPathComponent("artifacts")
+        let names = ((try? FileManager.default.contentsOfDirectory(atPath: artifacts.path)) ?? []).filter { !$0.hasPrefix(".") }.sorted()
+        let product = model.products.add(name: "Files")
+        let project = model.projects.add(path: folder)
+        model.products.addResource(ProductResource(name: "project", kind: .folder, access: .workspace, projectID: project.id), to: product.id)
+        let chat = model.conversations.newChat(for: product.id)
+        model.conversations.rename(chat.id, to: "What was made")
+        var text = "Ready: " + names.map { "`artifacts/\($0)`" }.joined(separator: ", ") + "."
+        model.shares.server.preferredPort = 0
+        if let first = names.first, case .success(let link) = await model.shares.share(artifacts.appendingPathComponent(first),
+                                                                                       within: [URL(fileURLWithPath: folder)]),
+           let url = model.shares.urls(for: link).first {
+            text += "\n\n[Open it on the phone](\(url.absoluteString))"
+        }
+        var answer = ConversationEntry(productID: product.id, kind: .foreman, text: text)
+        answer.chatID = chat.id
+        answer.blocks = [.markdown(id: "files", text)]
+        model.conversations.append(answer)
     }
 
     @MainActor

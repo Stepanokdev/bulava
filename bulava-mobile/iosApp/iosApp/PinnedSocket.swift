@@ -44,6 +44,9 @@ final class PinnedSocket: NSObject, IosSocket, URLSessionWebSocketDelegate, @unc
         return true
     }
 
+    /// Frames are packed only on the way through the relay (`RelaySocket`).
+    func sendPacked(text: String) -> Bool { send(text: text) }
+
     func close() {
         lock.lock(); closing = true; lock.unlock()
         task?.cancel(with: .normalClosure, reason: nil)

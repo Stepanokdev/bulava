@@ -5,6 +5,7 @@ import com.stepanok.bulava.link.Attention
 import com.stepanok.bulava.link.CallResult
 import com.stepanok.bulava.link.ChatDelta
 import com.stepanok.bulava.link.ChatGone
+import com.stepanok.bulava.link.FileDoor
 import com.stepanok.bulava.link.FileOpen
 import com.stepanok.bulava.link.ChatState
 import com.stepanok.bulava.link.Entry
@@ -26,8 +27,13 @@ import com.stepanok.bulava.platform.NotificationButton
 import com.stepanok.bulava.platform.PhoneNotification
 import com.stepanok.bulava.platform.PickedFile
 import com.stepanok.bulava.platform.PlatformServices
+import com.stepanok.bulava.resources.Res
+import com.stepanok.bulava.resources.file_offline_body
+import com.stepanok.bulava.resources.status_offline
+import org.jetbrains.compose.resources.getString
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -162,7 +168,7 @@ class AppController(
     val notices: SharedFlow<Notice> = _notices
 
     data class Notice(val kind: Kind, val code: String? = null, val message: String? = null) {
-        enum class Kind { Stale, Failed, Offline, NotOnPhone, TooLarge, Copied, PdfFailed, DecisionsSent }
+        enum class Kind { Stale, Failed, Offline, NotOnPhone, TooLarge, Copied, PdfFailed, PageFailed, DecisionsSent }
     }
 
     /**
@@ -277,6 +283,10 @@ class AppController(
             val changed = field != value
             field = value
             if (changed) tellPresence()
+            if (value && awakeForPage) {
+                awakeForPage = false
+                platform.keepLinkAlive(platform.prefs.get(KEEP_ALIVE) != "off", link.paired?.name ?: "")
+            }
         }
 
     private fun tellPresence() {
@@ -376,7 +386,7 @@ class AppController(
     private fun handleEvent(event: String?, data: JsonElement?) {
         data ?: return
         when (event) {
-            "home" -> decode<Home>(data)?.let { adoptHome(it) }
+            "home" -> decode<Home>(data)?.let { link.learn(it.remote); adoptHome(it) }
             "chat" -> decode<ChatState>(data)?.let { adoptChat(it) }
             "chat.delta" -> decode<ChatDelta>(data)?.let { applyDelta(it) }
             "chat.gone" -> decode<ChatGone>(data)?.let { gone ->
@@ -522,7 +532,7 @@ class AppController(
     suspend fun respondFromNotification(notificationID: String, actionID: String, text: String?): Pair<Reply, String?> {
         val before = homeCount.value
         link.connect()
-        val connected = withTimeoutOrNull(12_000) { link.state.first { it is LinkState.Connected } } != null
+        val connected = withTimeoutOrNull(18_000) { link.state.first { it is LinkState.Connected } } != null
         if (!connected) return Reply.Unreachable to null
         if (!homeSinceConnect) withTimeoutOrNull(8_000) { homeCount.first { it > before } }
         val r = link.call("action.invoke", buildJsonObject {
@@ -568,6 +578,24 @@ class AppController(
     fun setBusyChat(on: Boolean) {
         platform.prefs.put(BUSY_CHAT, if (on) "on" else "off")
         _busyChat.value = on
+    }
+
+    /**
+     * Whether phones may reach the Mac from other networks: "on", "off", or "ask" while nobody has
+     * said. Null when there is nothing to choose — an older Mac, or none connected.
+     */
+    fun awayAccess(home: Home?, link: LinkState): String? =
+        home?.remote?.state?.takeIf { link is LinkState.Connected && "remote" in link.capabilities && it in setOf("on", "off", "ask") }
+
+    /** The same switch as in the Mac's phone panel. */
+    fun setAwayAccess(on: Boolean) {
+        scope.launch {
+            when (val result = link.call("remote.set", buildJsonObject { put("on", on) })) {
+                is CallResult.Failed -> _notices.emit(noticeFor(result.error))
+                // Shown at once; the Mac's own picture follows with the address.
+                is CallResult.Ok -> _home.value = _home.value?.let { it.copy(remote = com.stepanok.bulava.link.Remote(if (on) "on" else "off", it.remote?.host, it.remote?.port)) }
+            }
+        }
     }
 
     /** The switch on, and a Mac that offers it. */
@@ -703,17 +731,34 @@ class AppController(
                 if (item.chatID !in openChats) openChat(item.chatID)
             }
             is CallResult.Failed -> {
+                val lost = result.error.code == ErrorCodes.OFFLINE || result.error.code == ErrorCodes.TIMEOUT
+                if (lost && now() - item.atMs < KEEP_TRYING_MS) {
+                    // The way broke under it, and whether the Mac has it is not known. It is sent
+                    // again by itself — the same message, which the Mac takes once — as soon as
+                    // there is a way (`retryOutbox`), or now when only the answer was late.
+                    if (result.error.code == ErrorCodes.TIMEOUT) scope.launch { retryOne(item.entryID) }
+                    return
+                }
                 replaceOutgoing(item.copy(failed = true, reason = result.error.code))
                 report(result)
             }
         }
     }
 
+    private suspend fun retryOne(entryID: String) {
+        link.checkAlive()
+        delay(2_000)
+        if (!link.isConnected) return // `retryOutbox` has it from here.
+        _outbox.value.firstOrNull { it.entryID == entryID && !it.failed }?.let { deliver(it) }
+    }
+
     private suspend fun retryOutbox() {
         for (item in _outbox.value) {
             // Only the ones that were in flight when the link dropped. A message marked "not sent"
             // waits for the person to press "send again" — it might no longer be what they want.
-            if (!item.failed) deliver(item)
+            if (item.failed) continue
+            if (now() - item.atMs < KEEP_TRYING_MS) deliver(item)
+            else replaceOutgoing(item.copy(failed = true, reason = ErrorCodes.OFFLINE))
         }
     }
 
@@ -766,20 +811,47 @@ class AppController(
     internal suspend fun uploadBytes(name: String, kind: String, bytes: ByteArray): Pair<FileRef?, LinkError?> {
         val begun = link.call("upload.begin", args("name" to name, "kind" to kind, "size" to bytes.size))
         val started = result<UploadStarted>(begun) ?: return null to failure(begun)
+        val id = started.uploadID
+        val step = PieceSize(started.chunkSize.coerceIn(PieceSize.SMALLEST, PieceSize.LARGEST), link.isAway, now)
         var offset = 0
-        val step = started.chunkSize.coerceIn(16 * 1024, 512 * 1024)
-        while (offset < bytes.size) {
-            val end = minOf(bytes.size, offset + step)
-            val chunk = Base64.encode(bytes, offset, end)
-            val r = link.call("upload.chunk", args("uploadID" to started.uploadID, "offset" to offset, "data" to chunk))
-            if (r is CallResult.Failed) {
-                link.call("upload.cancel", args("uploadID" to started.uploadID))
+        while (true) {
+            val r = if (offset < bytes.size) {
+                val end = minOf(bytes.size, offset + step.size)
+                val chunk = Base64.encode(bytes, offset, end)
+                step.timed { link.call("upload.chunk", args("uploadID" to id, "offset" to offset, "data" to chunk)) }
+                    .also { if (it is CallResult.Ok) offset = end }
+            } else {
+                val done = link.call("upload.finish", args("uploadID" to id))
+                result<FileRef>(done)?.let { return it to null }
+                done
+            }
+            if (r !is CallResult.Failed) continue
+            // The way broke, not the file: when there is one again, on from what the Mac has.
+            offset = resumeUpload(id, r.error, bytes.size) ?: run {
+                link.call("upload.cancel", args("uploadID" to id))
                 return null to r.error
             }
-            offset = end
         }
-        val done = link.call("upload.finish", args("uploadID" to started.uploadID))
-        return result<FileRef>(done)?.let { it to null } ?: (null to failure(done))
+    }
+
+    /** Where to go on with an upload the connection dropped under, or null when there is nothing to go on with. */
+    private suspend fun resumeUpload(id: String, error: LinkError, size: Int): Int? {
+        if (error.code != ErrorCodes.OFFLINE && error.code != ErrorCodes.TIMEOUT) return null
+        if (!can("upload.resume")) return null
+        val until = now() + KEEP_TRYING_MS
+        while (now() < until) {
+            if (!link.waitConnected(until - now())) return null
+            when (val r = link.call("upload.status", args("uploadID" to id))) {
+                is CallResult.Ok -> {
+                    val received = result<com.stepanok.bulava.link.UploadProgress>(r)?.received ?: return null
+                    return if (received < 0) size else received.toInt().coerceIn(0, size)
+                }
+                is CallResult.Failed ->
+                    if (r.error.code != ErrorCodes.OFFLINE && r.error.code != ErrorCodes.TIMEOUT) return null
+            }
+            delay(500)
+        }
+        return null
     }
 
     private fun failure(r: CallResult): LinkError = (r as? CallResult.Failed)?.error ?: LinkError(ErrorCodes.OFFLINE, "")
@@ -787,16 +859,30 @@ class AppController(
     /** Reads a file the Mac mentioned, all of it, chunk by chunk. */
     suspend fun readFile(ref: String, limit: Long = 40L * 1024 * 1024): ByteArray? {
         var offset = 0L
-        var out = ByteArray(0)
+        val pieces = mutableListOf<ByteArray>()
+        val step = PieceSize(PieceSize.LARGEST, link.isAway, now)
+        var drops = 0
         while (true) {
-            val chunk = result<FileChunk>(link.call("file.read", args("ref" to ref, "offset" to offset, "length" to 512 * 1024)))
-                ?: return null
+            val r = step.timed { link.call("file.read", args("ref" to ref, "offset" to offset, "length" to step.size)) }
+            if (r is CallResult.Failed) {
+                val lost = r.error.code == ErrorCodes.OFFLINE || r.error.code == ErrorCodes.TIMEOUT ||
+                    // A new connection knows a file once the chat it is in has been sent again.
+                    (drops > 0 && r.error.code == ErrorCodes.NOT_FOUND)
+                if (!lost || ++drops > 5 || !link.waitConnected(60_000)) return null
+                delay(1_500)
+                continue
+            }
+            val chunk = result<FileChunk>(r) ?: return null
             if (chunk.total > limit) return null
             val bytes = Base64.decode(chunk.data)
-            out += bytes
+            pieces += bytes
             offset += bytes.size
-            if (bytes.isEmpty() || offset >= chunk.total) return out
+            if (bytes.isEmpty() || offset >= chunk.total) break
         }
+        val out = ByteArray(pieces.sumOf { it.size })
+        var at = 0
+        for (piece in pieces) { piece.copyInto(out, at); at += piece.size }
+        return out
     }
 
     // MARK: Buttons from the Mac
@@ -878,9 +964,38 @@ class AppController(
         scope.launch {
             val answer = link.call("file.open", args("ref" to ref), 30_000)
             val opened = result<FileOpen>(answer)
-            if (opened != null && opened.url.isNotBlank()) platform.openUrl(opened.url) else report(answer)
+            when {
+                opened == null -> report(answer)
+                opened.path != null && throughLink() -> openThroughLink(opened.path)
+                opened.url.isNotBlank() -> platform.openUrl(opened.url)
+                else -> report(answer)
+            }
         }
     }
+
+    /** A link in a text. One the Mac made for its home network leads nowhere from another one, except over the link. */
+    fun openLink(url: String) {
+        val path = FileDoor.sharedPath(url)
+        if (path != null && throughLink()) scope.launch { openThroughLink(path) } else platform.openUrl(url)
+    }
+
+    private val files = FileDoor(platform, link, scope, now) { name ->
+        getString(Res.string.status_offline, name) to getString(Res.string.file_offline_body)
+    }
+
+    private fun throughLink() = (link.isAway || !link.isConnected) && can("files.away")
+
+    private suspend fun openThroughLink(path: String) {
+        // The home address would only hang here: better to say so.
+        val address = files.address(path) ?: return say(Notice(Notice.Kind.PageFailed))
+        if (platform.openPage(address) && platform.prefs.get(KEEP_ALIVE) == "off") {
+            // The browser covers the app, which feeds it: kept awake until he is back.
+            awakeForPage = true
+            platform.keepLinkAlive(true, link.paired?.name ?: "")
+        }
+    }
+
+    private var awakeForPage = false
 
     // MARK: Decisions
 
@@ -958,6 +1073,7 @@ class AppController(
     fun forget() {
         scope.launch {
             link.forget()
+            files.close()
             dictation.clear()
             _drafts.value = emptyMap()
             _outbox.value = emptyList()
@@ -1005,6 +1121,9 @@ class AppController(
     private fun loadCachedHome(): Home? = load(HOME, Home.serializer())
 
     companion object {
+        /** How long something under way is carried over a break in the connection before he is asked. */
+        private const val KEEP_TRYING_MS = 10 * 60_000L
+
         /**
          * The newest thing a push of kind [about] is about: a question or request in its chat, the
          * Mac's setup in the settings, a report in its chat or its product's details, a chat whose

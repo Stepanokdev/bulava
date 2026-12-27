@@ -32,12 +32,18 @@ interface IosHost {
     fun notificationsAllowed(): Boolean
     fun requestNotifications()
     fun openURL(url: String)
+    /** Over the app rather than in Safari: the app serves the page and has to stay awake. */
+    fun openPage(url: String)
     fun openSettings()
     fun scanCode(onResult: (String?) -> Unit)
     /** Calls back with a path to a copy of the picked file, and its name. */
     fun pickImage(onResult: (String?, String?) -> Unit)
     fun pickFile(onResult: (String?, String?) -> Unit)
     fun browse(desktopID: String, onFound: (List<String>) -> Unit)
+    fun watchNetwork(onChange: () -> Unit)
+    fun hasInternet(): Boolean
+    /** Calls back with the status and the body, or with 0 when nobody answered. */
+    fun ask(url: String, headers: Map<String, String>, onAnswer: (Int, String) -> Unit)
     /** Asks iOS to wake the app now and then to check for requests. */
     fun scheduleRefresh(active: Boolean)
 
@@ -137,6 +143,7 @@ private class IosVoice(private val host: IosHost) : VoiceRecorder {
 
 interface IosSocket {
     fun send(text: String): Boolean
+    fun sendPacked(text: String): Boolean
     fun close()
 }
 
@@ -157,6 +164,7 @@ class IosPlatform(private val host: IosHost) : PlatformServices {
             socket = host.openSocket(url, pin, listener)
         }
         override fun send(text: String): Boolean = socket?.send(text) ?: false
+        override fun sendPacked(text: String): Boolean = socket?.sendPacked(text) ?: false
         override fun close() { socket?.close() }
     }
 
@@ -180,10 +188,20 @@ class IosPlatform(private val host: IosHost) : PlatformServices {
     }
 
     override fun openUrl(url: String) = host.openURL(url)
+    override fun openPage(url: String): Boolean { host.openPage(url); return false }
+    override suspend fun openLocalDoor(port: Int): LocalDoor? = SocketDoor.open(port)
     override fun scanCode(onResult: (String?) -> Unit) = host.scanCode(onResult)
     override fun pickImage(onResult: (PickedFile?) -> Unit) = host.pickImage { path, name -> onResult(read(path, name, "image")) }
     override fun pickFile(onResult: (PickedFile?) -> Unit) = host.pickFile { path, name -> onResult(read(path, name, null)) }
     override fun discover(desktopID: String, onFound: (List<String>) -> Unit) = host.browse(desktopID, onFound)
+    override fun watchNetwork(onChange: () -> Unit) = host.watchNetwork(onChange)
+    override fun hasInternet() = host.hasInternet()
+    override suspend fun ask(url: String, headers: Map<String, String>): WebAnswer? =
+        kotlinx.coroutines.suspendCancellableCoroutine { waiting ->
+            host.ask(url, headers) { status, body ->
+                if (waiting.isActive) waiting.resumeWith(Result.success(if (status == 0) null else WebAnswer(status, body)))
+            }
+        }
     override fun keepLinkAlive(active: Boolean, macName: String) = host.scheduleRefresh(active)
     override fun notificationsAllowed() = host.notificationsAllowed()
     override fun requestNotifications() = host.requestNotifications()

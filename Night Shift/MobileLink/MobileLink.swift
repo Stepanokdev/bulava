@@ -38,6 +38,22 @@ final class MobileLink {
     private(set) var serverState: LinkServer.State = .stopped
     private(set) var sessions: [LinkSession] = []
 
+    // MARK: From another network
+
+    enum RemoteAccess: String, Codable {
+        case on, off
+        /// Phones were paired while the link was promised to stay on the home network. That promise
+        /// is not changed for anybody behind their back: it stays so until they say otherwise, here
+        /// or on the phone.
+        case ask
+    }
+
+    private(set) var remoteAccess: RemoteAccess = .ask
+    /// Whether the line to the relay is up. What the panel says about it is read from here.
+    private(set) var relayState: LinkRelay.State = .off
+    /// Where this Mac was last registered at the relay.
+    private var remoteAddress: (host: String, port: Int)?
+
     /// The code on screen while the pairing panel is open.
     private(set) var pairingPayload: PairingPayload?
 
@@ -55,11 +71,20 @@ final class MobileLink {
     private let root: URL
     private var identity: LinkIdentity?
     private let server = LinkServer()
+    /// The door for phones on other networks, on the loopback, and the line that brings them to it.
+    private let relayDoor = LinkServer(door: .relay)
+    let relay = LinkRelay()
     weak var model: AppModel?
     private let log = Logger(subsystem: "com.stepanok.bulava", category: "mobile-link")
 
     /// Files that arrived from a phone and have not been sent in a message yet, by attachment id.
     private var arrived: [UUID: Attachment] = [:]
+    /// Files a phone was still sending when its connection dropped, by phone. Kept for a while: in a
+    /// lift, or between Wi-Fi and LTE, a photo goes on from where it stopped.
+    private var interrupted: [String: (uploads: [String: LinkUpload], until: Date)] = [:]
+    static let uploadsKept: TimeInterval = 10 * 60
+    /// What an upload became, for a phone that did not hear it had finished and asks again.
+    private var finishedUploads: [String: (file: Attachment, at: Date)] = [:]
     private var failedHandshakes: [String: [Date]] = [:]
     private var refreshScheduled = false
     private var ticker: Task<Void, Never>?
@@ -115,6 +140,10 @@ final class MobileLink {
     var runsLoaded: (() -> Bool)?
     /// A relay address set by a test, in place of the defaults.
     var relayOverride: URL?
+    /// False in a test that stands for a phone far from home: nobody is answered on the local network.
+    var answersAtHome = true
+    /// The same as `relayOverride` for the link relay (`linkRelayURL`).
+    var linkRelayOverride: URL?
     /// What the relay said it takes, and when (`checkRelayFeatures`).
     var relayFeatures: RelayFeatures?
     var relayFeaturesCheckedAt: Date?
@@ -149,7 +178,14 @@ final class MobileLink {
             self?.serverState = state
             self?.refreshPairingIfPortMoved()
         }
-        server.onConnection = { [weak self] connection, peer in self?.connected(connection, peer: peer) }
+        server.onConnection = { [weak self] connection, peer in
+            self?.connected(connection, peer: peer, origin: .localNetwork)
+        }
+        relayDoor.onConnection = { [weak self] connection, _ in self?.connected(connection, peer: "", origin: .relay) }
+        relayDoor.onState = { [weak self] state in self?.relayDoorChanged(state) }
+        relay.onState = { [weak self] state in self?.relayChanged(state) }
+        relay.admits = { [weak self] tag in self?.keepsFailing("relay:" + tag, limit: 20) == false }
+        loadRemoteAccess()
     }
 
     static var isTestHost: Bool {
@@ -173,7 +209,10 @@ final class MobileLink {
 
     func shutdown() {
         for s in sessions { s.close() }
+        dropOldUploads(all: true)
         server.stop()
+        relay.stop()
+        relayDoor.stop()
         ticker?.cancel()
         ticker = nil
         activityHeartbeat?.cancel()
@@ -207,6 +246,7 @@ final class MobileLink {
             serverState = .failed(String(localized: "Bulava could not make its own certificate for the phone link."))
             return
         }
+        updateRelay()
         switch serverState {
         case .listening, .starting: return
         case .stopped, .failed: break
@@ -221,8 +261,139 @@ final class MobileLink {
     private func stopServerIfIdle() {
         guard devices.devices.isEmpty, pairingPayload == nil, sessions.isEmpty, !everPaired else { return }
         server.stop()
+        relay.stop()
+        relayDoor.stop()
         ticker?.cancel()
         ticker = nil
+    }
+
+    // MARK: The way in from other networks
+
+    static let linkRelayDefaultsKey = "BulavaLinkRelayURL"
+    static let defaultLinkRelay = URL(string: "wss://bulava-link.stepanok.com")!
+
+    /// Where the link relay is, if this Mac has one: Bulava's own, or the one `BulavaLinkRelayURL` in
+    /// the app's defaults (`BULAVA_LINK_RELAY` in the environment) names.
+    var linkRelayURL: URL? {
+        if let linkRelayOverride { return linkRelayOverride }
+        let raw = ProcessInfo.processInfo.environment["BULAVA_LINK_RELAY"]
+            ?? UserDefaults.standard.string(forKey: Self.linkRelayDefaultsKey)
+        guard let raw else { return Self.isTestHost ? nil : Self.defaultLinkRelay }
+        guard let url = URL(string: raw), url.scheme == "wss" || (url.scheme == "ws" && url.host() == "127.0.0.1") else { return nil }
+        return url
+    }
+
+    private struct StoredRemote: Codable {
+        var access: RemoteAccess
+        var host: String?
+        var port: Int?
+    }
+    private var remoteFile: URL { root.appendingPathComponent("remote.json") }
+
+    /// A Mac that has never met a phone starts with it on: nobody was promised anything else, and
+    /// the panel says so beside its switch. One that has asks first.
+    private func loadRemoteAccess() {
+        if let data = try? Data(contentsOf: remoteFile), let stored = try? JSONDecoder().decode(StoredRemote.self, from: data) {
+            remoteAccess = stored.access
+            if let host = stored.host, let port = stored.port { remoteAddress = (host, port) }
+        } else {
+            remoteAccess = devices.devices.isEmpty ? .on : .ask
+        }
+    }
+
+    private func saveRemoteAccess() {
+        let stored = StoredRemote(access: remoteAccess, host: remoteAddress?.host, port: remoteAddress?.port)
+        guard let data = try? JSONEncoder().encode(stored) else { return }
+        try? FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        try? data.write(to: remoteFile, options: .atomic)
+    }
+
+    /// The switch, on the Mac or on a paired phone. Off closes every session that came that way as
+    /// soon as the phone has been told why: it would otherwise say the Mac is gone.
+    func setRemoteAccess(_ on: Bool) {
+        let next: RemoteAccess = on ? .on : .off
+        guard next != remoteAccess else { return }
+        remoteAccess = next
+        saveRemoteAccess()
+        if on {
+            updateRelay()
+        } else {
+            for s in sessions where s.origin == .relay { s.send(LinkEvent(event: "remote", data: remote)) }
+            Task { [weak self] in
+                try? await Task.sleep(for: .milliseconds(500))
+                guard let self, self.remoteAccess != .on else { return }
+                self.updateRelay()
+                for s in self.sessions where s.origin == .relay { s.close() }
+            }
+        }
+        model?.updatePower()
+        // The code on screen says where the relay is, or that there is none. It stays the same code,
+        // so a link copied a minute ago still pairs at home.
+        if pairingPayload != nil, let code = devices.pairing { showPairing(code) }
+        scheduleRefresh()
+    }
+
+    /// Brings the door and the line in step with what is wanted: up while phones are answered at
+    /// all and this Mac may be reached from outside, down otherwise.
+    private func updateRelay() {
+        guard remoteAccess == .on, let identity, let url = linkRelayURL else {
+            relay.stop()
+            relayDoor.stop()
+            return
+        }
+        switch relayDoor.state {
+        case .stopped, .failed:
+            relayDoor.start(identity: identity, port: 0, serviceName: "", desktopID: desktopID)
+        case .starting:
+            break
+        case .listening:
+            relay.start(identity: identity, url: url) { [weak self] in self?.relayDoorPort }
+        }
+    }
+
+    /// Where the relay's own door is, while it is open.
+    var relayDoorPort: UInt16? {
+        guard case .listening(let port) = relayDoor.state else { return nil }
+        return port
+    }
+
+    private func relayDoorChanged(_ state: LinkServer.State) {
+        switch state {
+        case .listening: updateRelay()
+        case .failed:
+            // Phones cannot be let in without it; tried again rather than on every failure at once.
+            Task { [weak self] in
+                try? await Task.sleep(for: .seconds(10))
+                guard let self, case .failed = self.relayDoor.state, !self.sessions.isEmpty || self.serverState != .stopped else { return }
+                self.updateRelay()
+            }
+        case .starting, .stopped: break
+        }
+    }
+
+    private func relayChanged(_ state: LinkRelay.State) {
+        relayState = state
+        guard case .online(let host, let port) = state else { return }
+        if remoteAddress?.host != host || remoteAddress?.port != port {
+            remoteAddress = (host, port)
+            saveRemoteAccess()
+            scheduleRefresh()
+        }
+    }
+
+    var remote: RemoteDTO {
+        RemoteDTO(state: remoteAccess.rawValue,
+                  host: remoteAccess == .on ? remoteAddress?.host : nil,
+                  port: remoteAccess == .on ? remoteAddress?.port : nil)
+    }
+
+    /// Where the pairing code sends a phone that is not at home: this Mac's own name at the relay.
+    /// Worked out before the Mac has registered there, so that the code need not wait for it.
+    private var remoteForPairing: String? {
+        guard remoteAccess == .on, let identity, let zone = linkRelayURL?.host() else { return nil }
+        let route = LinkRelay.route(pin: identity.pin)
+        guard let remoteAddress, remoteAddress.host.hasPrefix(route + ".") else { return "\(route).\(zone)" }
+        return remoteAddress.port == 443 ? remoteAddress.host : "\(remoteAddress.host):\(remoteAddress.port)"
     }
 
     // MARK: Pairing
@@ -234,24 +405,30 @@ final class MobileLink {
         // A link handed out a minute ago is still the one to use: drawing a new code would void it.
         if pairingHandedOut, let payload = pairingPayload { return payload }
         startServer()
+        return identity == nil ? nil : showPairing(devices.openPairing())
+    }
+
+    /// Writes down where this Mac is now, around a code that is already open.
+    @discardableResult
+    private func showPairing(_ code: LinkDevices.PairingCode) -> PairingPayload? {
         guard let identity else { return nil }
-        let code = devices.openPairing()
         let port: UInt16
         if case .listening(let p) = serverState { port = p } else { port = preferredPort }
         let hosts = LinkServer.hostCandidates()
         // Kept short: every character makes the code denser and harder to read off a screen. The
         // desktop id is not in it — it is the first 22 characters of the key fingerprint `k`.
-        let body: [String: Any] = [
+        var body: [String: Any] = [
             "v": LinkProtocol.version, "n": desktopName, "k": identity.pin,
             "p": Int(port), "h": hosts, "t": code.token,
         ]
+        if let remoteForPairing { body["r"] = remoteForPairing }
         guard let json = try? JSONSerialization.data(withJSONObject: body, options: [.sortedKeys]) else { return nil }
         let payload = PairingPayload(url: LinkProtocol.pairingPage + "#" + LinkIdentity.base64url(json),
                                      expiresAt: code.expiresAt, hosts: hosts, port: port)
         pairingPayload = payload
         pairingExpiry?.cancel()
         pairingExpiry = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(LinkDevices.pairingLifetime))
+            try? await Task.sleep(for: .seconds(max(0, code.expiresAt.timeIntervalSinceNow)))
             guard let self, !Task.isCancelled, self.pairingPayload == payload else { return }
             self.pairingPayload = nil
             self.devices.closePairing()
@@ -288,16 +465,80 @@ final class MobileLink {
 
     // MARK: Connections
 
-    private func connected(_ connection: NWConnection, peer: String) {
-        let recent = (failedHandshakes[peer] ?? []).filter { Date().timeIntervalSince($0) < 60 }
-        guard recent.count < 5 else {
+    /// Phones from other networks that have not said who they are yet. The relay cannot tell a
+    /// stranger from the owner, so strangers may be among them; past this many the one that has
+    /// been silent longest makes room, and a phone that knows its secret is never the one turned away.
+    static let maximumStrangers = 12
+
+    private func connected(_ connection: NWConnection, peer: String, origin: LinkSession.Origin) {
+        guard origin == .relay ? remoteAccess == .on : answersAtHome else { connection.cancel(); return }
+        guard origin == .relay || !keepsFailing(peer, limit: 5) else {
             log.notice("phone link: \(peer, privacy: .public) is failing to authenticate, refusing for a minute")
             connection.cancel()
             return
         }
-        let session = LinkSession(connection: connection, peer: peer, link: self)
+        if origin == .relay {
+            let strangers = sessions.filter { $0.origin == .relay && $0.phase == .handshaking }
+            if strangers.count >= Self.maximumStrangers { strangers.min { $0.openedAt < $1.openedAt }?.close() }
+        }
+        let session = LinkSession(connection: connection, peer: peer, origin: origin, link: self)
         sessions.append(session)
         session.start()
+    }
+
+    private func keepsFailing(_ peer: String, limit: Int) -> Bool {
+        let recent = (failedHandshakes[peer] ?? []).filter { Date().timeIntervalSince($0) < 60 }
+        failedHandshakes[peer] = recent.isEmpty ? nil : recent
+        return recent.count >= limit
+    }
+
+    /// Whom failed attempts are counted against: the address at home, the relay's tag for the
+    /// phone from outside — never the relay itself, or one stranger would lock out everybody.
+    private func countedAs(_ session: LinkSession) -> String? {
+        guard session.origin == .relay else { return session.peer }
+        return session.peerPort.flatMap { relay.tag(from: $0) }.map { "relay:" + $0 }
+    }
+
+    /// Leaves a dropped phone's half-sent files where its next connection finds them.
+    func keep(_ uploads: [String: LinkUpload], for deviceID: String) {
+        guard !uploads.isEmpty else { return }
+        guard devices.devices.contains(where: { $0.id == deviceID }) else {
+            uploads.values.forEach { $0.discard() }
+            return
+        }
+        var all = interrupted[deviceID]?.uploads ?? [:]
+        all.merge(uploads) { old, new in old.discard(); return new }
+        interrupted[deviceID] = (all, Date().addingTimeInterval(Self.uploadsKept))
+        Task { [weak self] in
+            try? await Task.sleep(for: .seconds(Self.uploadsKept + 1))
+            self?.dropOldUploads()
+        }
+    }
+
+    private func dropOldUploads(all: Bool = false) {
+        for (device, left) in interrupted where all || left.until < Date() {
+            left.uploads.values.forEach { $0.discard() }
+            interrupted[device] = nil
+        }
+        finishedUploads = finishedUploads.filter { !all && Date().timeIntervalSince($0.value.at) < Self.uploadsKept }
+    }
+
+    /// The upload `id` of this phone, taken over from its previous connection when that one had it:
+    /// the old one may not even have noticed yet that it is gone.
+    private func upload(_ id: String, of session: LinkSession) -> LinkUpload? {
+        if let here = session.uploads[id] { return here }
+        guard let deviceID = session.deviceID else { return nil }
+        if let kept = interrupted[deviceID]?.uploads.removeValue(forKey: id) {
+            session.uploads[id] = kept
+            return kept
+        }
+        for other in sessions where other !== session && other.deviceID == deviceID {
+            if let taken = other.uploads.removeValue(forKey: id) {
+                session.uploads[id] = taken
+                return taken
+            }
+        }
+        return nil
     }
 
     func sessionClosed(_ session: LinkSession) {
@@ -305,6 +546,12 @@ final class MobileLink {
     }
 
     func handshake(_ session: LinkSession, _ hello: LinkHello) {
+        // Only the relay's own connections belong at its door. Anything else there is another program
+        // on this Mac, and has no business in it.
+        if session.origin == .relay, countedAs(session) == nil {
+            session.close()
+            return
+        }
         let version = desktop.version
         // A phone at the door is when knowing its newest version is worth a request (`LinkReleases`).
         checkPhoneApps()
@@ -331,7 +578,8 @@ final class MobileLink {
                 pairingPayload = nil
                 pairingHandedOut = false
                 pairedThisRun = true
-                session.accept(deviceID: credential.deviceID, app: hello.app,
+                saveRemoteAccess()
+                session.accept(deviceID: credential.deviceID, hello: hello,
                                welcome: LinkWelcome(protocolVersion: negotiated, desktop: desktop,
                                                     capabilities: LinkProtocol.capabilities,
                                                     deviceID: credential.deviceID, credential: credential))
@@ -350,7 +598,7 @@ final class MobileLink {
         if let credential = hello.credential {
             if let device = devices.authenticate(credential) {
                 devices.touch(device.id, name: hello.app.deviceName, appVersion: hello.app.version)
-                session.accept(deviceID: device.id, app: hello.app,
+                session.accept(deviceID: device.id, hello: hello,
                                welcome: LinkWelcome(protocolVersion: negotiated, desktop: desktop,
                                                     capabilities: LinkProtocol.capabilities,
                                                     deviceID: device.id, credential: nil))
@@ -372,7 +620,8 @@ final class MobileLink {
     }
 
     private func failed(_ session: LinkSession) {
-        failedHandshakes[session.peer, default: []].append(Date())
+        guard let peer = countedAs(session) else { return }
+        failedHandshakes[peer, default: []].append(Date())
     }
 
     // MARK: Keeping phones up to date
@@ -385,6 +634,20 @@ final class MobileLink {
             self?.refreshScheduled = false
             self?.refresh()
         }
+    }
+
+    /// What a request changed is shown at once, except to a phone on a slow way: there the answer
+    /// leaves first, and `answered()` lets the pictures follow it.
+    private func refreshAfterAnswer() {
+        answerFirst = true
+        refresh()
+        answerFirst = false
+    }
+
+    private(set) var answerFirst = false
+
+    func answered() {
+        for s in sessions { s.sendHeld() }
     }
 
     /// Projects the app for every connected phone and sends what changed.
@@ -407,6 +670,7 @@ final class MobileLink {
             for s in ready {
                 var p = LinkProjection.build(model, desktop: desktop, openChats: s.openChats, live: live)
                 p.home.phoneApps = phoneApps
+                p.home.remote = remote
                 var visible: [UUID: Set<String>] = [:]
                 for id in s.openChats where model.conversations.chat(id: id) != nil {
                     visible[id] = Set(model.visibleEntries(inChat: id).map(\.id.uuidString))
@@ -453,14 +717,14 @@ final class MobileLink {
         switch request.op {
         case "home.subscribe":
             session.subscribedHome = true
-            refresh()
+            refreshAfterAnswer()
             return .success(LinkEmpty())
 
         case "chat.open":
             guard let chatID = args?["chatID"]?.uuid else { return bad("chatID") }
             guard model.conversations.chat(id: chatID) != nil else { return missing("chat") }
             session.open(chatID)
-            refresh()
+            refreshAfterAnswer()
             return .success(LinkEmpty())
 
         case "chat.close":
@@ -488,7 +752,7 @@ final class MobileLink {
                 return bad("chatID belongs to another product")
             }
             let chat = model.conversations.adoptChat(id: chatID, for: productID)
-            refresh()
+            refreshAfterAnswer()
             return .success(ChatSummaryDTO(
                 id: chat.id.uuidString, productID: chat.productID.uuidString, title: chat.title,
                 pinned: chat.pinned, archived: chat.archived, createdAtMs: LinkCoding.ms(chat.createdAt),
@@ -521,7 +785,7 @@ final class MobileLink {
                                            chatID: chatID, entryID: entryID) {
             case .sent(let id):
                 for a in attachments { arrived[a.id] = nil }
-                refresh()
+                refreshAfterAnswer()
                 return .success(SentDTO(entryID: id.uuidString, duplicate: false))
             case .alreadySent(let id):
                 return .success(SentDTO(entryID: id.uuidString, duplicate: true))
@@ -540,7 +804,7 @@ final class MobileLink {
             guard let chatID = args?["chatID"]?.uuid, let title = args?["title"]?.string else { return bad("chatID, title") }
             guard model.conversations.chat(id: chatID) != nil else { return missing("chat") }
             model.conversations.rename(chatID, to: title)
-            refresh()
+            refreshAfterAnswer()
             return .success(LinkEmpty())
 
         case "chat.archive":
@@ -549,7 +813,7 @@ final class MobileLink {
             }
             guard let chat = model.conversations.chat(id: chatID) else { return missing("chat") }
             if archived { model.archiveChat(chat) } else { model.conversations.setArchived(chatID, false) }
-            refresh()
+            refreshAfterAnswer()
             return .success(LinkEmpty())
 
         case "chat.pin":
@@ -558,7 +822,7 @@ final class MobileLink {
             }
             guard let chat = model.conversations.chat(id: chatID) else { return missing("chat") }
             if chat.pinned != pinned { model.conversations.togglePinned(chatID) }
-            refresh()
+            refreshAfterAnswer()
             return .success(LinkEmpty())
 
         case "entry.retry":
@@ -579,7 +843,7 @@ final class MobileLink {
             var p = session.projection ?? LinkProjection.build(model, desktop: desktop, openChats: [])
             let files = entry.attachments.map { LinkProjection.fileDTO(for: $0, model: model, into: &p) }
             session.remember(p.files)
-            refresh()
+            refreshAfterAnswer()
             return .success(TakenBackDTO(text: entry.text, attachments: files))
 
         case "action.invoke":
@@ -592,12 +856,27 @@ final class MobileLink {
                 return .failure(LinkProjection.staleError)
             }
             if let error = await handler(args?["input"]) { return .failure(error) }
-            refresh()
+            refreshAfterAnswer()
             return .success(LinkEmpty())
 
         case "file.open":
             guard let ref = args?["ref"]?.string else { return bad("ref") }
             return await openFile(ref: ref, session: session, model: model)
+
+        case "share.fetch":
+            guard let target = args?["target"]?.string, target.count < 8_192 else { return bad("target") }
+            guard model.shares.enabled else {
+                return .failure(LinkError(code: LinkErrorCode.failed,
+                                          message: String(localized: "Links to the phone are switched off in Bulava's settings.")))
+            }
+            let ask = ShareAway.Ask(method: args?["method"]?.string ?? "GET", target: target, from: args?["from"]?.string,
+                                    range: args?["range"]?.string, accept: args?["accept"]?.string,
+                                    gzip: args?["gzip"]?.bool ?? false, offset: Int64(args?["offset"]?.int ?? 0),
+                                    length: args?["length"]?.int ?? 64 * 1024)
+            let snapshot = model.shares.server.snapshot
+            return .success(await Task.detached(priority: .userInitiated) {
+                ShareAway.answer(ask, link: { snapshot.link($0) })
+            }.value)
 
         case "question.answer":
             guard let entryID = args?["entryID"]?.uuid else { return bad("entryID") }
@@ -615,27 +894,43 @@ final class MobileLink {
             return .success(UploadStartedDTO(uploadID: upload.id.uuidString, chunkSize: 256 * 1024))
 
         case "upload.chunk":
-            guard let id = args?["uploadID"]?.string, let upload = session.uploads[id] else { return missing("upload") }
+            guard let id = args?["uploadID"]?.string, let upload = upload(id, of: session) else { return missing("upload") }
             guard let offset = args?["offset"]?.int, let base64 = args?["data"]?.string,
                   let data = Data(base64Encoded: base64) else { return bad("offset, data") }
             if let error = upload.append(offset: Int64(offset), data) { return .failure(error) }
             return .success(UploadProgressDTO(received: upload.received))
 
+        case "upload.status":
+            // How much of a file is here, for a phone whose connection dropped while sending it.
+            guard let id = args?["uploadID"]?.string else { return bad("uploadID") }
+            if finishedUploads[id] == nil, upload(id, of: session) == nil { return missing("upload") }
+            return .success(UploadProgressDTO(received: session.uploads[id]?.received ?? -1))
+
         case "upload.finish":
-            guard let id = args?["uploadID"]?.string, let upload = session.uploads.removeValue(forKey: id) else {
-                return missing("upload")
+            guard let id = args?["uploadID"]?.string else { return missing("upload") }
+            let attachment: Attachment
+            if let done = finishedUploads[id] {
+                attachment = done.file
+            } else {
+                guard let upload = upload(id, of: session) else { return missing("upload") }
+                session.uploads[id] = nil
+                guard let whole = upload.finish() else {
+                    return .failure(LinkError(code: LinkErrorCode.failed, message: String(localized: "The file did not arrive whole. Try again.")))
+                }
+                attachment = whole
+                finishedUploads[id] = (whole, Date())
+                arrived[whole.id] = whole
             }
-            guard let attachment = upload.finish() else {
-                return .failure(LinkError(code: LinkErrorCode.failed, message: String(localized: "The file did not arrive whole. Try again.")))
-            }
-            arrived[attachment.id] = attachment
             var p = session.projection ?? LinkProjection.build(model, desktop: desktop, openChats: [])
             let dto = LinkProjection.fileDTO(for: attachment, model: model, into: &p)
             session.remember(p.files)
             return .success(dto)
 
         case "upload.cancel":
-            if let id = args?["uploadID"]?.string { session.uploads.removeValue(forKey: id)?.discard() }
+            if let id = args?["uploadID"]?.string, let upload = upload(id, of: session) {
+                session.uploads[id] = nil
+                upload.discard()
+            }
             return .success(LinkEmpty())
 
         case "audio.transcribe":
@@ -741,8 +1036,19 @@ final class MobileLink {
             startPushWatch()
             return .success(LinkEmpty())
 
+        case "ping":
+            // Asked by a phone whose network has changed, to learn whether the connection survived.
+            return .success(LinkEmpty())
+
+        case "remote.set":
+            // The switch of the Mac's phone panel, from a phone that is paired already.
+            guard let on = args?["on"]?.bool else { return bad("on") }
+            setRemoteAccess(on)
+            return .success(LinkEmpty())
+
         case "presence.set":
             session.foreground = args?["foreground"]?.bool ?? true
+            if session.foreground { scheduleRefresh() }
             return .success(LinkEmpty())
 
         case "settings.set":
@@ -768,14 +1074,14 @@ final class MobileLink {
             guard !clean.isEmpty else { return bad("name") }
             guard model.products.product(id: productID) != nil else { return missing("product") }
             model.products.rename(productID, to: clean)
-            refresh()
+            refreshAfterAnswer()
             return .success(LinkEmpty())
 
         case "product.pin":
             guard let productID = args?["productID"]?.uuid, let pinned = args?["pinned"]?.bool else { return bad("productID, pinned") }
             guard let product = model.products.product(id: productID) else { return missing("product") }
             if product.pinned != pinned { model.products.togglePin(productID) }
-            refresh()
+            refreshAfterAnswer()
             return .success(LinkEmpty())
 
         case "product.remove":
@@ -784,7 +1090,7 @@ final class MobileLink {
             guard let productID = args?["productID"]?.uuid else { return bad("productID") }
             guard let product = model.products.product(id: productID) else { return missing("product") }
             model.removeProduct(product)
-            refresh()
+            refreshAfterAnswer()
             return .success(LinkEmpty())
 
         case "product.add" where args?["path"] == nil:
@@ -800,7 +1106,7 @@ final class MobileLink {
             }
             let product = model.products.add(name: name)
             model.adoptRemovedProducts(into: product)
-            refresh()
+            refreshAfterAnswer()
             return .success(ProductAddedDTO(productID: product.id.uuidString, name: product.name, duplicate: false))
 
         case "product.add":
@@ -866,7 +1172,7 @@ final class MobileLink {
             product = model.products.add(name: name, resources: [resource], brief: brief)
         }
         model.adoptRemovedProducts(into: product)
-        refresh()
+        refreshAfterAnswer()
         return .success(ProductAddedDTO(productID: product.id.uuidString, name: product.name, duplicate: false))
     }
 
@@ -1018,7 +1324,7 @@ final class MobileLink {
         switch model.decisions.submit(report: report, answers: answers, revision: revision, basedOn: basedOn,
                                       submissionID: submissionID, device: session.deviceID ?? "phone") {
         case .success(let submission):
-            refresh()
+            refreshAfterAnswer()
             return .success(Self.sent(submission))
         case .failure(let refusal):
             let code: String = switch refusal.code {
@@ -1095,10 +1401,10 @@ final class MobileLink {
         if let taskID = entry.taskID, model.backlog.task(id: taskID) != nil {
             model.sendDirectMessage(text, productID: entry.productID, chatID: chatID)
         } else if let refused = await model.answerUnboundQuestionWaiting(entry: entry, text: text) {
-            refresh()
+            refreshAfterAnswer()
             return .failure(LinkError(code: LinkErrorCode.failed, message: refused))
         }
-        refresh()
+        refreshAfterAnswer()
         return .success(LinkEmpty())
     }
 
@@ -1128,7 +1434,7 @@ final class MobileLink {
                 return .failure(LinkError(code: LinkErrorCode.failed,
                                           message: String(localized: "Bulava could not open a port for links to the phone.")))
             }
-            return .success(FileOpenDTO(url: address.absoluteString, title: link.title, scope: link.scope.rawValue))
+            return .success(FileOpenDTO(url: address.absoluteString, title: link.title, scope: link.scope.rawValue, path: link.path))
         }
     }
 
@@ -1176,7 +1482,7 @@ final class MobileLink {
         default:
             return .failure(LinkError(code: LinkErrorCode.unknownOperation, message: group))
         }
-        refresh()
+        refreshAfterAnswer()
         return .success(LinkEmpty())
     }
 }
@@ -1210,5 +1516,6 @@ nonisolated struct UploadStartedDTO: Codable, Equatable, Sendable {
 }
 
 nonisolated struct UploadProgressDTO: Codable, Equatable, Sendable {
+    /// How many bytes are here; -1 when all of them were, and the file is finished.
     var received: Int64
 }

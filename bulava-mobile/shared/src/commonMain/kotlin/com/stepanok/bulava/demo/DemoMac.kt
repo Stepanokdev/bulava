@@ -224,6 +224,9 @@ internal class DemoMac(
                 ok(JsonObject.serializer(), buildJsonObject { put("received", (current.second.size + bytes.size).toLong()) })
             }
         }
+        "upload.status" -> uploads[a.str("uploadID") ?: ""]?.let { (_, bytes) ->
+            ok(JsonObject.serializer(), buildJsonObject { put("received", bytes.size.toLong()) })
+        } ?: notInDemo
         "upload.finish" -> {
             val (ref, bytes) = uploads.remove(a.str("uploadID") ?: "") ?: (null to null)
             if (ref == null || bytes == null) notInDemo else {
@@ -264,7 +267,7 @@ internal class DemoMac(
         "context.get" -> context(a.str("productID") ?: "", a.str("chatID"))
         "context.diff" -> ok(Diff.serializer(), Diff(if (a.str("ref") == DIFF_TEST) TEST_DIFF else SYNC_DIFF))
         "skills.get" -> ok(Skills.serializer(), skills(a.str("productID")))
-        "push.register", "presence.set", "device.forget" -> done
+        "ping", "remote.set", "push.register", "presence.set", "device.forget" -> done
         else -> notInDemo
     }
 

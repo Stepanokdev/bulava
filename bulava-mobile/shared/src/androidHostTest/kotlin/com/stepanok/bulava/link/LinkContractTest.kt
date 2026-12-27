@@ -97,6 +97,7 @@ class LinkContractTest {
         "response-skills" to (Skills.serializer() to { it.jsonObject["result"]!! }),
         "response-transcript" to (Transcript.serializer() to { it.jsonObject["result"]!! }),
         "response-open" to (FileOpen.serializer() to { it.jsonObject["result"]!! }),
+        "response-share" to (ShareFetched.serializer() to { it.jsonObject["result"]!! }),
         "response-report-decisions" to (Report.serializer() to { it.jsonObject["result"]!! }),
         "response-decisions-conflict" to (LinkError.serializer() to { it.jsonObject["error"]!! }),
     )

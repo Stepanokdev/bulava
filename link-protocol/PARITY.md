@@ -110,6 +110,8 @@ phone by decision · 🔜 not yet on the phone.
 | An automation's pipeline | Chosen in the automation's form on the Mac | 🔜 |
 | Diagnostics | Mac only | 🖥️ |
 | Pair / remove a phone | Pairing is started on the Mac; the phone can unpair itself in Settings | ✅ |
+| — (phone only) Reaching the Mac from another network | Through the link relay, by itself, when the Mac allows it (`remote`); at home the direct way is used. Shared sites and files open the same way (`share.fetch`). The switch is in the Mac's phone panel and in the phone's Settings; who had paired before it existed is asked on both. The phone says when it is connected over the internet, and why when it is not connected | ✅ |
+| — (Mac only) Keep the Mac awake for the phone | A switch in the Mac's phone panel: on power, while a paired phone may come from another network | 🖥️ |
 | Updates (Sparkle, "Check for Updates…") | A banner at the top: a newer phone app is out — the Mac reads bulava.app for it, the phone opens nothing on the internet — with Download / Open TestFlight and "Not now", put off per build. When one side is too old for the other, the banner names it — this phone or the Mac by its name — with both versions and what to do; chats and drafts stay readable under it | ✅ |
 | — (phone only) Try without a Mac | "Try it without a Mac" on the first screen: sample projects answered by a Mac simulated on the phone, under a "Demo" bar. Nothing of the real pairing, drafts or notifications is touched | ✅ |
 
@@ -121,7 +123,7 @@ Mac asks a small relay (`bulava-mobile/push-relay/`, `https://bulava-push.stepan
 push. The relay is told the phone's device token and which of three fixed sentences from the
 phone's own strings to show — "Your Mac is waiting for your answer", "A task is done. Its report is
 ready to read", "The work is done. The answer is in the chat" — and what is waiting is read over
-the local link when the phone opens.
+the link when the phone opens.
 
 The Live Activity is kept up through the same relay: three counts, and the names of the work sealed
 with a key the phone made, which the relay cannot open.

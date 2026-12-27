@@ -1,6 +1,262 @@
 {
   "sourceLanguage" : "en",
   "strings" : {
+    "Away from home" : {
+      "localizations" : {
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Вне дома"
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Поза домом"
+          }
+        }
+      }
+    },
+    "Allow connections from any network?" : {
+      "localizations" : {
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Разрешить подключения из любой сети?"
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Дозволити підключення з будь-якої мережі?"
+          }
+        }
+      }
+    },
+    "Connect from any network" : {
+      "localizations" : {
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Подключаться из любой сети"
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Підключатися з будь-якої мережі"
+          }
+        }
+      }
+    },
+    "Bulava’s link server connects your phone to this Mac and passes encrypted data it can’t read. It sees both network addresses, when you connect and how much data you send and receive." : {
+      "localizations" : {
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Сервер связи Bulava соединяет телефон с этим Mac и передаёт зашифрованные данные, которые не может прочитать. Он видит оба сетевых адреса, время подключения и объём переданных данных."
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Сервер звʼязку Bulava зʼєднує телефон із цим Mac і передає зашифровані дані, яких не може прочитати. Він бачить обидві мережеві адреси, час підключення й обсяг переданих даних."
+          }
+        }
+      }
+    },
+    "Until you allow this, phones can only connect over the same Wi-Fi." : {
+      "localizations" : {
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Пока ты не разрешишь, телефоны смогут подключаться только из той же сети Wi-Fi."
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Поки ти не дозволиш, телефони зможуть підключатися лише з тієї самої мережі Wi-Fi."
+          }
+        }
+      }
+    },
+    "Allow" : {
+      "localizations" : {
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Разрешить"
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Дозволити"
+          }
+        }
+      }
+    },
+    "Home network only" : {
+      "localizations" : {
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Только домашняя сеть"
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Лише домашня мережа"
+          }
+        }
+      }
+    },
+    "Ready for connections from any network" : {
+      "localizations" : {
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Можно подключаться из любой сети"
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Можна підключатися з будь-якої мережі"
+          }
+        }
+      }
+    },
+    "Connecting to Bulava’s link server…" : {
+      "localizations" : {
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Подключаюсь к серверу связи Bulava…"
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Підключаюся до сервера звʼязку Bulava…"
+          }
+        }
+      }
+    },
+    "Bulava’s link server isn’t responding. We’ll keep trying. Phones can still connect at home." : {
+      "localizations" : {
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Сервер связи Bulava не отвечает. Попробую снова автоматически. Дома телефоны по-прежнему могут подключаться."
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Сервер звʼязку Bulava не відповідає. Спробую знову автоматично. Вдома телефони й далі можуть підключатися."
+          }
+        }
+      }
+    },
+    "Keep this Mac awake for the phone" : {
+      "localizations" : {
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Не давать Mac уснуть ради телефона"
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Не давати Mac заснути заради телефона"
+          }
+        }
+      }
+    },
+    "Only while plugged in with a phone paired. Closing the lid still puts the Mac to sleep." : {
+      "localizations" : {
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Только при подключённом питании, если есть связанный телефон. Если закрыть крышку, Mac всё равно уснёт."
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Лише коли підʼєднано живлення та є спарений телефон. Якщо закрити кришку, Mac усе одно засне."
+          }
+        }
+      }
+    },
+    "On battery now. This setting only works on power." : {
+      "localizations" : {
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Сейчас Mac работает от батареи. Настройка действует только при подключённом питании."
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Зараз Mac працює від батареї. Налаштування діє лише з підʼєднаним живленням."
+          }
+        }
+      }
+    },
+    "You can pair the phone from any network." : {
+      "localizations" : {
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Телефон можно подключить из любой сети."
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Телефон можна підключити з будь-якої мережі."
+          }
+        }
+      }
+    },
+    "Connect the phone to the same Wi-Fi as this Mac to pair it." : {
+      "localizations" : {
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Для подключения выбери на телефоне ту же сеть Wi-Fi, что и на этом Mac."
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Для підключення вибери на телефоні ту саму мережу Wi-Fi, що й на цьому Mac."
+          }
+        }
+      }
+    },
+    "Open shared sites, pages, notes and files in the Bulava phone app, even away from home when you allow it. Each link opens only what was shared. Turn this off to stop serving links." : {
+      "localizations" : {
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Открывай сайты, страницы, заметки и файлы в Bulava на телефоне, даже вне дома, если разрешишь. Каждая ссылка открывает только то, чем поделились. Выключи, чтобы ссылки перестали работать."
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Відкривай сайти, сторінки, нотатки й файли в Bulava на телефоні, навіть поза домом, якщо дозволиш. Кожне посилання відкриває лише те, чим поділилися. Вимкни, щоб посилання перестали працювати."
+          }
+        }
+      }
+    },
     "Accepted, not checked visually" : {
       "localizations" : {
         "ru" : {
@@ -321,9 +577,7 @@
         }
       }
     },
-    "" : {
-
-    },
+    "" : {},
     "Checks in “%@” passed: %@." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -6504,9 +6758,7 @@
         }
       }
     },
-    "~/.claude/supervisor" : {
-
-    },
+    "~/.claude/supervisor" : {},
     "5h" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -8495,71 +8747,6 @@
       }
     },
     "and %lld more" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "ru" : {
-          "variations" : {
-            "plural" : {
-              "few" : {
-                "stringUnit" : {
-                  "state" : "translated",
-                  "value" : "и ещё %lld"
-                }
-              },
-              "many" : {
-                "stringUnit" : {
-                  "state" : "translated",
-                  "value" : "и ещё %lld"
-                }
-              },
-              "one" : {
-                "stringUnit" : {
-                  "state" : "translated",
-                  "value" : "и ещё %lld"
-                }
-              },
-              "other" : {
-                "stringUnit" : {
-                  "state" : "translated",
-                  "value" : "и ещё %lld"
-                }
-              }
-            }
-          }
-        },
-        "uk" : {
-          "variations" : {
-            "plural" : {
-              "few" : {
-                "stringUnit" : {
-                  "state" : "translated",
-                  "value" : "і ще %lld"
-                }
-              },
-              "many" : {
-                "stringUnit" : {
-                  "state" : "translated",
-                  "value" : "і ще %lld"
-                }
-              },
-              "one" : {
-                "stringUnit" : {
-                  "state" : "translated",
-                  "value" : "і ще %lld"
-                }
-              },
-              "other" : {
-                "stringUnit" : {
-                  "state" : "translated",
-                  "value" : "і ще %lld"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "and %lld more" : {
       "localizations" : {
         "ru" : {
           "stringUnit" : {
@@ -9996,9 +10183,7 @@
         }
       }
     },
-    "Bulava" : {
-
-    },
+    "Bulava" : {},
     "Bulava %@ is available" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -23450,9 +23635,7 @@
         }
       }
     },
-    "Narada" : {
-
-    },
+    "Narada" : {},
     "Need a little setup" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -32868,22 +33051,6 @@
         }
       }
     },
-    "Sites, pages, notes and files an agent shares, or that you open from a chat, open on your phone over this Wi-Fi only. A link opens only what it was made for. Off, nothing answers." : {
-      "localizations" : {
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Сайты, страницы, заметки и файлы, которые выставляет агент или которые ты открываешь из чата, открываются на телефоне только в этой Wi‑Fi. Ссылка открывает только то, для чего её сделали. Если выключено, ничего не отвечает."
-          }
-        },
-        "uk" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Сайти, сторінки, нотатки й файли, які виставляє агент або які ти відкриваєш з чату, відкриваються на телефоні лише в цій Wi‑Fi. Посилання відкриває тільки те, для чого його зробили. Якщо вимкнено, ніщо не відповідає."
-          }
-        }
-      }
-    },
     "Skill called: %@" : {
       "localizations" : {
         "ru" : {
@@ -36560,23 +36727,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Сторінка відповіла %@."
-          }
-        }
-      }
-    },
-    "The phone and this Mac have to be on the same Wi-Fi. From another network the phone cannot reach the Mac, and that is on purpose." : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Телефон и этот Mac должны быть в одной сети Wi‑Fi. Из другой сети телефон до Mac не достучится, и это сделано намеренно."
-          }
-        },
-        "uk" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Телефон і цей Mac мають бути в одній Wi‑Fi мережі. З іншої мережі телефон до Mac не дістанеться, і це зроблено навмисно."
           }
         }
       }

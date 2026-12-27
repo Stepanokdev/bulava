@@ -26,7 +26,7 @@ nonisolated enum LinkProtocol {
         "actions", "questions", "attachments.upload", "files", "reports", "settings.models",
         "attention", "products.manage", "commands", "context", "skills", "push",
         "finished", "liveActivity", "audio.transcribe", "files.open", "reports.decide",
-        "products.addFolder", "chat.busy",
+        "products.addFolder", "chat.busy", "remote", "frames.packed", "upload.resume", "files.away",
     ]
 
     static let defaultPort: UInt16 = 47_291
@@ -60,6 +60,9 @@ nonisolated struct LinkHello: Codable, Equatable, Sendable {
     var app: LinkClientApp
     var pairing: Pairing?
     var credential: LinkCredential?
+    /// What the phone can do with frames on a slow network: "deflate" reads packed ones, "ack"
+    /// counts what it received. Used only through the relay. Absent from an older phone.
+    var features: [String]? = nil
 
     nonisolated struct Pairing: Codable, Equatable, Sendable {
         var token: String
@@ -194,6 +197,20 @@ nonisolated struct HomeDTO: Codable, Equatable, Sendable {
     /// what the phone's widgets draw. Absent until the Mac has counted it once, and from a Mac older
     /// than this.
     var week: WeekSnapshot? = nil
+    /// Whether this phone can reach this Mac from another network, and where. Absent from a Mac
+    /// older than this.
+    var remote: RemoteDTO? = nil
+}
+
+/// Reaching this Mac from another network, through the link relay (`LinkRelay`).
+nonisolated struct RemoteDTO: Codable, Equatable, Sendable {
+    /// "on"; "off"; or "ask" — phones were paired here when the link was for the home network only,
+    /// and nobody has said yet whether it may go further.
+    var state: String
+    /// Where the phone dials once it is on: its own route at the relay. Kept by the phone for when it
+    /// is away. Absent until the Mac has registered there once.
+    var host: String? = nil
+    var port: Int? = nil
 }
 
 /// What `https://bulava.app/mobile/version.json` says, passed on as it was read. The phone opens
@@ -538,6 +555,21 @@ nonisolated struct FileOpenDTO: Codable, Equatable, Sendable {
     var title: String
     /// site | file
     var scope: String
+    /// `/s/<token>/…` alone: a phone on another network asks for it over the link (`share.fetch`).
+    var path: String? = nil
+}
+
+/// A piece of what the share server would answer (`ShareAway`).
+nonisolated struct ShareFetchDTO: Codable, Equatable, Sendable {
+    var status: Int
+    /// Name and value, in order.
+    var headers: [[String]]
+    /// This piece of the body, base64.
+    var data: String
+    /// The whole body's length.
+    var total: Int64
+    /// Changes when the file does.
+    var version: String
 }
 
 nonisolated struct FileDTO: Codable, Equatable, Sendable {
