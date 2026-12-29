@@ -154,6 +154,10 @@ nonisolated struct Chat: Identifiable, Codable, Equatable, Sendable {
     /// tells him something is waiting.
     var automationRunID: UUID?
 
+    /// An assistant of his started this conversation (connected through the link), not he. Listed apart
+    /// from his own chats; everything else about it is an ordinary chat.
+    var byAgent: Bool = false
+
     /// The separate copy this conversation works in instead of his folder.
     var workCopyID: UUID?
 
@@ -194,6 +198,7 @@ nonisolated struct Chat: Identifiable, Codable, Equatable, Sendable {
         session = try? c.decodeIfPresent(ChatSessionBinding.self, forKey: .session)
         run = try? c.decodeIfPresent(RunChoices.self, forKey: .run)
         automationRunID = try? c.decodeIfPresent(UUID.self, forKey: .automationRunID)
+        byAgent = (try? c.decode(Bool.self, forKey: .byAgent)) ?? false
         workCopyID = try? c.decodeIfPresent(UUID.self, forKey: .workCopyID)
         wantsCopy = (try? c.decode(Bool.self, forKey: .wantsCopy)) ?? false
         pipelineID = try? c.decodeIfPresent(String.self, forKey: .pipelineID)

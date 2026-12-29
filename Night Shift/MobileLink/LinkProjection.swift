@@ -180,7 +180,7 @@ private struct Builder {
         var products: [ProductDTO] = []
         var attention: [AttentionDTO] = []
         for product in model.products.byRecentWork {
-            let chats = model.conversations.chats(for: product.id).map { summary($0) }
+            let chats = model.conversations.chats(for: product.id, includingAutomationRuns: false).map { summary($0) }
             let archived = model.conversations.archivedChats(for: product.id).map { summary($0) }
             products.append(ProductDTO(
                 id: product.id.uuidString, name: product.name, initials: product.initials,

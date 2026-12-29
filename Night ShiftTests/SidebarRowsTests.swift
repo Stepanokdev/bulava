@@ -25,6 +25,126 @@ nonisolated final class SidebarRowsTests: XCTestCase {
         rows.compactMap { if case .chat(let line) = $0.kind { return line }; return nil }
     }
 
+    @MainActor private func agentChats(_ rows: [SidebarRow]) -> [ChatLine] {
+        rows.compactMap { if case .agentChat(let line) = $0.kind { return line }; return nil }
+    }
+
+    @MainActor
+    func testAgentChatsHaveTheirOwnFoldAndProductMark() throws {
+        let m = AppModel()
+        let product = m.products.add(name: "Alpha")
+        let pid = product.id
+        let mine = m.conversations.currentChat(for: pid)
+        m.conversations.appendUser("Моя розмова", productID: pid, chatID: mine.id)
+        m.navigate(to: .product(pid))
+        var folds = SidebarFolds()
+        func rows() -> [SidebarRow] {
+            SidebarRows.group(m, product: product, here: true, folds: folds)
+        }
+        XCTAssertFalse(rows().contains { if case .agentHeader = $0.kind { return true }; return false })
+
+        let agent = m.conversations.adoptChat(id: UUID(), for: pid, byAgent: true)
+        m.conversations.appendUser("Перевірити звіт", productID: pid, chatID: agent.id)
+        // An assistant continuing an existing conversation leaves its original owner intact.
+        _ = m.conversations.adoptChat(id: mine.id, for: pid, byAgent: true)
+        XCTAssertEqual(m.conversations.chats(for: pid).map(\.id), [mine.id])
+        XCTAssertEqual(chats(rows()).map(\.id), [mine.id])
+        XCTAssertTrue(agentChats(rows()).isEmpty)
+        XCTAssertEqual(rows().last?.kind, .agentHeader(
+            productID: pid, count: 1, waiting: false, unfolded: false, forced: false))
+
+        m.sendingChatIDs.insert(agent.id)
+        guard case .product(let working) = rows().first?.kind else { return XCTFail() }
+        XCTAssertEqual(working.mark, .working)
+        folds.agentOpen.insert(pid)
+        let line = try XCTUnwrap(agentChats(rows()).first)
+        XCTAssertEqual(line.id, agent.id)
+        XCTAssertEqual(line.mark, .working)
+        XCTAssertFalse(line.selected)
+        XCTAssertFalse(line.pinned)
+        XCTAssertEqual(rows().last?.id, "g:\(agent.id)")
+
+        m.sendingChatIDs.remove(agent.id)
+        m.chatErrors[agent.id] = "boom"
+        XCTAssertEqual(agentChats(rows()).first?.mark, .failed)
+        folds.agentOpen.remove(pid)
+        guard case .product(let failed) = rows().first?.kind else { return XCTFail() }
+        XCTAssertEqual(failed.mark, .failed)
+        XCTAssertEqual(rows().last?.kind, .agentHeader(
+            productID: pid, count: 1, waiting: true, unfolded: false, forced: false))
+        XCTAssertTrue(rows().last?.endsGroup == true)
+    }
+
+    /// Somebody who connected no assistant never meets its group, whatever else the product holds.
+    /// It comes with the first chat an assistant starts there, and goes with the last.
+    @MainActor
+    func testWithoutAnAssistantThereIsNoSignOfItsChats() throws {
+        let m = AppModel()
+        let plain = m.products.add(name: "Alpha"), helped = m.products.add(name: "Beta")
+        for product in [plain, helped] {
+            let first = m.conversations.currentChat(for: product.id)
+            m.conversations.appendUser("Моя розмова", productID: product.id, chatID: first.id)
+            // A chat begun on the phone comes through the same link and is still his own.
+            let phone = m.conversations.adoptChat(id: UUID(), for: product.id)
+            m.conversations.appendUser("З телефона", productID: product.id, chatID: phone.id)
+        }
+        var folds = SidebarFolds()
+        folds.agentOpen = [plain.id, helped.id]
+        folds.allAgentChats = [plain.id, helped.id]
+        func agentRows(_ product: Product) -> Int {
+            SidebarRows.group(m, product: product, here: true, folds: folds).filter {
+                switch $0.kind {
+                case .agentHeader, .agentChat, .moreAgentChats: true
+                default: false
+                }
+            }.count
+        }
+        XCTAssertEqual(agentRows(plain), 0)
+        XCTAssertEqual(agentRows(helped), 0)
+        XCTAssertEqual(m.conversations.chats(for: plain.id).count, 2)
+
+        let agent = m.conversations.adoptChat(id: UUID(), for: helped.id, byAgent: true)
+        m.conversations.appendUser("Перевірити звіт", productID: helped.id, chatID: agent.id)
+        XCTAssertEqual(agentRows(helped), 2)
+        XCTAssertEqual(agentRows(plain), 0)
+        m.conversations.setArchived(agent.id, true)
+        XCTAssertEqual(agentRows(helped), 0)
+    }
+
+    @MainActor
+    func testSelectedAgentChatHoldsFoldOpenAmongEightThenAll() throws {
+        let m = AppModel()
+        let product = m.products.add(name: "Alpha")
+        let pid = product.id
+        let mine = m.conversations.currentChat(for: pid)
+        for i in 0..<(SidebarRows.runsVisible + 3) {
+            let chat = m.conversations.adoptChat(id: UUID(), for: pid, byAgent: true)
+            m.conversations.appendUser("Звіт \(i)", productID: pid, chatID: chat.id)
+        }
+        let ordered = m.conversations.agentChats(for: pid)
+        let oldest = try XCTUnwrap(ordered.last)
+        m.conversations.open(oldest.id, for: pid)
+        var folds = SidebarFolds()
+        let held = SidebarRows.group(m, product: product, here: true, folds: folds)
+        XCTAssertTrue(held.contains { $0.kind == .agentHeader(
+            productID: pid, count: ordered.count, waiting: false, unfolded: true, forced: true) })
+        XCTAssertEqual(agentChats(held).count, SidebarRows.runsVisible)
+        XCTAssertEqual(agentChats(held).last?.id, oldest.id)
+        XCTAssertEqual(agentChats(held).filter(\.selected).map(\.id), [oldest.id])
+        XCTAssertFalse(chats(held).contains(where: \.selected))
+        XCTAssertEqual(held.last?.kind, .moreAgentChats(productID: pid, all: false))
+
+        folds.allAgentChats.insert(pid)
+        let all = SidebarRows.group(m, product: product, here: true, folds: folds)
+        XCTAssertEqual(agentChats(all).map(\.id), ordered.map(\.id))
+        XCTAssertEqual(all.last?.kind, .moreAgentChats(productID: pid, all: true))
+        XCTAssertEqual(Set(all.map(\.id)).count, all.count)
+        m.conversations.open(mine.id, for: pid)
+        let closed = SidebarRows.group(m, product: product, here: true, folds: folds)
+        XCTAssertTrue(agentChats(closed).isEmpty)
+        XCTAssertEqual(chats(closed).filter(\.selected).map(\.id), [mine.id])
+    }
+
     @MainActor
     func testRowsAreTheGroupsAsTheyWereShown() throws {
         let m = AppModel()
@@ -141,6 +261,70 @@ nonisolated final class SidebarRowsTests: XCTestCase {
         XCTAssertEqual(SidebarListCoordinator.counters.builds, after.builds, "and then the list is still: no build feeds another")
         guard case .chat(let line) = coordinator.rows.first(where: { $0.id == "c:\(other.id)" })?.kind else { return XCTFail() }
         XCTAssertEqual(line.title, "Інша назва")
+    }
+
+    /// Rows scrolled from under a still pointer do not stay lit: none is while the list moves, and
+    /// once it has stopped only the row under the pointer is.
+    @MainActor
+    func testScrollingLeavesNoRowLit() async throws {
+        let m = AppModel()
+        for p in 0..<12 {
+            let product = m.products.add(name: "Product \(p)")
+            for c in 0..<4 {
+                let chat = m.conversations.newChat(for: product.id)
+                m.conversations.appendUser("Чат \(p)-\(c)", productID: product.id, chatID: chat.id)
+            }
+        }
+        let table = SidebarTableView(frame: NSRect(x: 0, y: 0, width: 260, height: 400))
+        table.headerView = nil
+        table.addTableColumn(NSTableColumn(identifier: NSUserInterfaceItemIdentifier("rows")))
+        let coordinator = SidebarListCoordinator()
+        table.dataSource = coordinator
+        table.delegate = coordinator
+        let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 260, height: 400))
+        scroll.documentView = table
+        // Under the pointer wherever it is, unseen, and out of the way of a click.
+        let pointer = NSEvent.mouseLocation
+        let window = NSWindow(contentRect: NSRect(x: pointer.x - 130, y: pointer.y - 200, width: 260, height: 400),
+                              styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.alphaValue = 0
+        window.ignoresMouseEvents = true
+        window.contentView = scroll
+        window.orderFront(nil)
+        defer { window.close() }
+        coordinator.attach(table: table, model: m, collapsed: { false }, setCollapsed: { _ in })
+        window.layoutIfNeeded()
+
+        func cells() -> [NSView & SidebarDriven] {
+            var found: [NSView & SidebarDriven] = []
+            table.enumerateAvailableRowViews { row, _ in
+                if let cell = row.view(atColumn: 0) as? NSView & SidebarDriven { found.append(cell) }
+            }
+            return found
+        }
+        func lit() -> [String] { cells().filter(\.driveHovering).map(\.driveTitle) }
+        cells().prefix(6).forEach { $0.driveHover(true) }
+        XCTAssertGreaterThanOrEqual(lit().count, 5, "the rows left lit, as he saw them")
+
+        for step in 1...8 {
+            scroll.contentView.scroll(to: NSPoint(x: 0, y: CGFloat(step) * 12))
+            scroll.reflectScrolledClipView(scroll.contentView)
+            window.layoutIfNeeded()
+            cells().last?.driveHover(true)
+            XCTAssertEqual(lit(), [], "a row lit while the list moves")
+            try await Task.sleep(for: .milliseconds(16))
+        }
+        try await Task.sleep(for: .seconds(SidebarTableView.settleAfter + 0.2))
+        window.layoutIfNeeded()
+        let at = window.mouseLocationOutsideOfEventStream
+        let under = cells().filter { $0.driveHovering && !$0.convert($0.bounds, to: nil).contains(at) }
+        XCTAssertTrue(under.isEmpty, "a row lit away from the pointer")
+        XCTAssertLessThanOrEqual(lit().count, 1)
+        XCTAssertFalse(table.scrolling)
+        // The list answers the pointer again.
+        cells().first?.driveHover(true)
+        XCTAssertTrue(cells().first?.driveHovering == true)
     }
 
     /// A chat's state changing — working, then failed — changes its row alone, and the mark is the

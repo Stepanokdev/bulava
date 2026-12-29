@@ -218,6 +218,32 @@ nonisolated final class PhoneLinkTests: XCTestCase {
         phone.close()
     }
 
+    /// A chat an assistant started is listed apart from his own on the Mac; writing into a chat of his
+    /// leaves it his, and the link still lists both.
+    @MainActor
+    func testAChatAnAssistantStartsIsListedApartFromHisOwn() async throws {
+        let product = model.products.add(name: "Narada")
+        let desk = model.conversations.newChat(for: product.id)
+        model.conversations.appendUser("from the desk", productID: product.id, chatID: desk.id)
+        let (phone, _, _) = try await pairedPhone()
+        let made = UUID()
+        _ = try await phone.request("chat.create", ["productID": product.id.uuidString, "chatID": made.uuidString, "agent": true])
+        for chat in [made, desk.id] {
+            let sent = try await phone.request("chat.send", ["productID": product.id.uuidString, "chatID": chat.uuidString,
+                                                             "entryID": UUID().uuidString, "text": "from the assistant"])
+            XCTAssertEqual(sent["ok"] as? Bool, true)
+        }
+        XCTAssertEqual(model.conversations.chats(for: product.id).map(\.id), [desk.id])
+        XCTAssertEqual(model.conversations.agentChats(for: product.id).map(\.id), [made])
+        XCTAssertEqual(model.conversations.currentChatID(for: product.id), desk.id)
+        let projection = LinkProjection.build(model, desktop: link.desktop, openChats: [])
+        let listed = projection.home.products.first { $0.id == product.id.uuidString }
+        XCTAssertEqual(Set(listed?.chats.map(\.id) ?? []), [desk.id.uuidString, made.uuidString])
+        let stored = try JSONDecoder().decode(Chat.self, from: JSONEncoder().encode(model.conversations.chat(id: made)!))
+        XCTAssertTrue(stored.byAgent, "kept across a restart")
+        phone.close()
+    }
+
     /// Busy Chat: the phone says which face a message was written in, and its own switch is the
     /// consent — the Mac's switch off, a Busy message still goes the Busy way; a console one does not.
     @MainActor

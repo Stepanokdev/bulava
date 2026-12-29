@@ -12,7 +12,7 @@ enum SidebarMetrics {
     fileprivate static func contentHeight(_ kind: SidebarCellKind) -> CGFloat {
         switch kind {
         case .product: 30
-        case .chat, .run, .archived: 28
+        case .chat, .agentChat, .run, .archived: 28
         default: 26
         }
     }
@@ -97,7 +97,9 @@ private final class SidebarButton: NSButton {
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
-        if let tracking { removeTrackingArea(tracking) }
+        // The area follows the visible part by itself. Made anew on every scroll, it took with it the
+        // exit it owed, and the row stayed lit after the pointer had left it.
+        guard tracking == nil else { return }
         let area = NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .inVisibleRect, .activeAlways],
                                   owner: self, userInfo: nil)
         addTrackingArea(area)
@@ -111,6 +113,15 @@ private final class SidebarButton: NSButton {
     /// reach tracking areas).
     func driveHover(_ on: Bool) { setHover(on && isEnabled, animated: false) }
 
+    private var listIsScrolling: Bool {
+        var view = superview
+        while let up = view {
+            if let table = up as? SidebarTableView { return table.scrolling }
+            view = up.superview
+        }
+        return false
+    }
+
     func resetHover() {
         setHover(false, animated: false)
         layer?.removeAnimation(forKey: "sidebar.hover")
@@ -123,6 +134,8 @@ private final class SidebarButton: NSButton {
     }
 
     private func setHover(_ value: Bool, animated: Bool) {
+        // Rows running under a still pointer are not pointed at.
+        let value = value && !listIsScrolling
         guard hovering != value else { return }
         hovering = value
         paint(animated: animated)
@@ -285,12 +298,13 @@ private final class SidebarCell: NSTableCellView, SidebarRowView, SidebarDriven,
 
     override var isFlipped: Bool { true }
 
-    private var hasHoverControls: Bool { kind == .product || kind == .chat }
-    private var hasStatus: Bool { hasHoverControls || kind == .run || kind == .runsHeader }
+    private var hasHoverControls: Bool { kind == .product || kind == .chat || kind == .agentChat }
+    private var hasStatus: Bool { hasHoverControls || kind == .run || kind == .runsHeader || kind == .agentHeader }
     private var buttons: [SidebarButton] {
         switch kind {
         case .product: [primary, leading, first, second]
         case .chat: [primary, first, second]
+        case .agentChat: [primary, second]
         case .productsHeader: [primary, first]
         default: [primary]
         }
@@ -307,14 +321,14 @@ private final class SidebarCell: NSTableCellView, SidebarRowView, SidebarDriven,
         primary.addSubview(label)
 
         switch kind {
-        case .productsHeader, .runsHeader, .archivesHeader, .run:
+        case .productsHeader, .agentHeader, .runsHeader, .archivesHeader, .agentChat, .run:
             primary.addSubview(glyph)
             glyph.imageScaling = .scaleNone
             glyph.setAccessibilityElement(false)
         default: break
         }
         switch kind {
-        case .runsHeader, .archivesHeader:
+        case .agentHeader, .runsHeader, .archivesHeader:
             primary.addSubview(count)
             count.setAccessibilityElement(false)
             count.font = SidebarFont.digits
@@ -404,31 +418,39 @@ private final class SidebarCell: NSTableCellView, SidebarRowView, SidebarDriven,
                 ])
             }
 
-        case .chat(let line):
+        case .chat(let line), .agentChat(let line):
             label.stringValue = line.title
             label.textColor = NSColor(line.selected ? Palette.text : Palette.textSecondary)
             primary.selected = line.selected
             primary.invoke = { actions.openChat(line.id) }
             primary.toolTip = line.title
             mark = line.mark
-            pinned = line.pinned
-            let pinHelp = pinTitle(line.pinned)
             let archive: () -> Void = { [weak self] in self?.askToArchive(line.id, actions: actions) }
-            first.configureIcon(symbol(line.pinned ? "pin.fill" : "pin", 10),
-                                tint: line.pinned ? Palette.accentEmphasis : Palette.textSecondary, help: pinHelp)
-            first.invoke = { actions.togglePin(chat: line.id) }
+            let canPin = kind == .chat
+            if canPin {
+                pinned = line.pinned
+                first.configureIcon(symbol(line.pinned ? "pin.fill" : "pin", 10),
+                                    tint: line.pinned ? Palette.accentEmphasis : Palette.textSecondary,
+                                    help: pinTitle(line.pinned))
+                first.invoke = { actions.togglePin(chat: line.id) }
+            } else {
+                glyph.image = symbol("sparkles", 10, .medium)
+                glyph.contentTintColor = NSColor(line.selected ? Palette.textSecondary : Palette.textFaint)
+            }
             second.configureIcon(symbol("archivebox", 10), tint: Palette.textSecondary,
                                  help: String(localized: "Archive"))
             second.invoke = archive
             makeMenu = { [weak self] in
                 guard let self else { return NSMenu() }
-                return self.menu([
-                    self.item(pinHelp) { actions.togglePin(chat: line.id) },
-                    self.item(String(localized: "Rename…")) { actions.rename(chat: line.id) },
-                    self.item(String(localized: "Make it an automation…")) { actions.makeAutomation(fromChat: line.id) },
-                    .separator(),
-                    self.item(String(localized: "Archive chat…"), invoke: archive)
-                ])
+                var items: [NSMenuItem] = []
+                if canPin {
+                    items.append(self.item(self.pinTitle(line.pinned)) { actions.togglePin(chat: line.id) })
+                }
+                items.append(self.item(String(localized: "Rename…")) { actions.rename(chat: line.id) })
+                items.append(self.item(String(localized: "Make it an automation…")) { actions.makeAutomation(fromChat: line.id) })
+                items.append(.separator())
+                items.append(self.item(String(localized: "Archive chat…"), invoke: archive))
+                return self.menu(items)
             }
 
         case .run(let line):
@@ -465,6 +487,16 @@ private final class SidebarCell: NSTableCellView, SidebarRowView, SidebarDriven,
                 ])
             }
 
+        case .agentHeader(let id, let total, let waiting, let unfolded, let forced):
+            configureFold(String(localized: "Agent's chats"), total: total, unfolded: unfolded)
+            mark = waiting && !unfolded ? .waiting : .none
+            primary.isEnabled = !forced
+            primary.invoke = { actions.fold { SidebarCell.toggle(id, in: &$0.agentOpen) } }
+
+        case .moreAgentChats(let id, let all):
+            label.stringValue = all ? String(localized: "Show fewer") : String(localized: "Show all")
+            primary.invoke = { actions.fold { SidebarCell.toggle(id, in: &$0.allAgentChats) } }
+
         case .runsHeader(let id, let total, let waiting, let unfolded):
             configureFold(String(localized: "Automations"), total: total, unfolded: unfolded)
             mark = waiting && !unfolded ? .waiting : .none
@@ -490,7 +522,7 @@ private final class SidebarCell: NSTableCellView, SidebarRowView, SidebarDriven,
             primary.invoke = { actions.fold { SidebarCell.toggle(id, in: &$0.allRuns) } }
         }
 
-        let hasCount = kind == .runsHeader || kind == .archivesHeader
+        let hasCount = kind == .agentHeader || kind == .runsHeader || kind == .archivesHeader
         primary.setAccessibilityLabel(hasCount ? "\(label.stringValue) \(count.stringValue)" : label.stringValue)
         primary.setAccessibilityHelp(primary.toolTip)
         if makeMenu != nil {
@@ -520,10 +552,17 @@ private final class SidebarCell: NSTableCellView, SidebarRowView, SidebarDriven,
         pinned ? String(localized: "Unpin") : String(localized: "Pin to top")
     }
 
+    func clearHover() { buttons.forEach { $0.resetHover() } }
+
+    func readHover() {
+        needsHoverSync = true
+        needsLayout = true
+    }
+
     private func updateTrailing() {
         let showControls = hasHoverControls && primary.hovering
         if hasHoverControls {
-            first.isHidden = !showControls
+            first.isHidden = !showControls || kind == .agentChat
             second.isHidden = !showControls
             if !showControls {
                 first.resetHover()
@@ -576,6 +615,14 @@ private final class SidebarCell: NSTableCellView, SidebarRowView, SidebarDriven,
             if primary.hovering { end = first.frame.minX - 4 }
             if kind == .product { layoutIcon(leading, x: Rail.inset, size: Rail.glyph, height: height) }
 
+        case .agentChat:
+            positionGlyph(centerX: Rail.text + 6, height: height)
+            start += 12 + 7
+            let markStart = layoutTrailingMark(right: right, height: height)
+            layoutIcon(second, x: width - 25, size: 22, height: height)
+            end = markStart < right ? markStart - 4 : right
+            if primary.hovering { end = second.frame.minX - 4 }
+
         case .run:
             positionGlyph(centerX: Rail.text + 6, height: height)
             start += 12 + 7
@@ -585,10 +632,10 @@ private final class SidebarCell: NSTableCellView, SidebarRowView, SidebarDriven,
             start += 12
             end -= 8
 
-        case .moreRuns:
+        case .moreAgentChats, .moreRuns:
             start += 12
 
-        case .runsHeader, .archivesHeader:
+        case .agentHeader, .runsHeader, .archivesHeader:
             let chevronWidth = glyph.image?.size.width ?? 0
             positionGlyph(centerX: right - chevronWidth / 2, height: height)
             let countWidth = textWidth(of: count) + Self.textFieldPadding
@@ -781,6 +828,7 @@ private final class SidebarCell: NSTableCellView, SidebarRowView, SidebarDriven,
 
     var driveTitle: String { label.stringValue }
     func driveHover(_ on: Bool) { primary.driveHover(on) }
+    var driveHovering: Bool { buttons.contains(where: \.hovering) }
     /// The row's context menu, as a right-click would show it.
     func driveMenu() -> NSMenu? { makeMenu?() }
     /// A click on the row, the icon tile, or one of its hover buttons (0 = first, 1 = second).

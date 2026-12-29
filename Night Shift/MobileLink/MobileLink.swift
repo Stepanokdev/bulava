@@ -751,7 +751,8 @@ final class MobileLink {
             if let existing = model.conversations.chat(id: chatID), existing.productID != productID {
                 return bad("chatID belongs to another product")
             }
-            let chat = model.conversations.adoptChat(id: chatID, for: productID)
+            let chat = model.conversations.adoptChat(id: chatID, for: productID,
+                                                     byAgent: args?["agent"]?.bool ?? false)
             refreshAfterAnswer()
             return .success(ChatSummaryDTO(
                 id: chat.id.uuidString, productID: chat.productID.uuidString, title: chat.title,

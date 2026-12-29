@@ -148,7 +148,7 @@ safe to show.
 | `home.subscribe` | — | empty; then `home` events |
 | `chat.open` / `chat.close` | `chatID` | empty; then `chat`, `chat.delta`, `chat.gone` events |
 | `chat.history` | `chatID`, `before`?, `limit`? | `{entries, hasEarlier}` |
-| `chat.create` | `productID`, `chatID` (chosen by the phone) | chat summary |
+| `chat.create` | `productID`, `chatID` (chosen by the phone), `agent`? (an assistant's chat: the Mac lists it apart from his own) | chat summary |
 | `chat.send` | `productID`, `chatID`, `entryID` (chosen by the phone), `text`, `attachments[]` (refs) | `{entryID, duplicate}` |
 | `chat.stop` | `chatID` | empty |
 | `chat.rename` | `chatID`, `title` | empty |

@@ -17,6 +17,9 @@ struct SidebarRow: Equatable, Identifiable {
         case chat(ChatLine)
         /// "Show more" / "Show less" under a product's chats.
         case more(productID: UUID, expanded: Bool, folded: Int)
+        case agentHeader(productID: UUID, count: Int, waiting: Bool, unfolded: Bool, forced: Bool)
+        case agentChat(ChatLine)
+        case moreAgentChats(productID: UUID, all: Bool)
         case runsHeader(productID: UUID, count: Int, waiting: Bool, unfolded: Bool)
         case run(RunLine)
         case moreRuns(productID: UUID, all: Bool, total: Int)
@@ -88,6 +91,8 @@ struct ArchivedLine: Equatable {
 /// kept theirs in `@State`.
 struct SidebarFolds: Equatable {
     var expanded: Set<UUID> = []
+    var agentOpen: Set<UUID> = []
+    var allAgentChats: Set<UUID> = []
     var archivesOpen: Set<UUID> = []
     var runsOpen: Set<UUID> = []
     var allRuns: Set<UUID> = []
@@ -114,9 +119,12 @@ enum SidebarRows {
     static func group(_ model: AppModel, product: Product, here: Bool, folds: SidebarFolds) -> [SidebarRow] {
         let pid = product.id
         let chats = model.conversations.chats(for: pid)
+        let agents = model.conversations.agentChats(for: pid)
+        let agentPhases = agents.map { model.directPhase(for: $0.id) }
         let current = model.conversations.currentChatID(for: pid)
         let open = here ? current : nil
         let reading = here ? model.conversations.viewedArchivedChat(for: pid)?.id : nil
+        let agentIndex = reading == nil ? agents.firstIndex { $0.id == open } : nil
         let expanded = folds.expanded.contains(pid)
         let shown = shownChats(chats, current: current, expanded: expanded)
         let shownIDs = Set(shown.map(\.id))
@@ -124,8 +132,9 @@ enum SidebarRows {
 
         var rows: [SidebarRow] = []
         rows.append(SidebarRow(id: "p:\(pid)", kind: .product(ProductLine(
-            id: pid, name: product.name, selected: here, highlighted: here && chats.isEmpty,
-            pinned: product.pinned, mark: productMark(model, product: product, folded: folded),
+            id: pid, name: product.name, selected: here,
+            highlighted: here && chats.isEmpty && agentIndex == nil && reading == nil,
+            pinned: product.pinned, mark: productMark(model, product: product, folded: folded, agentPhases: agentPhases),
             iconKey: product.iconPath ?? ""))))
         for chat in shown {
             let phase = model.directPhase(for: chat.id)
@@ -136,6 +145,32 @@ enum SidebarRows {
         }
         if !folded.isEmpty || (expanded && chats.count > visible) {
             rows.append(SidebarRow(id: "m:\(pid)", kind: .more(productID: pid, expanded: expanded, folded: folded.count)))
+        }
+
+        if !agents.isEmpty {
+            let forced = agentIndex != nil
+            let unfolded = folds.agentOpen.contains(pid) || forced
+            rows.append(SidebarRow(id: "gh:\(pid)", kind: .agentHeader(
+                productID: pid, count: agents.count, waiting: agentPhases.contains(where: \.wantsAttention),
+                unfolded: unfolded, forced: forced)))
+            if unfolded {
+                let all = folds.allAgentChats.contains(pid)
+                var indices = Array(agents.indices.prefix(all ? agents.count : runsVisible))
+                // Keep the conversation on screen among the eight without changing the full order.
+                if !all, let agentIndex, agentIndex >= runsVisible {
+                    indices[runsVisible - 1] = agentIndex
+                }
+                for i in indices {
+                    let chat = agents[i]
+                    let phase = agentPhases[i]
+                    rows.append(SidebarRow(id: "g:\(chat.id)", kind: .agentChat(ChatLine(
+                        id: chat.id, productID: pid, title: chat.title, selected: i == agentIndex,
+                        pinned: false, mark: chatMark(phase), active: phase.isActive))))
+                }
+                if agents.count > runsVisible {
+                    rows.append(SidebarRow(id: "mg:\(pid)", kind: .moreAgentChats(productID: pid, all: all)))
+                }
+            }
         }
 
         let runs = automationRuns(model, productID: pid, open: open, all: folds.allRuns.contains(pid))
@@ -216,9 +251,10 @@ enum SidebarRows {
         return .none
     }
 
-    /// The product row's mark for what is folded out of sight: its hidden chats and its automations.
-    static func productMark(_ model: AppModel, product: Product, folded: [Chat]) -> SidebarMark {
-        let phases = folded.map { model.directPhase(for: $0.id) }
+    /// Hidden personal chats, agent chats and automations contribute to the product's mark.
+    static func productMark(_ model: AppModel, product: Product, folded: [Chat],
+                            agentPhases: [DirectChatPhase] = []) -> SidebarMark {
+        let phases = folded.map { model.directPhase(for: $0.id) } + agentPhases
         let automation = model.automationState(forProductID: product.id)
         if phases.contains(where: \.wantsAttention) || automation == .needsAnswer || automation == .failed
             || automation == .reportReady {

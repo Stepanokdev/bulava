@@ -474,14 +474,16 @@ extension TestDrive {
     private static func sidebarTitle(_ row: SidebarRow) -> String? {
         switch row.kind {
         case .product(let line): line.name
-        case .chat(let line): line.title
+        case .chat(let line), .agentChat(let line): line.title
         case .run(let line): line.title
         case .archived(let line): line.title
         // The fold rows by the words their cells show (SidebarCells).
         case .productsHeader: String(localized: "Products")
+        case .agentHeader: String(localized: "Agent's chats")
         case .runsHeader: String(localized: "Automations")
         case .archivesHeader: String(localized: "Archives")
         case .more(_, let expanded, _): expanded ? String(localized: "Show less") : String(localized: "Show more")
+        case .moreAgentChats(_, let all): all ? String(localized: "Show fewer") : String(localized: "Show all")
         case .moreRuns(_, let all, let total): all ? String(localized: "Show fewer") : Fmt.count("Show all %lld runs", total)
         }
     }

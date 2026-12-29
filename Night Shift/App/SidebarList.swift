@@ -80,6 +80,10 @@ struct SidebarActions {
 protocol SidebarRowView: NSView {
     /// Shows the row; called for a new cell and for a reused one, so it sets everything.
     func show(_ row: SidebarRow, actions: SidebarActions)
+    /// Not pointed at any more.
+    func clearHover()
+    /// Finds out anew whether the pointer is over it.
+    func readHover()
 }
 
 /// What TestDrive's `sidebar` probe can do to a row: hover it, read its menu, click a part of it.
@@ -87,13 +91,16 @@ protocol SidebarRowView: NSView {
 protocol SidebarDriven: NSView {
     var driveTitle: String { get }
     func driveHover(_ on: Bool)
+    var driveHovering: Bool { get }
     func driveMenu() -> NSMenu?
     func driveClick(_ part: String)
 }
 
 @MainActor
 enum SidebarCellKind: String, CaseIterable {
-    case productsHeader, product, chat, more, runsHeader, run, moreRuns, archivesHeader, archived
+    case productsHeader, product, chat, more
+    case agentHeader, agentChat, moreAgentChats
+    case runsHeader, run, moreRuns, archivesHeader, archived
 
     init(_ kind: SidebarRow.Kind) {
         switch kind {
@@ -101,6 +108,9 @@ enum SidebarCellKind: String, CaseIterable {
         case .product: self = .product
         case .chat: self = .chat
         case .more: self = .more
+        case .agentHeader: self = .agentHeader
+        case .agentChat: self = .agentChat
+        case .moreAgentChats: self = .moreAgentChats
         case .runsHeader: self = .runsHeader
         case .run: self = .run
         case .moreRuns: self = .moreRuns
@@ -169,6 +179,47 @@ final class SidebarTableView: NSTableView {
     /// No row is "selected" in the table's sense — the selection is the model's route, drawn by the
     /// cells — so a click must not move a highlight of its own, and arrow keys stay the window's.
     override func validateProposedFirstResponder(_ responder: NSResponder, for event: NSEvent?) -> Bool { true }
+
+    /// The list is moving: no row lights up. When it has stopped, the one under the pointer does.
+    private(set) var scrolling = false
+    private var scrolledTo: NSPoint?
+    private var settle: DispatchWorkItem?
+    static let settleAfter = 0.15
+
+    override func viewDidMoveToSuperview() {
+        super.viewDidMoveToSuperview()
+        NotificationCenter.default.removeObserver(self, name: NSView.boundsDidChangeNotification, object: nil)
+        guard let clip = superview as? NSClipView else { return }
+        // The clip view's own movement, not the live-scroll notices: a mouse with a plain wheel
+        // sends none of those.
+        clip.postsBoundsChangedNotifications = true
+        scrolledTo = clip.bounds.origin
+        NotificationCenter.default.addObserver(self, selector: #selector(clipMoved(_:)),
+                                               name: NSView.boundsDidChangeNotification, object: clip)
+    }
+
+    @objc private func clipMoved(_ note: Notification) {
+        guard let clip = note.object as? NSClipView, clip.bounds.origin != scrolledTo else { return }
+        scrolledTo = clip.bounds.origin
+        if !scrolling {
+            scrolling = true
+            eachRow { $0.clearHover() }
+        }
+        settle?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.scrolling = false
+            self.eachRow { $0.readHover() }
+        }
+        settle = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.settleAfter, execute: work)
+    }
+
+    private func eachRow(_ body: (SidebarRowView) -> Void) {
+        enumerateAvailableRowViews { row, _ in
+            if let cell = row.view(atColumn: 0) as? SidebarRowView { body(cell) }
+        }
+    }
 }
 
 @MainActor

@@ -53,7 +53,7 @@ final class ConversationStore {
     /// product's three lists each time it is drawn, and each asking filtered and sorted all of his
     /// thousands of chats: every click on Browser, Pipelines or a chat redrew the sidebar that way
     /// and held the main thread for a tenth of a second (20 Dec).
-    private enum ListKind: Hashable { case open(runs: Bool), archived, runs }
+    private enum ListKind: Hashable { case own, open(runs: Bool), archived, runs, agent }
     private struct ListKey: Hashable { let product: UUID; let kind: ListKind }
     @ObservationIgnored private var listCache: [ListKey: [Chat]] = [:]
 
@@ -348,10 +348,19 @@ final class ConversationStore {
 
     // MARK: - Chats
 
-    /// His conversations in this product. Automation runs are not among them: they have their
-    /// own screen, and anything that asks what is WAITING passes `includingAutomationRuns`.
+    /// His conversations in this product. Automation runs and the chats an assistant started are not
+    /// among them; anything that asks what is WAITING passes `includingAutomationRuns`.
     func chats(for productID: UUID) -> [Chat] {
-        chats(for: productID, includingAutomationRuns: false)
+        list(productID, .own) { _ in
+            self.chats(for: productID, includingAutomationRuns: false).filter { !$0.byAgent }
+        }
+    }
+
+    /// The chats an assistant started in this product: newest first, shown under his own.
+    func agentChats(for productID: UUID) -> [Chat] {
+        list(productID, .agent) { _ in
+            self.chats(for: productID, includingAutomationRuns: false).filter(\.byAgent)
+        }
     }
 
     func chats(for productID: UUID, includingAutomationRuns: Bool) -> [Chat] {
@@ -516,7 +525,7 @@ final class ConversationStore {
     /// thread. And the id is the phone's, so asking twice — a reply lost on the way back — finds
     /// the chat the first request made instead of making a second one.
     @discardableResult
-    func adoptChat(id: UUID, for productID: UUID) -> Chat {
+    func adoptChat(id: UUID, for productID: UUID, byAgent: Bool = false) -> Chat {
         if let existing = chat(id: id) { return existing }
         // The window shows `openChatID`, or else the newest chat. A chat the phone just made is
         // the newest, so without pinning what is on screen now the Mac jumped to it and took him
@@ -524,7 +533,8 @@ final class ConversationStore {
         if openChatID[productID] == nil, let shown = currentChatID(for: productID) {
             openChatID[productID] = shown
         }
-        let chat = Chat(id: id, productID: productID, title: String(localized: "New chat"))
+        var chat = Chat(id: id, productID: productID, title: String(localized: "New chat"))
+        chat.byAgent = byAgent
         chats.append(chat)
         return chat
     }

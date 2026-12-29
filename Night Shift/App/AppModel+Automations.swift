@@ -1790,7 +1790,7 @@ extension AppModel {
     /// otherwise the automation run that is — a product whose only question sits in a run must
     /// not open onto an empty chat.
     func openWhatWaits(inProduct id: UUID) {
-        let chatWaits = conversations.chats(for: id).contains { directPhase(for: $0.id).wantsAttention }
+        let chatWaits = conversations.chats(for: id, includingAutomationRuns: false).contains { directPhase(for: $0.id).wantsAttention }
         if !chatWaits, let run = automationRunsWantingHim(inProduct: id).first {
             if run.chatID != nil, run.state == .running || run.result == .needsYou {
                 openRunChat(run)

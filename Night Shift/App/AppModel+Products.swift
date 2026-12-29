@@ -682,7 +682,7 @@ extension AppModel {
         let destination = replacement.flatMap { projects.project(id: $0) }
             ?? products.product(id: productID)?.defaultProjectID.flatMap { projects.project(id: $0) }
 
-        for chat in conversations.chats(for: productID) {
+        for chat in conversations.chats(for: productID, includingAutomationRuns: false) {
             guard let session = chat.session else { continue }
             let boundToIt = session.primaryProjectID == projectID
                 || projects.project(id: projectID).map {

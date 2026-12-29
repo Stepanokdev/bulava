@@ -8308,6 +8308,23 @@
         }
       }
     },
+    "Agent's chats" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Чаты агента"
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Чати агента"
+          }
+        }
+      }
+    },
     "Agents at once" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -32457,6 +32474,23 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Показати"
+          }
+        }
+      }
+    },
+    "Show all" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Показать все"
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Показати всі"
           }
         }
       }
