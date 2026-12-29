@@ -20,7 +20,7 @@ def roots():
     if override:
         return [p for p in override.split(":") if p and os.path.isdir(p)]
     home = os.path.expanduser("~")
-    return [p for p in [os.path.join(home, ".claude", "projects")] if os.path.isdir(p)]
+    return [p for p in [os.path.join(os.environ.get("CLAUDE_CONFIG_DIR") or os.path.join(home, ".claude"), "projects")] if os.path.isdir(p)]
 
 def project_name(record, path):
     """Which project this was, taken from the record rather than guessed from the folder name.

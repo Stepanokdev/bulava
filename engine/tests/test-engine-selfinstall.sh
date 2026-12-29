@@ -7,6 +7,7 @@
 # has never seen any of it. This drives the real installer out of a real app bundle, against a HOME
 # with nothing in it.
 set -u
+unset CLAUDE_CONFIG_DIR   # the installer follows it, and these tests must stay in their own HOME
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 
 fails=0

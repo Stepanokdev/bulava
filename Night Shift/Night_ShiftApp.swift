@@ -8,6 +8,7 @@ struct NightShiftApp: App {
     // hooks inside every worker — takes its state folder from the environment it inherits.
     @State private var model: AppModel = {
         AppChannel.prepareProcessEnvironment()
+        ClaudeHome.adopt(AppSettings.load().claudeFolderPath)
         return AppModel()
     }()
     @State private var updates = UpdateController()

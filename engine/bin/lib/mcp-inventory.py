@@ -28,7 +28,7 @@ def transcript_roots():
     override = os.environ.get("SUPERVISOR_TRANSCRIPT_ROOT")
     if override:
         return [p for p in override.split(":") if p and os.path.isdir(p)]
-    return [p for p in [os.path.join(home, ".claude", "projects")] if os.path.isdir(p)]
+    return [p for p in [os.path.join(os.environ.get("CLAUDE_CONFIG_DIR") or os.path.join(home, ".claude"), "projects")] if os.path.isdir(p)]
 
 def tool_key(name):
     """The shape a server's name takes inside a tool name.
@@ -164,7 +164,7 @@ def scope_of(name, config):
     return "unknown"
 
 def read_config():
-    path = os.path.expanduser("~/.claude.json")
+    path = os.path.join(os.environ.get("CLAUDE_CONFIG_DIR") or os.path.expanduser("~"), ".claude.json")
     try:
         data = json.load(open(path, encoding="utf-8"))
     except (OSError, ValueError):

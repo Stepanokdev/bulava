@@ -90,7 +90,7 @@ actor WeekCollector {
         static var standard: Sources {
             let home = FileManager.default.homeDirectoryForCurrentUser
             return Sources(
-                claudeProjects: AgentHome.root.appendingPathComponent(".claude/projects"),
+                claudeProjects: ClaudeHome.projects,
                 codexSessions: AgentHome.root.appendingPathComponent(".codex/sessions"),
                 decisions: home.appendingPathComponent(".claude/supervisor/decisions.jsonl"),
                 conversations: home.appendingPathComponent("Library/Application Support/NightShift/conversations.json"))
@@ -327,7 +327,8 @@ actor WeekCollector {
     /// state, a report, a generated or lock file.
     nonisolated static func isCountedEdit(_ path: String) -> Bool {
         let home = FileManager.default.homeDirectoryForCurrentUser.path
-        if isServicePath(path + "/") || path.hasPrefix(home + "/.claude/") || path.contains("/artifacts/") { return false }
+        if isServicePath(path + "/") || path.hasPrefix(home + "/.claude/")
+            || path.hasPrefix(ClaudeHome.directory().path + "/") || path.contains("/artifacts/") { return false }
         let url = URL(fileURLWithPath: path)
         return !generatedExtensions.contains(url.pathExtension) && !generatedNames.contains(url.lastPathComponent)
     }

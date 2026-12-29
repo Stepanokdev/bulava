@@ -177,7 +177,8 @@ Both scripts are in this repository ([`site/install.sh`](site/install.sh),
 [`site/install.ps1`](site/install.ps1)), so you can read them first. On macOS and Linux the engine
 goes into `~/.night-shift`, seven commands are linked into `~/.local/bin`, three slash commands are
 written into `~/.claude/commands`, and Claude Code's status line and worker hooks are set. It backs up
-`~/.claude/settings.json` before touching it. On Windows the same thing happens inside the WSL2
+`~/.claude/settings.json` before touching it. With `CLAUDE_CONFIG_DIR` set, the slash commands and
+the status line go into that folder instead. On Windows the same thing happens inside the WSL2
 distribution, and `night-shift`, `night-queue` and `deep-audit` become ordinary commands in cmd,
 PowerShell and Windows Terminal. Windows paths such as `C:\code\app` are translated on the way in.
 Claude Code and Codex have to be installed and signed in inside WSL, because that is where they run.

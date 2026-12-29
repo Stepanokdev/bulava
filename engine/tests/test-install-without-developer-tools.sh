@@ -7,6 +7,7 @@
 # "See `man xcode-select` for more details." — which Bulava showed as the reason. That is a 1.13
 # user's report, word for word (fingerprint 8e6197936f0c498c, 2026-10-11).
 set -u
+unset CLAUDE_CONFIG_DIR   # the installer follows it, and these tests must stay in their own HOME
 ENGINE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
 fails=0

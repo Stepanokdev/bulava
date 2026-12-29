@@ -11,7 +11,7 @@ import os
 import sys
 from pathlib import Path
 
-PROJECTS_DIR = Path.home() / ".claude" / "projects"
+PROJECTS_DIR = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude") / "projects"
 
 # The output is a transcript of one person's real decisions — their projects, their clients, the
 # questions they were asked about them. It used to be written into the engine checkout and was

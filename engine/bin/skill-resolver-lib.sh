@@ -182,9 +182,9 @@ skill_installed() {  # $1=project dir $2=skill name
   local d="$1" n="$2"
   [ -f "$d/.claude/skills/$n/SKILL.md" ] && return 0
   [ -f "$d/.agents/skills/$n/SKILL.md" ] && return 0
-  [ -f "$HOME/.claude/skills/$n/SKILL.md" ] && return 0
-  ls "$HOME/.claude/plugins"/*/"$n"/SKILL.md >/dev/null 2>&1 && return 0
-  ls "$HOME/.claude/plugins"/*/skills/"$n"/SKILL.md >/dev/null 2>&1 && return 0
+  [ -f "$(claude_config_dir)/skills/$n/SKILL.md" ] && return 0
+  ls "$(claude_config_dir)/plugins"/*/"$n"/SKILL.md >/dev/null 2>&1 && return 0
+  ls "$(claude_config_dir)/plugins"/*/skills/"$n"/SKILL.md >/dev/null 2>&1 && return 0
   return 1
 }
 
@@ -256,17 +256,17 @@ skill_location() {  # $1=project dir $2=name $3=scope(project|global|plugin|"") 
     project) [ -f "$d/.claude/skills/$n/SKILL.md" ] && { printf 'project\t%s\n' "$d/.claude/skills/$n"; return 0; }
              [ -f "$d/.agents/skills/$n/SKILL.md" ] && { printf 'project\t%s\n' "$d/.agents/skills/$n"; return 0; }
              return 1 ;;
-    global)  [ -f "$HOME/.claude/skills/$n/SKILL.md" ] && { printf 'global\t%s\n' "$HOME/.claude/skills/$n"; return 0; }
+    global)  [ -f "$(claude_config_dir)/skills/$n/SKILL.md" ] && { printf 'global\t%s\n' "$(claude_config_dir)/skills/$n"; return 0; }
              return 1 ;;
-    plugin)  for p in "$HOME/.claude/plugins"/*/"$n" "$HOME/.claude/plugins"/*/skills/"$n"; do
+    plugin)  for p in "$(claude_config_dir)/plugins"/*/"$n" "$(claude_config_dir)/plugins"/*/skills/"$n"; do
                [ -f "$p/SKILL.md" ] && { printf 'plugin\t%s\n' "$p"; return 0; }
              done
              return 1 ;;
   esac
   [ -f "$d/.claude/skills/$n/SKILL.md" ] && { printf 'project\t%s\n' "$d/.claude/skills/$n"; return 0; }
   [ -f "$d/.agents/skills/$n/SKILL.md" ] && { printf 'project\t%s\n' "$d/.agents/skills/$n"; return 0; }
-  [ -f "$HOME/.claude/skills/$n/SKILL.md" ] && { printf 'global\t%s\n' "$HOME/.claude/skills/$n"; return 0; }
-  for p in "$HOME/.claude/plugins"/*/"$n" "$HOME/.claude/plugins"/*/skills/"$n"; do
+  [ -f "$(claude_config_dir)/skills/$n/SKILL.md" ] && { printf 'global\t%s\n' "$(claude_config_dir)/skills/$n"; return 0; }
+  for p in "$(claude_config_dir)/plugins"/*/"$n" "$(claude_config_dir)/plugins"/*/skills/"$n"; do
     [ -f "$p/SKILL.md" ] && { printf 'plugin\t%s\n' "$p"; return 0; }
   done
   return 1

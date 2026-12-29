@@ -11,9 +11,7 @@ nonisolated enum ClaudeFolderTrust {
         case unknown
     }
 
-    static var configURL: URL {
-        FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".claude.json")
-    }
+    static var configURL: URL { ClaudeHome.configFile() }
 
     static func verdict(forProjectPath path: String, configURL: URL = configURL) -> Verdict {
         guard let data = try? Data(contentsOf: configURL) else { return .unknown }

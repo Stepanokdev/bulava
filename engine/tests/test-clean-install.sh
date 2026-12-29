@@ -5,6 +5,7 @@
 # never run Claude Code it died on its very first line — `cp: settings.json: No such file or
 # directory` — before doing anything at all. That is the one case an installer exists for.
 set -u
+unset CLAUDE_CONFIG_DIR   # the installer follows it, and these tests must stay in their own HOME
 ENGINE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
 fails=0
