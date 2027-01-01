@@ -1,0 +1,22 @@
+[Unit]
+Description=Bulava web interface
+# Listens on the gateway of Traefik's Docker network, which exists only once Docker is up.
+After=network-online.target docker.service bulava-engine.service
+Wants=network-online.target bulava-engine.service
+
+[Service]
+User=bulava
+Group=bulava
+EnvironmentFile=/etc/bulava-web/engine.env
+EnvironmentFile=/etc/bulava-web/web.env
+WorkingDirectory=/var/lib/bulava-web
+ExecStart=/usr/bin/node --disable-warning=ExperimentalWarning /opt/bulava-web/app/server.mjs
+Restart=always
+RestartSec=2
+# Deliveries and engine watchdogs started from here outlive a restart of the page.
+KillMode=process
+NoNewPrivileges=true
+InaccessiblePaths=-/opt/traefik -/opt/containerd -/run/docker.sock -/root
+
+[Install]
+WantedBy=multi-user.target

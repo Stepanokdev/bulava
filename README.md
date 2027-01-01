@@ -120,6 +120,7 @@ digests and the procedure that produced them are published at
 | `Night Shift/` | the macOS app — SwiftUI, `NavigationSplitView`, a native `.inspector` |
 | `engine/` | the work engine: sessions, the review gate, the verifier, the queue, the watchdog |
 | `bulava-mobile/` | Bulava on the phone — Compose Multiplatform for Android and iPhone, a window onto the Mac |
+| `bulava-web/` | Bulava in the browser — a page for the engine on a Linux server of your own, see [its README](bulava-web/README.md) |
 | `link-protocol/` | the contract between the Mac and the phone, with the files both sides are tested against |
 | `server/report-inbox/` | where Bulava's anonymous error reports and weekly usage summaries land: everything a Mac sends, so it can be read |
 | `site/install.sh` | the one-liner below, in full — the thing you would be piping into `bash` |
@@ -261,6 +262,14 @@ cd bulava-mobile
 ./gradlew :androidApp:assembleDebug        # Android
 ./gradlew :shared:testAndroidHostTest      # the phone's logic and its half of the wire contract
 open iosApp/iosApp.xcodeproj               # iPhone
+```
+
+The web interface builds from its own folder too, with Node 22:
+
+```bash
+cd bulava-web
+npm install
+npm run typecheck && npm test              # against a stand-in engine; no server and no models
 ```
 
 ### Where it keeps things

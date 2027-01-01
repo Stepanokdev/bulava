@@ -1,0 +1,39 @@
+The gate knew what the reviewer saw only by one frame ("frame 1 — …") and took "Frames 1–2 — …" for nothing seen.
+A message sent straight to Claude (mode "plain") left the marker of the Stop before it, so the chat went on being called stopped
+and another chat could take its folder. The other ways a message goes already remove it.
+--- a/bin/lib/review-eyes.sh
++++ b/bin/lib/review-eyes.sh
+@@ -215,7 +215,7 @@
+   # ('a toast "Failed to load data"'), never the reviewer's.
+   printf '%s' "$1" | python3 -c '
+ import re, sys
+-ref = re.compile(r"""^[*_`"«]*((frame|кадр|screenshot|знімок)\s*[#№]?\d+|https?://[^\s—–]+|(localhost|127\.0\.0\.1):\d+[^\s—–]*)(\s*[—–]\s*|\s+-\s+|:\s+)(?=\S)""", re.I)
++ref = re.compile(r"""^[*_`"«]*((frames?|кадри?|screenshots?|знімок|знімки)\s*[#№]?\d+((\s*[—–-]\s*|\s*,\s*(and\s+)?|\s+(and|to|і|й|та)\s+)[#№]?\d+)*|https?://[^\s—–]+|(localhost|127\.0\.0\.1):\d+[^\s—–]*)(\s*[—–]\s*|\s+-\s+|:\s+)(?=\S)(?!\d+\s*$)""", re.I)
+ failed = re.compile(r"(fail\w*|unable|could\s*n.?t|cannot|can.?t|did\s*n.?t|does\s*n.?t|won.?t|not)\s+(to\s+)?(be\s+)?(load|open|render|reach|connect|display|attach|view|see)|connection\s+(refused|reset|error)|timed?\s*out|(browser|page|frame|server|site|url)\s+(is\s+|was\s+)?(unavailable|not\s+available|down)|(page|screen|frame|image|picture|screenshot|сторінк|екран|кадр|зображ|знім|страниц|экран)\w*\s+(is\s+|was\s+|був\s+|була\s+|було\s+|был\w*\s+)?(blank|empty|white|порожн|біл|пуст|бел)|(blank|empty|white|порожн\w*|біл\w*|пуст\w*|бел\w*)\s+(page|screen|frame|image|picture|screenshot|сторінк|екран|кадр|зображ|знім|страниц|экран)|no\s+frames?|не\s*вдал\w*\s+(відкри|завантаж|підключ|показа|переглян|побач)|не\s*змог\w*\s+(відкри|завантаж|підключ|переглян|побач)|не\s*(відкри|завантаж)\w*|(сторінк|браузер|кадр|сервер|сайт)\w*\s+(був\s+|була\s+)?недоступ|кадрів\s+немає|не\s*удал\w*\s+(откры|загруз|посмотр)|не\s*(откры|загруз)\w*", re.I)
+ # What the account begins with is what happened to the look: a negative or a failure there is
+ # nothing seen ("— unavailable", "— не вдалося переглянути"). Blank or empty is nothing seen only of
+--- a/bin/worker-send.sh
++++ b/bin/worker-send.sh
+@@ -239,6 +239,9 @@
+     exit 2
+   fi
+   trap 'delivery_release "$SUP_INSTANCES/$slug"' EXIT
++  # The Stop before this message is told from one pressed while it is typed: that one empties the file.
++  _stop="$SUP_INSTANCES/$slug/director-stopped"
++  [ -e "$_stop" ] && echo before > "$_stop"
+   inject_task "$session" "$MSG"; rc=$?
+   case "$rc" in
+     0) # A turn is confirmed running. What that MEANS depends on the intent: more work
+@@ -251,6 +254,12 @@
+        fi
+        [ -n "$MESSAGE_ID" ] && reset_review_budget "$SUP_INSTANCES/$slug"
+        rm -f "$SUP_INSTANCES/$slug/resume-pending" 2>/dev/null || true
++       # He wrote again, so the earlier Stop is over. Taken away first and looked at after: a Stop that
++       # comes at this very moment writes a marker of its own.
++       if mv -f "$_stop" "$_stop.$$" 2>/dev/null; then
++         [ -s "$_stop.$$" ] || ln "$_stop.$$" "$_stop" 2>/dev/null
++         rm -f "$_stop.$$"
++       fi
+        echo "TIER=live"
+        exit 0 ;;
+     2) # Typed but nothing started — almost always a usage limit. inject_task has already

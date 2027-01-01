@@ -1,0 +1,23 @@
+// One chat manages another for the person: opens it, stops it, writes again. Then the stopped chat is itself again.
+import * as t from "./client.mjs";
+await t.login();
+const run = { claudeModel: "sonnet", pipeline: "plain", review: false };
+const p = await t.project("Live check manager", run), q = await t.project("Live check managed", run);
+const boss = await t.chat(p), theirs = async () => (await t.state()).chats.filter((c) => c.projectId === q);
+await t.send(boss, "In the project “Live check managed” start one new chat for me with this message: Run exactly this in the terminal: sleep 120. Then reply with the word DELTA. Do not wait for it.");
+const [made] = await t.until("the other chat appears", async () => { const l = await theirs(); return l.length && l; }, 150);
+await t.until("it works", async () => (await t.chatState(made.id)).phase === "working", 90);
+await t.settled(boss);
+let list = await t.items(made.id);
+t.check("its message is signed with the chat that wrote it", list.find((i) => i.kind === "user").data.from?.chat === boss, list[0]);
+await t.send(boss, "Stop that chat's work.");
+await t.until("it stops", async () => (await t.chatState(made.id)).phase === "stopped", 150);
+await t.settled(boss);
+await t.send(boss, "Now write to that same chat: Reply with one word: ECHO.");
+await t.until("it answers", async () => /ECHO/.test(t.said(await t.items(made.id))), 180);
+const end = await t.settled(made.id);
+list = await t.items(made.id);
+t.check("a message after Stop: the chat is no longer called stopped", end.phase === "done" || end.phase === "working", end.phase);
+t.check("one Stop, signed", list.filter((i) => i.kind === "event" && i.data.code === "stopped").map((i) => i.data.from?.chat).join() === boss, list.filter((i) => i.kind === "event"));
+t.check("one chat, not two", (await theirs()).length === 1);
+await t.finish();

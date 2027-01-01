@@ -44,7 +44,8 @@ whichever copies are already on your machine, under your own accounts.
 The phone app's libraries are not in this repository either: Gradle fetches them when it builds —
 Kotlin and kotlinx (coroutines, serialization), Compose Multiplatform and its Material 3,
 AndroidX (AppCompat, Activity, Lifecycle, CameraX, Glance), OkHttp, ML Kit's barcode scanner and
-a Markdown renderer for Compose — each under its own licence. The
+a Markdown renderer for Compose — each under its own licence. Neither are the web interface's
+(`bulava-web/`): npm fetches them, and `package-lock.json` names every one with its licence. The
 two Go services, `server/report-inbox` and `bulava-mobile/push-relay`, use Go's standard library
 only.
 

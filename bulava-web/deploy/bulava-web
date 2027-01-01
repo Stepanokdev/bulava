@@ -1,0 +1,19 @@
+#!/bin/bash
+# Installed as /usr/local/bin/bulava-web. Runs as root:
+#   bulava-web passkey-link    a one-time link, good for 30 minutes, for adding a passkey
+#   bulava-web set-password    reads the new password from the terminal
+#   bulava-web set-openai-key  reads the key for dictation from the terminal
+set -euo pipefail
+cd /var/lib/bulava-web
+[ $# -gt 0 ] || { grep '^#   ' "$0" | cut -c5-; exit 2; }
+# The key and its check belong to the version about to be deployed, while there is one.
+APP=/opt/bulava-web/app
+case "$1" in set-openai-key|check-dictation) [ ! -f "$APP.new/server.mjs" ] || APP="$APP.new";; esac
+run() { runuser -u bulava -- env $(grep -hv '^#' /etc/bulava-web/engine.env /etc/bulava-web/web.env | xargs) /usr/bin/node --disable-warning=ExperimentalWarning "$APP/server.mjs" "$@"; }
+if [ "$1" = set-password ] && [ -t 0 ]; then
+  read -rsp "New password: " P; echo
+  printf %s "$P" | run set-password
+elif [ "$1" = set-openai-key ] && [ -t 0 ]; then
+  read -rsp "OpenAI key: " K; echo
+  printf %s "$K" | run set-openai-key
+else run "$@"; fi

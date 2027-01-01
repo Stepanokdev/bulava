@@ -1,0 +1,20 @@
+#!/bin/bash
+# A stand-in for the agents' Docker: remembers what it was asked and answers from two flags.
+S="$SUPERVISOR_STATE_DIR"; host="$2"; shift 2
+echo "$host $*" >> "$S/docker.log"
+[ -e "$S/docker-off" ] && { echo "Cannot connect to the Docker daemon"; exit 1; }
+case "$1 $2" in
+  "system df")
+    n=3; [ -e "$S/docker-empty" ] && n=0
+    [ -e "$S/docker-unused-gone" ] && n=1
+    echo "{\"Active\":\"$((n > 0))\",\"Reclaimable\":\"1GB\",\"Size\":\"$((n * 40))MB\",\"TotalCount\":\"$n\",\"Type\":\"Containers\"}"
+    echo "{\"Active\":\"1\",\"Reclaimable\":\"1GB\",\"Size\":\"$((n * 2)).4GB\",\"TotalCount\":\"$((n * 4))\",\"Type\":\"Images\"}"
+    [ -e "$S/docker-empty" ] && v=0 || v=2
+    echo "{\"Active\":\"1\",\"Reclaimable\":\"0B\",\"Size\":\"$((v * 160))MB\",\"TotalCount\":\"$v\",\"Type\":\"Local Volumes\"}"
+    echo "{\"Active\":\"0\",\"Reclaimable\":\"1GB\",\"Size\":\"$((n / 3 * 3))GB\",\"TotalCount\":\"$((n / 3 * 18))\",\"Type\":\"Build Cache\"}" ;;
+  "ps -aq") printf 'aaa111\nbbb222\n' ;;
+  "container prune") : > "$S/docker-unused-gone" ;;
+  "volume prune") : > "$S/docker-empty" ;;
+  "image prune") [ -e "$S/docker-stuck" ] && { echo "Error: image is in use"; exit 1; } ;;
+esac
+exit 0
