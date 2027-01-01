@@ -1,0 +1,25 @@
+# The tmux server every worker lives in. It is separate from the web app on purpose:
+# restarting or redeploying the web app must never end a running conversation.
+[Unit]
+Description=Bulava engine (tmux server for workers)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=forking
+User=bulava
+Group=bulava
+WorkingDirectory=/home/bulava
+EnvironmentFile=/etc/bulava-web/engine.env
+ExecStart=/usr/bin/tmux -L bulava new-session -d -s keeper "sleep infinity"
+ExecStop=/usr/bin/tmux -L bulava kill-server
+Restart=on-failure
+RestartSec=2
+# Neighbouring deployments do not exist for anything an agent runs, and neither does the server's own Docker: its socket
+# is root over all of them. The agents have a Docker of their own (deploy/docker.sh). Only what every server here has is
+# named below; the folders of your other sites go into a drop-in, see "Other sites on the same server" in README.md.
+InaccessiblePaths=-/opt/traefik -/opt/containerd -/run/docker.sock -/root -/var/lib/bulava-web/private
+NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target

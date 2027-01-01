@@ -1,0 +1,7 @@
+#!/bin/bash
+# tmux -L <socket> <command> -t <target>
+t="${5#=}"; F="$SUPERVISOR_STATE_DIR/sessions/$t"
+case "$3" in
+  has-session) [ -e "$F" ] ;;
+  kill-session) rm -f "$F" ;;
+esac

@@ -1,0 +1,22 @@
+// The web service is restarted in the middle of a turn: the work goes on and the page catches up.
+import { execFileSync } from "node:child_process";
+import * as t from "./client.mjs";
+const ssh = (cmd) => execFileSync("ssh", ["-o", "BatchMode=yes", process.env.SERVER, cmd], { encoding: "utf8" }).trim();
+await t.login();
+const p = await t.project("Live check restart", { claudeModel: "haiku", pipeline: "plain", review: false });
+const c = await t.chat(p);
+const id = await t.send(c, "Run exactly this in the terminal: sleep 25 && echo ROWAN > done.txt. Then reply with one word: ROWAN.");
+await t.until("work", async () => (await t.chatState(c)).phase === "working", 90);
+await t.pause(4000);
+const pid = () => ssh("systemctl show -p MainPID --value bulava-web");
+const before = pid();
+ssh("systemctl restart bulava-web");
+t.check("the web service really restarted", pid() !== before);
+const s = await t.until("the page is back", () => t.chatState(c), 20);
+t.check("the turn is still running after it", s.phase === "working", s);
+await t.settled(c, 120);
+const list = await t.items(c);
+t.check("the answer arrived", /ROWAN/.test(t.said(list)), t.said(list));
+t.check("the message was not sent twice", list.filter((i) => i.kind === "user").length === 1 && list.find((i) => i.id === id).data.status === "delivered");
+t.check("the work itself was finished", (await t.ok("GET", `/projects/${p}/files`)).some((f) => f.name === "done.txt"));
+await t.finish();

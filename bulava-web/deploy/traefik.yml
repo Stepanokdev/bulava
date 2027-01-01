@@ -1,0 +1,14 @@
+# Watched by Traefik's file provider: /opt/traefik/dynamic/bulava.yml
+http:
+  routers:
+    bulava:
+      rule: Host(`__DOMAIN__`)
+      entryPoints: [websecure]
+      service: bulava
+      tls:
+        certResolver: letsencrypt
+  services:
+    bulava:
+      loadBalancer:
+        servers:
+          - url: http://__ADDRESS__:8787

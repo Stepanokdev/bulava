@@ -1,0 +1,40 @@
+{
+  "name": "bulava-web",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "license": "SEE LICENSE IN ../LICENSE",
+  "scripts": {
+    "dev:server": "node scripts/dev.mjs",
+    "dev:web": "vite --config web/vite.config.ts",
+    "build": "npm run build:web && npm run build:server",
+    "build:web": "vite build --config web/vite.config.ts",
+    "build:server": "esbuild server/main.ts --bundle --platform=node --target=node22 --format=esm --outfile=dist/server.mjs --external:node:sqlite --log-level=warning && cp server/bulava-chat.mjs dist/",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "node_modules/node/bin/node node_modules/vitest/vitest.mjs run --config tests/vitest.config.ts"
+  },
+  "dependencies": {
+    "@hono/node-server": "^2.1.13",
+    "@simplewebauthn/browser": "^14.2.0",
+    "@simplewebauthn/server": "^14.0.3",
+    "hono": "^4.13.27",
+    "lucide-react": "^1.94.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "react-markdown": "^10.1.0",
+    "rehype-highlight": "^7.0.2",
+    "remark-gfm": "^4.0.1"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.66.1",
+    "@types/node": "^22.20.8",
+    "@types/react": "^19.3.4",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^4.7.0",
+    "esbuild": "^0.28.2",
+    "node": "^22.24.0",
+    "typescript": "^7.1.2",
+    "vite": "^6.4.6",
+    "vitest": "^4.1.12"
+  }
+}

@@ -1,0 +1,24 @@
+// Two chats in one folder, a message during a turn, Stop, and a question.
+import * as t from "./client.mjs";
+await t.login();
+const run = { claudeModel: "haiku", pipeline: "plain", review: false };
+const p = await t.project("Live check queue", run);
+const a = await t.chat(p), b = await t.chat(p);
+await t.send(a, "Run exactly this in the terminal: sleep 25. Then reply with the word ALPHA.");
+await t.until("work starts", async () => (await t.chatState(a)).phase === "working", 90);
+const bm = await t.send(b, "Reply with one word: BRAVO.");
+await t.pause(2500);
+t.check("the second chat waits and says for whom", (await t.chatState(b)).phase === "waitingTurn" && (await t.chatState(b)).waitingOn === a, await t.chatState(b));
+await t.send(a, "And one more word in the reply: GAMMA.");
+await t.settled(a, 120);
+let list = await t.items(a);
+t.check("a message sent during a turn is answered", /ALPHA/.test(t.said(list)) && /GAMMA/.test(t.said(list)), t.said(list));
+await t.until("the second chat gets its turn", async () => /BRAVO/.test(t.said(await t.items(b))), 150);
+await t.settled(b);
+list = await t.items(b);
+t.check("the waiting message went by itself, once, into its own chat", list.filter((i) => i.kind === "user").length === 1 && list.find((i) => i.id === bm).data.status === "delivered" && !/ALPHA|GAMMA/.test(t.said(list)), t.said(list));
+await t.send(a, "Remind me, what was the first word I asked you to reply with? One word.");
+await t.pause(3000); await t.settled(a);
+list = await t.items(a);
+t.check("the first chat comes back with its memory", /ALPHA/i.test(t.said(list.slice(list.findLastIndex((i) => i.kind === "user")))), t.said(list));
+await t.finish();
