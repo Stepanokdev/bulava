@@ -9,7 +9,7 @@ cd /var/lib/bulava-web
 # The key and its check belong to the version about to be deployed, while there is one.
 APP=/opt/bulava-web/app
 case "$1" in set-openai-key|check-dictation) [ ! -f "$APP.new/server.mjs" ] || APP="$APP.new";; esac
-run() { runuser -u bulava -- env $(grep -hv '^#' /etc/bulava-web/engine.env /etc/bulava-web/web.env | xargs) node --disable-warning=ExperimentalWarning "$APP/server.mjs" "$@"; }
+run() { runuser -u bulava -- env $(grep -hv '^#' /etc/bulava-web/engine.env /etc/bulava-web/web.env | xargs) /usr/bin/node --disable-warning=ExperimentalWarning "$APP/server.mjs" "$@"; }
 if [ "$1" = set-password ] && [ -t 0 ]; then
   read -rsp "New password: " P; echo
   printf %s "$P" | run set-password

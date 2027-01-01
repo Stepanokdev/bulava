@@ -15,6 +15,7 @@ rsync -a deploy/ "$HOST:/root/bulava-release/deploy/"
 ssh "$HOST" DOMAIN="$DOMAIN" RELEASE="$RELEASE" VERSION="$COMMIT" 'bash -s' <<'REMOTE'
 set -euo pipefail
 D=/root/bulava-release/deploy
+bash "$D/node.sh"
 ADDRESS="$(docker network inspect traefik-public -f '{{(index .IPAM.Config 0).Gateway}}')"
 chown -R root:root /opt/bulava-web/app.new
 chmod -R u=rwX,go=rX /opt/bulava-web/app.new
@@ -55,7 +56,7 @@ if [ ! -s /var/lib/bulava-web/private/password.json ]; then
   # Readable by root alone; the page keeps only a hash.
   (umask 077; openssl rand -base64 18 | tr -d '/+=\n' > /root/bulava-web-password)
   runuser -u bulava -- env BULAVA_PRIVATE_DIR=/var/lib/bulava-web/private BULAVA_SHARED_DIR=/var/lib/bulava-web/shared \
-    node --disable-warning=ExperimentalWarning /opt/bulava-web/app/server.mjs set-password < /root/bulava-web-password
+    /usr/bin/node --disable-warning=ExperimentalWarning /opt/bulava-web/app/server.mjs set-password < /root/bulava-web-password
 fi
 systemctl enable -q bulava-web
 systemctl restart bulava-web
@@ -65,5 +66,5 @@ sed "s/__DOMAIN__/$DOMAIN/; s/__ADDRESS__/$ADDRESS/" "$D/traefik.yml" > /opt/tra
 cmp -s /opt/traefik/dynamic/.bulava.new /opt/traefik/dynamic/bulava.yml && rm /opt/traefik/dynamic/.bulava.new || mv /opt/traefik/dynamic/.bulava.new /opt/traefik/dynamic/bulava.yml
 echo "running at https://$DOMAIN"
 [ -s /var/lib/bulava-web/private/openai-key ] || echo "dictation is off until it has an OpenAI key: run bulava-web set-openai-key on the server"
-[ -n "$(runuser -u bulava -- node --disable-warning=ExperimentalWarning -e 'const {DatabaseSync}=require("node:sqlite");console.log(new DatabaseSync("/var/lib/bulava-web/private/bulava.db").prepare("SELECT id FROM passkeys LIMIT 1").get()?.id??"")')" ] || echo "nobody can sign in yet: run bulava-web passkey-link on the server and open the link"
+[ -n "$(runuser -u bulava -- /usr/bin/node --disable-warning=ExperimentalWarning -e 'const {DatabaseSync}=require("node:sqlite");console.log(new DatabaseSync("/var/lib/bulava-web/private/bulava.db").prepare("SELECT id FROM passkeys LIMIT 1").get()?.id??"")')" ] || echo "nobody can sign in yet: run bulava-web passkey-link on the server and open the link"
 REMOTE

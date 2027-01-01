@@ -10,13 +10,15 @@ DATA=/var/lib/bulava-web
 install -D -m 644 "$HERE/deploy/needrestart.conf" /etc/needrestart/conf.d/bulava.conf # before the first package
 need=()
 # bubblewrap: the packaged one has the AppArmor profile Codex needs to sandbox its reviewer.
-for p in jq nodejs npm ripgrep build-essential openssl bubblewrap patch; do
+for p in jq nodejs ripgrep build-essential openssl bubblewrap patch; do
   dpkg -s "$p" >/dev/null 2>&1 || need+=("$p")
 done
+[ -x /usr/bin/npm ] || need+=(npm) # NodeSource's nodejs brings its own, and the package npm conflicts with it
 if [ ${#need[@]} -gt 0 ]; then
   apt-get update -qq
   DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends "${need[@]}"
 fi
+bash "$HERE/deploy/node.sh"
 
 id bulava >/dev/null 2>&1 || useradd --system --create-home --home-dir /home/bulava --shell /bin/bash bulava
 chmod 700 /home/bulava

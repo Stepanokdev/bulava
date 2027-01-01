@@ -95,6 +95,9 @@ The page tests open a real browser: run `npx playwright install chromium` once b
 The scripts were written for one arrangement and expect it:
 
 - Ubuntu on x86-64 with systemd, and SSH access as root;
+- Node 22.16 or newer as `/usr/bin/node`. Ubuntu 26.04 has it, and `deploy/provision.sh` installs it. Ubuntu 24.04 has Node 18: there,
+  install `nodejs` 22 from [NodeSource](https://github.com/nodesource/distributions) first. Both scripts stop before changing the
+  app when Node is too old;
 - Docker from Docker's own apt source: `deploy/docker.sh` installs `docker-ce-rootless-extras`;
 - Traefik in Docker, on a network named `traefik-public`, with an entry point `websecure`, a certificate resolver `letsencrypt` and a
   file provider that watches `/opt/traefik/dynamic`. `deploy/traefik.yml` is the route that is put there;
@@ -204,6 +207,8 @@ BULAVA_URL=https://DOMAIN SERVER=root@HOST node tests/live/work.mjs
 settings. `ui`: the way through a browser. `crash`, `restart`, `modes` and `models`: a lost session, a service
 restart, who reviews in each mode, and the model a session really gets. `dictation`: tasks spoken by the voices of this Mac become the right text, file names included; or only the recording in `AUDIO=<file>`, which has to become `EXPECT=<regular expression>`. `rounds`: the Run tab against the engine's journal when Codex sends the work back. `browser`: Claude opens a page and looks at it, and Codex sees it too. `repos`: clones made in an empty project, a project from several addresses, and the agents' Docker. `manage`: one chat opens, stops and continues another. These also need `SERVER=root@HOST`. They create projects in which real models do real work.
 `tests/deploy-key.sh` checks that a deployment stops before replacing anything when the trial recording does not get through.
+`tests/server-node.sh` runs `deploy/provision.sh` in clean Ubuntu containers and starts the built server there, up to where Claude Code and
+systemd are needed. It needs Docker and `npm run build`.
 `tests/docker-clean.sh` checks both cleaning buttons against a real Docker. It needs Docker on this machine and works in a daemon of its
 own that ends with it, never in the server's.
 
