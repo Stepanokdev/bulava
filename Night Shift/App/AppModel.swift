@@ -34,6 +34,11 @@ final class AppModel {
                 LanguageBundle.adopt(settings.interfaceLanguage)
                 LanguageBundle.relaunch(to: settings.interfaceLanguage)
             }
+            if settings.claudeFolderPath != oldValue.claudeFolderPath {
+                ClaudeHome.adopt(settings.claudeFolderPath)
+                // The status line and the slash commands have to be in the new folder too.
+                if case .ready = EngineInstaller.state() { Task { await installEngine(quietly: true) } }
+            }
             let paths = settings.paths
             let askEnabled = settings.askUserEnabled
             let askWait = settings.askUserWaitMinutes * 60

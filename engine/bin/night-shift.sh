@@ -919,6 +919,7 @@ $gone}"
     printf 'subscription\n' > "$IDIR/auth-mode"
     # The same choices the launch line below carries, written where a later process can read them.
     # A preflight or a consultation started by the app is not a child of this tmux session.
+    claude_config_dir_record "$IDIR"
     run_env_save "$IDIR"
     GEN="$(new_worker_generation "$IDIR")"
     LAUNCH_ENV="$(subscription_env_prefix) ORCHESTRATOR_RUN_ID=$(shq "$RUN_ID") $(run_env_stamp)"
@@ -1345,6 +1346,7 @@ $gone}"
       echo "resume-refused=transcript" >&2
       exit 1
     fi
+    claude_config_dir_follow "$RESUME_SID"
     # Before anything is touched: a conversation alive somewhere else is not started a second time.
     # Asked under the conversation's own lock, held until this resume is confirmed or rolled back —
     # two folders resuming one id at the same moment would otherwise each find nobody running it.
@@ -1496,6 +1498,7 @@ $gone}"
     # The same choices the launch line below carries, written where a later process can read them.
     # A preflight or a consultation started by the app is not a child of this tmux session.
     server_profile_guard
+    claude_config_dir_record "$IDIR"
     run_env_save "$IDIR"
     EFFORT_FLAG="$(claude_effort_launch_flag)"
     MODEL_FLAG=""; [ -n "${SUPERVISOR_CLAUDE_MODEL:-}" ] && MODEL_FLAG="--model $(shq "$SUPERVISOR_CLAUDE_MODEL") "
@@ -1729,20 +1732,23 @@ $gone}"
         exit 0 ;;
     esac
 
-    echo "прибираю слеш-команди Claude Code"
-    for c in deep-audit night queue; do
-      dst="$HOME/.claude/commands/$c.md"
-      [ -f "$dst" ] && cmp -s "$ROOT/claude-commands/$c.md" "$dst" && rm -f "$dst"
-    done
-
-    echo "повертаю ~/.claude/settings.json"
-    ROOT="$ROOT" python3 - <<'PYEOF'
+    # Every folder install.sh may have written to. Only what names this engine is taken out, so a
+    # folder it was never installed into is left as it is.
+    while IFS= read -r cdir; do
+      echo "прибираю слеш-команди й налаштування Claude Code: $cdir"
+      for c in deep-audit night queue; do
+        dst="$cdir/commands/$c.md"
+        [ -f "$dst" ] && cmp -s "$ROOT/claude-commands/$c.md" "$dst" && rm -f "$dst"
+      done
+      ROOT="$ROOT" CLAUDE_DIR="$cdir" python3 - <<'PYEOF'
 import json, os, pathlib
 root = os.environ["ROOT"]
-p = pathlib.Path.home() / ".claude" / "settings.json"
+p = pathlib.Path(os.environ["CLAUDE_DIR"]) / "settings.json"
 try:
     s = json.loads(p.read_text())
     if not isinstance(s, dict):
+        raise ValueError
+    if root not in json.dumps(s, ensure_ascii=False):
         raise ValueError
 except Exception:
     print("  (немає що повертати)")
@@ -1764,6 +1770,7 @@ if "hooks" in s and not s["hooks"]:
 p.write_text(json.dumps(s, indent=2, ensure_ascii=False) + "\n")
 print("  прибрано все, що вказувало на движок; решта налаштувань на місці")
 PYEOF
+    done < <(claude_config_dirs)
     rm -f "$HOME/.claude/supervisor/worker-settings.json"
 
     echo ""

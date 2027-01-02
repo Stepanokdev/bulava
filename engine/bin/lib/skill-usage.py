@@ -16,7 +16,7 @@ def transcript_roots():
     override = os.environ.get("SUPERVISOR_TRANSCRIPT_ROOT")
     if override:
         return [p for p in override.split(":") if p and os.path.isdir(p)]
-    return [p for p in [os.path.join(home, ".claude", "projects")] if os.path.isdir(p)]
+    return [p for p in [os.path.join(os.environ.get("CLAUDE_CONFIG_DIR") or os.path.join(home, ".claude"), "projects")] if os.path.isdir(p)]
 
 def scan_uses():
     uses, last, files = collections.Counter(), {}, 0
@@ -117,8 +117,8 @@ def plugin_roots():
     as installed would turn a housekeeping window into a catalogue of things the machine does not
     have. Each entry names its own `installPath`, so nothing is guessed.
     """
-    home = os.path.expanduser("~")
-    manifest = os.path.join(home, ".claude", "plugins", "installed_plugins.json")
+    claude = os.environ.get("CLAUDE_CONFIG_DIR") or os.path.join(os.path.expanduser("~"), ".claude")
+    manifest = os.path.join(claude, "plugins", "installed_plugins.json")
     try:
         data = json.load(open(manifest, encoding="utf-8"))
     except (OSError, ValueError):
@@ -149,8 +149,8 @@ def installed(projects):
     A name is not unique across roots either: two projects may each have `design`. Rows are keyed
     by (scope, path) and carry the directory they live in, so the app can act on the right one.
     """
-    home = os.path.expanduser("~")
-    roots = [("global", os.path.join(home, ".claude", "skills"), "")]
+    claude = os.environ.get("CLAUDE_CONFIG_DIR") or os.path.join(os.path.expanduser("~"), ".claude")
+    roots = [("global", os.path.join(claude, "skills"), "")]
     for project in projects:
         # Both are project-local. The distinction between them is a layout detail, not a scope.
         roots.append(("project", os.path.join(project, ".claude", "skills"), project))

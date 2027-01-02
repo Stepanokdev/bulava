@@ -51,11 +51,13 @@ skipped() {
 # And the verifier's own mode: a final check runs under `VERIFY_FINAL=1`, and every suite that drives
 # verify.sh inherited it — only final checks ran, no stack, empty evidence: fourteen suites red only
 # as a final check (5 Dec).
+# And CLAUDE_CONFIG_DIR: the installer follows it, so a test with a HOME of its own would still have
+# written into the real Claude Code settings of whoever runs the suite.
 SCRUB=()
 while IFS='=' read -r _name _rest; do
   case "$_name" in
     SUPERVISOR_TEST_JOBS|SUPERVISOR_TEST_SKIP|SUPERVISOR_TEST_CACHE|SUPERVISOR_TEST_CACHE_DIR) ;;
-    SUPERVISOR_*|ORCHESTRATOR_*|IDIR|BULAVA_*|RUN_EVENT_*|LEDGER_*|VERIFY_*)
+    SUPERVISOR_*|ORCHESTRATOR_*|IDIR|BULAVA_*|RUN_EVENT_*|LEDGER_*|VERIFY_*|CLAUDE_CONFIG_DIR)
       SCRUB=(${SCRUB[@]+"${SCRUB[@]}"} -u "$_name") ;;
   esac
 done <<EOF_ENV

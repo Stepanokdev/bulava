@@ -174,7 +174,7 @@ During the day (without `night-mode`) every hook is a no-op: questions reach you
 ## Installing (once)
 
 ```bash
-bash install.sh   # backs up and updates ~/.claude/settings.json; restart Claude Code
+bash install.sh   # backs up and updates settings.json in ~/.claude (or $CLAUDE_CONFIG_DIR); restart Claude Code
 ```
 
 ## Using it

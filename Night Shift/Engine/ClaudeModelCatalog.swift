@@ -82,11 +82,7 @@ nonisolated struct ClaudeModelCatalog: Equatable, Sendable {
 
     // MARK: - Where it lives
 
-    static var configDirectory: URL {
-        ProcessInfo.processInfo.environment["CLAUDE_CONFIG_DIR"].flatMap {
-            $0.isEmpty ? nil : URL(fileURLWithPath: $0)
-        } ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".claude")
-    }
+    static var configDirectory: URL { ClaudeHome.directory() }
 
     static var cacheDirectory: URL { configDirectory.appendingPathComponent("cache/model-catalog") }
 

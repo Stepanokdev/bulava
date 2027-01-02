@@ -10,8 +10,9 @@
 #   3. runs the engine's own installer, which links seven commands into ~/.local/bin,
 #      writes three slash commands into ~/.claude/commands, sets Claude Code's status line
 #      and writes the worker hooks into ~/.claude/supervisor/worker-settings.json.
+#      With CLAUDE_CONFIG_DIR set, the slash commands and the status line go there instead.
 #
-# It backs up ~/.claude/settings.json before touching it, and `night-shift uninstall` takes all
+# It backs up Claude Code's settings.json before touching it, and `night-shift uninstall` takes all
 # of it back out again.
 #
 # Where: macOS, Linux, and Windows through WSL2 (`install.ps1` sets that up and calls this inside

@@ -12,6 +12,7 @@
 # a test that skips — which for this particular claim reads as "nothing was lost" when nothing was
 # checked.
 set -u
+unset CLAUDE_CONFIG_DIR   # the installer follows it, and these tests must stay in their own HOME
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 
 # The engine under test. Defaults to this checkout, and is pointed at a release's bundled copy for

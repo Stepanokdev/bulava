@@ -148,7 +148,7 @@ broad_fence() {
   # memory through a heredoc instead, which no gate looks at: the deny protected nothing and only
   # forced the detour. Another project's memory stays outside.
   local _mem
-  _mem="$HOME/.claude/projects/$(printf '%s' "$PROJ" | sed 's/[^A-Za-z0-9]/-/g')/memory"
+  _mem="$(claude_config_dir)/projects/$(printf '%s' "$PROJ" | sed 's/[^A-Za-z0-9]/-/g')/memory"
   case "$abs/" in "$_mem"/*) exit 0 ;; esac
   case "$abs/" in /tmp/*|/private/tmp/*|/var/folders/*|/private/var/folders/*) exit 0 ;; esac
   [ -n "${TMPDIR:-}" ] && case "$abs/" in "${TMPDIR%/}"/*) exit 0 ;; esac

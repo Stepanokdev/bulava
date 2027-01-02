@@ -836,7 +836,7 @@ final class PreflightRunner {
         // This used to read ~/.claude/mcp.json, which nothing writes, and said "not wired up" on a
         // Mac where the bridge had been configured for months.
         let configured = Self.chromeDevtoolsConfigured(
-            claudeConfig: FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".claude.json"))
+            claudeConfig: ClaudeHome.configFile())
         guard let browser else {
             return PreflightCheck(id: "browser", titleKey: "No browser for web work",
                                   detailKey: "Browser work — checking a site, filling a console — needs a Chrome-family browser.",

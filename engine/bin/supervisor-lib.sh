@@ -22,6 +22,54 @@ SUP_STATE="${SUPERVISOR_STATE_DIR:-$HOME/.claude/supervisor}"
 SUP_INSTANCES="$SUP_STATE/instances"
 CODEX_LOG="${SUPERVISOR_CODEX_LOG:-$SUP_STATE/codex.log}"
 
+# ------------------------------------------------------------------ which Claude account
+#
+# CLAUDE_CONFIG_DIR gives Claude Code a folder of its own — settings, sign-in, conversations — and
+# is how one machine keeps two accounts. A run belongs to the folder it was started with. Folders
+# other than ~/.claude are remembered in `claude-config-dirs`, because the variable is often set in
+# one shell and not in the next, and the app has none at all.
+claude_config_dir() { printf '%s' "${CLAUDE_CONFIG_DIR:-$HOME/.claude}"; }
+
+claude_config_dirs() {   # every folder a run may be using, this process's own first; one per line
+  { claude_config_dir; printf '\n%s\n' "$HOME/.claude"
+    cat "$SUP_STATE/claude-config-dirs" 2>/dev/null; } | awk 'NF && !seen[$0]++'
+}
+
+claude_config_dir_record() {   # $1=instance dir — the run keeps the folder it is started with
+  local d="${CLAUDE_CONFIG_DIR:-}"
+  printf '%s\n' "$d" > "$1/claude-config-dir" 2>/dev/null || true
+  [ -z "$d" ] || grep -qxF -- "$d" "$SUP_STATE/claude-config-dirs" 2>/dev/null \
+    || printf '%s\n' "$d" >> "$SUP_STATE/claude-config-dirs" 2>/dev/null || true
+}
+
+claude_config_dir_load() {   # $1=instance dir
+  local d
+  [ -r "$1/claude-config-dir" ] || return 0      # started before this was recorded
+  d="$(cat "$1/claude-config-dir" 2>/dev/null)"
+  [ -n "$d" ] || { unset CLAUDE_CONFIG_DIR; return 0; }
+  # A worker can write to its instance folder, and a Claude folder carries hooks: only one that a
+  # start or the installer recorded is used.
+  grep -qxF -- "$d" "$SUP_STATE/claude-config-dirs" 2>/dev/null && export CLAUDE_CONFIG_DIR="$d"
+  return 0
+}
+
+claude_transcript_file() {   # $1=Claude session id → its transcript, whichever folder keeps it
+  local d p
+  while IFS= read -r d; do
+    p="$(find "$d/projects" -maxdepth 2 -name "$1.jsonl" -print -quit 2>/dev/null)"
+    [ -n "$p" ] && { printf '%s' "$p"; return 0; }
+  done < <(claude_config_dirs)
+  return 1
+}
+
+claude_config_dir_follow() {   # $1=Claude session id — use the folder that keeps this conversation
+  local p d
+  p="$(claude_transcript_file "$1")" || return 0
+  d="${p%/projects/*}"
+  [ "$d" = "$(claude_config_dir)" ] && return 0
+  if [ "$d" = "$HOME/.claude" ]; then unset CLAUDE_CONFIG_DIR; else export CLAUDE_CONFIG_DIR="$d"; fi
+}
+
 # ------------------------------------------------------------------ which Codex answers
 #
 # The newest Codex on this Mac, not merely the first one on PATH.
@@ -133,6 +181,9 @@ run_env_stamp() {
   # ever be telling it where it already is.
   [ "${SUPERVISOR_STATE_DIR:-}" != "" ] && [ "$SUPERVISOR_STATE_DIR" != "$HOME/.claude/supervisor" ] \
     && printf 'SUPERVISOR_STATE_DIR=%s ' "$(shq "$SUPERVISOR_STATE_DIR")"
+  # Which Claude account works. Unset is said by `env -u` in `subscription_env_prefix`: Claude Code
+  # does not take an empty value for an absent one.
+  [ -n "${CLAUDE_CONFIG_DIR:-}" ] && printf 'CLAUDE_CONFIG_DIR=%s ' "$(shq "$CLAUDE_CONFIG_DIR")"
   for v in $_RUN_ENV_VARS; do
     printf '%s=%s ' "$v" "$(shq "$(eval "printf '%s' \"\${$v:-}\"")")"
   done
@@ -335,7 +386,9 @@ run_env_load() {                                                 # $1=instance d
   local idir="${1:-}" f line name val
   local sq="'" esc="'\\''"        # what shq writes for one apostrophe, and what it means
   f="$(run_env_file "$idir")"
-  [ -n "$idir" ] && [ -r "$f" ] || return 0
+  [ -n "$idir" ] || return 0
+  claude_config_dir_load "$idir"
+  [ -r "$f" ] || return 0
   while IFS= read -r line; do
     case "$line" in "export SUPERVISOR_"*"='"*"'") ;; *) continue ;; esac
     name="${line#export }"; name="${name%%=*}"
@@ -1038,15 +1091,16 @@ task_language_line() {
 }
 
 worker_session_file() {
-  local dir="$HOME/.claude/sessions" f pid
-  [ -d "$dir" ] || return 1
-  for f in "$dir"/*.json; do
-    [ -f "$f" ] || continue
-    grep -q "\"$1:" "$f" 2>/dev/null || continue
-    pid="$(jq -r '.pid // empty' "$f" 2>/dev/null)"
-    [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null || continue
-    echo "$f"; return 0
-  done
+  local dir f pid
+  while IFS= read -r dir; do
+    for f in "$dir"/sessions/*.json; do
+      [ -f "$f" ] || continue
+      grep -q "\"$1:" "$f" 2>/dev/null || continue
+      pid="$(jq -r '.pid // empty' "$f" 2>/dev/null)"
+      [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null || continue
+      echo "$f"; return 0
+    done
+  done < <(claude_config_dirs)
   return 1
 }
 
@@ -1116,7 +1170,7 @@ clear_composer() {  # $1=session
 # was received, and a question with nothing after it has not been answered.
 
 worker_transcript() {   # $1=tmux session [$2=instance dir] → path of the worker's transcript
-  local session="${1:-}" idir="${2:-}" f sid csid cpath p
+  local session="${1:-}" idir="${2:-}" f sid csid cpath
   if [ -n "$idir" ] && [ -r "$idir/.transcript-path" ]; then
     sid="$(tr -d '[:space:]' 2>/dev/null < "$idir/claude-session-id" || true)"
     IFS='	' read -r csid cpath < "$idir/.transcript-path" 2>/dev/null || true
@@ -1129,9 +1183,7 @@ worker_transcript() {   # $1=tmux session [$2=instance dir] → path of the work
   [ -n "$f" ] && sid="$(jq -r '.sessionId // empty' "$f" 2>/dev/null)"
   [ -n "$sid" ] || sid="$(tr -d '[:space:]' 2>/dev/null < "${idir:-/nonexistent}/claude-session-id" || true)"
   [ -n "$sid" ] || return 1
-  p="$(find "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/projects" -maxdepth 2 -name "$sid.jsonl" -print -quit 2>/dev/null)"
-  [ -n "$p" ] || return 1
-  printf '%s' "$p"
+  claude_transcript_file "$sid"
 }
 
 # Whether Claude Code still keeps a conversation it could resume. `claude --resume` of one it no
@@ -1143,7 +1195,7 @@ claude_transcript_kept() {   # $1=Claude session id
   local sid="${1:-}"
   [ -n "${SUPERVISOR_CLAUDE_CMD:-}" ] && return 0
   [ -n "$sid" ] || return 1
-  [ -n "$(find "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/projects" -maxdepth 2 -name "$sid.jsonl" -print -quit 2>/dev/null)" ]
+  claude_transcript_file "$sid" >/dev/null
 }
 
 _transcript_size() { stat -f %z "${1:-/nonexistent}" 2>/dev/null || echo 0; }
@@ -4657,7 +4709,7 @@ claude_last_reply() {   # $1=instance dir
     [ "$csid" = "$sid" ] && [ -r "${cpath:-}" ] && f="$cpath"
   fi
   if [ -z "${f:-}" ]; then
-    f="$(find "$HOME/.claude/projects" -maxdepth 2 -name "$sid.jsonl" -print -quit 2>/dev/null)"
+    f="$(claude_transcript_file "$sid")"
     [ -n "$f" ] && printf '%s\t%s\n' "$sid" "$f" > "$cache" 2>/dev/null
   fi
   [ -n "${f:-}" ] && [ -r "$f" ] || return 0
@@ -4899,7 +4951,7 @@ choose_branch_action() {  # $1=current branch name
 PAID_API_ENV_VARS="ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN CLAUDE_CODE_USE_BEDROCK CLAUDE_CODE_USE_VERTEX OPENAI_API_KEY CODEX_API_KEY TYPESAFE_API_KEY"
 
 subscription_env_prefix() {
-  local p="env" v
+  local p="env -u CLAUDE_CONFIG_DIR" v      # tmux may carry another shell's; `run_env_stamp` states ours
   for v in $PAID_API_ENV_VARS; do p="$p -u $v"; done
   echo "$p"
 }
@@ -6362,18 +6414,18 @@ mcp_decisions_file() {   # $1=dir
 # answers for all of them.
 project_mcp_decided() {   # $1=dir → «*» when all are enabled, else one decided name per line
   local d="$1" f
-  local -a files=("$HOME/.claude/settings.json" "$d/.claude/settings.json" "$d/.claude/settings.local.json"
+  local -a files=("$(claude_config_dir)/settings.json" "$d/.claude/settings.json" "$d/.claude/settings.local.json"
                   "$SUP_STATE/worker-settings.json")
   for f in "${files[@]}"; do
     [ -f "$f" ] || continue
     jq -r 'if .enableAllProjectMcpServers == true then "*"
            else ((.enabledMcpjsonServers // []) + (.disabledMcpjsonServers // []))[] end' "$f" 2>/dev/null
   done
-  [ -f "$HOME/.claude.json" ] && jq -r --arg p "$d" '
+  [ -f "$(claude_config_json)" ] && jq -r --arg p "$d" '
       (.projects[$p] // {}) as $e
       | if $e.enableAllProjectMcpServers == true then "*"
         else (($e.enabledMcpjsonServers // []) + ($e.disabledMcpjsonServers // []))[] end' \
-      "$HOME/.claude.json" 2>/dev/null
+      "$(claude_config_json)" 2>/dev/null
   f="$(mcp_decisions_file "$d")"
   [ -f "$f" ] && jq -r '((.enabled // []) + (.disabled // []))[]' "$f" 2>/dev/null
   return 0
@@ -6427,7 +6479,7 @@ mcp_decision_record() {   # $1=dir $2=enable|skip $3…=names
 # hurt. Nothing decided, nothing written.
 mcp_carry_decisions() {   # $1=source dir $2=destination dir → what was carried, as JSON; nothing when nothing was
   local src="$1" dst="$2" f said en dis s
-  local -a files=("$HOME/.claude/settings.json" "$src/.claude/settings.json" "$src/.claude/settings.local.json"
+  local -a files=("$(claude_config_dir)/settings.json" "$src/.claude/settings.json" "$src/.claude/settings.local.json"
                   "$SUP_STATE/worker-settings.json")
   local -a ea=() da=()
   # One line per answer: «*» for all of them, «+name» on, «-name» off.
@@ -6437,7 +6489,7 @@ mcp_carry_decisions() {   # $1=source dir $2=destination dir → what was carrie
     for f in "${files[@]}"; do
       [ -f "$f" ] && jq -r "$q" "$f" 2>/dev/null
     done
-    [ -f "$HOME/.claude.json" ] && jq -r --arg p "$src" "(.projects[\$p] // {}) | $q" "$HOME/.claude.json" 2>/dev/null
+    [ -f "$(claude_config_json)" ] && jq -r --arg p "$src" "(.projects[\$p] // {}) | $q" "$(claude_config_json)" 2>/dev/null
     f="$(mcp_decisions_file "$src")"
     [ -f "$f" ] && jq -r '((.enabled // [])[] | "+" + .), ((.disabled // [])[] | "-" + .)' "$f" 2>/dev/null
     true
@@ -6467,7 +6519,7 @@ mcp_carry_decisions() {   # $1=source dir $2=destination dir → what was carrie
 # Matched by what they run, not by what he called them: "chrome-devtools" is the name the docs
 # suggest, but another user's bridge to the same Chrome can be called anything.
 browser_mcp_names() {   # $1=project dir
-  local d="$1" cfg="${HOME:-}/.claude.json"
+  local d="$1" cfg; cfg="$(claude_config_json)"
   local pick='to_entries[] | select(.key != "browser" and .key != "accounts")
     | select(((.value.command // "") + " " + ((.value.args // []) | map(tostring) | join(" ")))
              | test("chrome-devtools-mcp|@playwright/mcp|playwright-mcp"; "i"))
@@ -6727,6 +6779,7 @@ SERVER_SECRET_PATHS="~/.ssh ~/.claude/.credentials.json ~/.codex/auth.json ~/.co
 server_secret_paths() {
   local p
   printf '%s\n' $SERVER_SECRET_PATHS
+  [ -n "${CLAUDE_CONFIG_DIR:-}" ] && printf '%s\n' "$CLAUDE_CONFIG_DIR/.credentials.json"
   for p in ${SUPERVISOR_SERVER_EXTRA_SECRET_PATHS:-}; do
     case "$p" in *'*'*|*'?'*|*'['*|*'..'*|*'('*|*')'*) continue ;; esac
     case "$p" in '~/'?*|/?*) printf '%s\n' "${p%/}" ;; esac

@@ -77,7 +77,7 @@ nonisolated enum SlashCommandCatalog {
             resolved[key] = Candidate(command: command, priority: priority)
         }
 
-        let personal = roots.homeDirectory.appendingPathComponent(".claude", isDirectory: true)
+        let personal = ClaudeHome.directory(home: roots.homeDirectory)
         scanCommands(at: personal.appendingPathComponent("commands", isDirectory: true),
                      source: .personal, priority: 410, namespace: nil,
                      fileManager: fm, offer: offer)
@@ -176,7 +176,8 @@ nonisolated enum SlashCommandCatalog {
     private static func scanEnabledPlugins(_ enabled: [String: Bool], homeDirectory: URL,
                                            fileManager fm: FileManager,
                                            offer: (ClaudeSlashCommand, Int) -> Void) {
-        let file = homeDirectory.appendingPathComponent(".claude/plugins/installed_plugins.json")
+        let file = ClaudeHome.directory(home: homeDirectory)
+            .appendingPathComponent("plugins/installed_plugins.json")
         guard let data = try? Data(contentsOf: file),
               let installed = try? JSONDecoder().decode(InstalledPlugins.self, from: data) else { return }
 
@@ -234,7 +235,7 @@ nonisolated enum SlashCommandCatalog {
 
     private static func effectiveSettings(roots: Roots, fileManager fm: FileManager) -> EffectiveSettings {
         var settings = EffectiveSettings()
-        let personal = roots.homeDirectory.appendingPathComponent(".claude", isDirectory: true)
+        let personal = ClaudeHome.directory(home: roots.homeDirectory)
         settings.merge(personal.appendingPathComponent("settings.json"))
         settings.merge(personal.appendingPathComponent("settings.local.json"))
 

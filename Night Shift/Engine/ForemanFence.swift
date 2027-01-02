@@ -4,18 +4,17 @@ nonisolated enum ForemanFence {
 
     // MARK: - Reads
 
-    private static func configFiles(home: String) -> [String] {
-        [
-            ".claude.json",
-            ".claude/settings.json",
-            ".claude/settings.local.json",
-            ".claude/mcp.json",
-            ".claude/policy-limits.json",
-            ".claude/remote-settings.json",
-            ".claude/remote-settings-consent.json",
-            ".claude/stats-cache.json",
-            ".claude/mcp-needs-auth-cache.json",
-        ].map { home + "/" + $0 }
+    private static func configFiles(claude: String, config: String) -> [String] {
+        [config] + [
+            "settings.json",
+            "settings.local.json",
+            "mcp.json",
+            "policy-limits.json",
+            "remote-settings.json",
+            "remote-settings-consent.json",
+            "stats-cache.json",
+            "mcp-needs-auth-cache.json",
+        ].map { claude + "/" + $0 }
     }
 
     private static func supportDirectories(home: String) -> [String] {
@@ -51,11 +50,11 @@ nonisolated enum ForemanFence {
 
     // MARK: - Writes
 
-    private static func writable(home: String, sessionDirectory: String?,
+    private static func writable(home: String, claude: String, sessionDirectory: String?,
                                  runtime: [String] = []) -> [String] {
         var out = [
-            home + "/.claude/sessions", home + "/.claude/debug", home + "/.claude/cache",
-            home + "/.claude/session-env", home + "/.claude/paste-cache",
+            claude + "/sessions", claude + "/debug", claude + "/cache",
+            claude + "/session-env", claude + "/paste-cache",
             home + "/Library/Caches",
             "/private/var/folders", "/var/folders",
             "/dev",
@@ -66,10 +65,14 @@ nonisolated enum ForemanFence {
 
     // MARK: - Profile
 
-    static func profile(root: String, home: String = NSHomeDirectory()) -> String {
+    static func profile(root: String, home: String = NSHomeDirectory(),
+                        environment: [String: String] = ProcessInfo.processInfo.environment) -> String {
 
         let canonical = realPath(root)
-        let sessionDirectory = sessionDirectory(forRoot: canonical, home: home)
+        let homeURL = URL(fileURLWithPath: home, isDirectory: true)
+        let claude = ClaudeHome.directory(home: homeURL, environment: environment).path
+        let config = ClaudeHome.configFile(home: homeURL, environment: environment).path
+        let sessionDirectory = sessionDirectory(forRoot: canonical, home: home, environment: environment)
         let runtime = runtimeDirectories(forRoot: root)
 
         var lines = [
@@ -79,7 +82,7 @@ nonisolated enum ForemanFence {
             ";; Reads: nothing of his own except this product.",
             "(deny file-read-data " + denyRoots(home: home).map(subpath).joined(separator: " ") + ")",
             "(allow file-read-data",
-            "  " + configFiles(home: home).map(literal).joined(separator: " "),
+            "  " + configFiles(claude: claude, config: config).map(literal).joined(separator: " "),
             "  " + supportDirectories(home: home).map(subpath).joined(separator: " "),
             "  " + runtime.map(subpath).joined(separator: " "),
             "  " + subpath(sessionDirectory) + ")",
@@ -104,14 +107,16 @@ nonisolated enum ForemanFence {
             ";; holds no tool that writes, and a project hook must not be able to change anything.",
             "(deny file-write*)",
             "(allow file-write*",
-            "  " + writable(home: home, sessionDirectory: sessionDirectory, runtime: runtime)
+            "  " + writable(home: home, claude: claude, sessionDirectory: sessionDirectory, runtime: runtime)
                 .map(subpath).joined(separator: "\n  ") + ")",
         ]
         return lines.joined(separator: "\n") + "\n"
     }
 
-    static func sessionDirectory(forRoot root: String, home: String = NSHomeDirectory()) -> String {
-        home + "/.claude/projects/" + WorkerActivity.transcriptDirName(for: root)
+    static func sessionDirectory(forRoot root: String, home: String = NSHomeDirectory(),
+                                 environment: [String: String] = ProcessInfo.processInfo.environment) -> String {
+        ClaudeHome.directory(home: URL(fileURLWithPath: home, isDirectory: true), environment: environment).path
+            + "/projects/" + WorkerActivity.transcriptDirName(for: root)
     }
 
     static func realPath(_ path: String) -> String {

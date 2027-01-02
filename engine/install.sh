@@ -106,19 +106,30 @@ if ! py_says="$(python3 -c 'import json, os, pathlib, shlex' 2>&1)"; then
   exit 1
 fi
 
+# Where Claude Code keeps its settings and slash commands. Only those follow CLAUDE_CONFIG_DIR: the
+# engine's own state has SUPERVISOR_STATE_DIR, and the app looks for it in ~/.claude/supervisor.
+CLAUDE_DIR="${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
+
 # A first install has no ~/.claude at all, and this used to die on the backup before doing
 # anything — the one moment the script exists for.
-mkdir -p ~/.claude
+mkdir -p "$CLAUDE_DIR"
+if [ "$WORKER_ONLY" = 0 ] && [ "$CLAUDE_DIR" != "$HOME/.claude" ]; then
+  # Remembered for `night-shift uninstall`, which may run in a shell without the variable.
+  STATE="${SUPERVISOR_STATE_DIR:-$HOME/.claude/supervisor}"
+  mkdir -p "$STATE"
+  grep -qxF -- "$CLAUDE_DIR" "$STATE/claude-config-dirs" 2>/dev/null \
+    || printf '%s\n' "$CLAUDE_DIR" >> "$STATE/claude-config-dirs"
+fi
 if [ "$WORKER_ONLY" = 1 ]; then
   :
-elif [ -f ~/.claude/settings.json ]; then
-  cp ~/.claude/settings.json ~/.claude/settings.json.backup-$(date +%Y%m%d-%H%M%S)
-  echo "backup: ~/.claude/settings.json.backup-*"
+elif [ -f "$CLAUDE_DIR/settings.json" ]; then
+  cp "$CLAUDE_DIR/settings.json" "$CLAUDE_DIR/settings.json.backup-$(date +%Y%m%d-%H%M%S)"
+  echo "backup: $CLAUDE_DIR/settings.json.backup-*"
 else
   echo "нових налаштувань Claude Code тут ще немає — створюю"
 fi
 
-ROOT="$ROOT" WORKER_ONLY="$WORKER_ONLY" python3 - <<'EOF'
+ROOT="$ROOT" WORKER_ONLY="$WORKER_ONLY" CLAUDE_DIR="$CLAUDE_DIR" python3 - <<'EOF'
 import json, os, pathlib, shlex
 
 ROOT = os.environ["ROOT"]
@@ -131,7 +142,7 @@ ROOT = os.environ["ROOT"]
 def cmd(rel):
     return shlex.quote(f"{ROOT}/{rel}")
 WORKER_ONLY = os.environ.get("WORKER_ONLY") == "1"
-p = pathlib.Path.home() / ".claude" / "settings.json"
+p = pathlib.Path(os.environ["CLAUDE_DIR"]) / "settings.json"
 # Missing or unreadable settings mean a fresh machine, not a broken one: start from an empty
 # object rather than refusing to install.
 try:
@@ -239,13 +250,13 @@ else:
 EOF
 [ "$WORKER_ONLY" = 1 ] && exit 0
 
-mkdir -p ~/.claude/commands
+mkdir -p "$CLAUDE_DIR/commands"
 # These are ours to update, but the file on disk may not be ours any more: somebody can have edited
 # what /night says. That used to be a copy straight over the top — acceptable when a person pressed
 # a button and watched it happen, and not acceptable now that the app installs itself at launch.
 # Anything that differs from what we ship is kept beside it before it is replaced.
 for c in deep-audit night queue; do
-  dst=~/.claude/commands/$c.md
+  dst="$CLAUDE_DIR/commands/$c.md"
   if [ -f "$dst" ] && ! cmp -s "$ROOT/claude-commands/$c.md" "$dst"; then
     cp "$dst" "$dst.backup-$(date +%Y%m%d-%H%M%S)-$$"
     echo "backup: $dst.backup-*"
@@ -276,9 +287,9 @@ esac
 # `supervisor-learn` / `night-memory` command. Nothing reads that store any more. The stale
 # commands are removed so they cannot be run by habit; the files themselves are left alone,
 # because they are the user's writing and deleting them is not this installer's call.
-[ -f ~/.claude/commands/learn.md ] \
-  && cp ~/.claude/commands/learn.md ~/.claude/commands/learn.md.backup-$(date +%Y%m%d-%H%M%S)-$$
-rm -f ~/.local/bin/supervisor-learn ~/.local/bin/night-memory ~/.claude/commands/learn.md 2>/dev/null || true
+[ -f "$CLAUDE_DIR/commands/learn.md" ] \
+  && cp "$CLAUDE_DIR/commands/learn.md" "$CLAUDE_DIR/commands/learn.md.backup-$(date +%Y%m%d-%H%M%S)-$$"
+rm -f ~/.local/bin/supervisor-learn ~/.local/bin/night-memory "$CLAUDE_DIR/commands/learn.md" 2>/dev/null || true
 
 if [ -d "$HOME/.claude/supervisor/memory" ]; then
   echo "ℹ️  ~/.claude/supervisor/memory більше не читається — файли лишились на диску недоторканими"

@@ -45,8 +45,7 @@ nonisolated struct SkillUseInProject: Sendable, Equatable {
     /// a project that has been worked on seven times.
     static func directories(forProjectPath path: String,
                             root: URL? = nil) -> [URL] {
-        let base = root ?? FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent(".claude/projects")
+        let base = root ?? ClaudeHome.projects
         let own = directoryName(forProjectPath: path)
         let folder = (Slug.canonicalPath(path) as NSString).lastPathComponent
         guard let names = try? FileManager.default.contentsOfDirectory(atPath: base.path) else {

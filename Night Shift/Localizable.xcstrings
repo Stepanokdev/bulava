@@ -661,6 +661,38 @@
         }
       }
     },
+    "Claude Code has not been used with it yet. Sign in to Claude there first, then choose it." : {
+      "localizations" : {
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Claude Code с ней ещё не работал. Сначала войди в Claude в этой папке, потом выбери её."
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Claude Code з нею ще не працював. Спершу увійди в Claude у цій теці, тоді вибери її."
+          }
+        }
+      }
+    },
+    "Claude folder" : {
+      "localizations" : {
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Папка Claude"
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Тека Claude"
+          }
+        }
+      }
+    },
     "Copy the pairing link" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -759,6 +791,22 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Посилання для під’єднання скопійовано"
+          }
+        }
+      }
+    },
+    "This is not a Claude folder" : {
+      "localizations" : {
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Это не папка Claude"
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Це не тека Claude"
           }
         }
       }
@@ -1182,6 +1230,22 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Листування залишиться тут. Агент почне нову сесію в «%@» і отримає останні повідомлення цього чату. Сесія в «%@» завершиться разом з усім, що вона лишила запущеним."
+          }
+        }
+      }
+    },
+    "Where Claude Code keeps its account, settings and conversations. Choose another folder to work on a second Claude account." : {
+      "localizations" : {
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Где Claude Code хранит аккаунт, настройки и разговоры. Выбери другую папку, чтобы работать во втором аккаунте Claude."
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Де Claude Code тримає акаунт, налаштування й розмови. Вибери іншу теку, щоб працювати в другому акаунті Claude."
           }
         }
       }
@@ -27650,6 +27714,22 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Або почни з шаблону"
+          }
+        }
+      }
+    },
+    "Other…" : {
+      "localizations" : {
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Другая…"
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Інша…"
           }
         }
       }

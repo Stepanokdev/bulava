@@ -142,7 +142,7 @@ $(find "$SKILLDIR" -type f -not -path '*/.git/*' 2>/dev/null | while read -r f; 
       project) for root in "$PROJ/.claude/skills" "$PROJ/.agents/skills"; do
                  case "$dir" in "$root"/*) ok_root=1 ;; esac
                done ;;
-      global)  case "$dir" in "$HOME/.claude/skills"/*) ok_root=1 ;; esac ;;
+      global)  case "$dir" in "$(claude_config_dir)/skills"/*) ok_root=1 ;; esac ;;
     esac
     [ "$ok_root" = 1 ] || { echo "❌ шлях виходить за корінь скілів ($dir)" >&2; exit 1; }
     rm -rf "$dir" || { echo "❌ не вдалося видалити $dir" >&2; exit 1; }

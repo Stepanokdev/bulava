@@ -13,7 +13,7 @@ CRED_FILE="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/.credentials.json"
 [ -n "${CLAUDE_CODE_OAUTH_TOKEN:-}" ] || command -v security >/dev/null 2>&1 || [ -r "$CRED_FILE" ] || exit 0
 
 python3 - "$OUT" "$CRED_FILE" <<'PY'
-import json, os, subprocess, sys, time, urllib.request, urllib.error
+import hashlib, json, os, subprocess, sys, time, urllib.request, urllib.error
 
 out = sys.argv[1]
 
@@ -22,8 +22,13 @@ def keychain_token():
     if env_token:
         return env_token, None
     raw = None
+    # A folder of its own (CLAUDE_CONFIG_DIR) has a Keychain entry of its own, named after its path.
+    service = "Claude Code-credentials"
+    config_dir = os.environ.get("CLAUDE_CONFIG_DIR")
+    if config_dir:
+        service += "-" + hashlib.sha256(config_dir.encode("utf-8")).hexdigest()[:8]
     try:
-        r = subprocess.run(["security", "find-generic-password", "-s", "Claude Code-credentials", "-w"],
+        r = subprocess.run(["security", "find-generic-password", "-s", service, "-w"],
                            capture_output=True, text=True)
         if r.returncode == 0:
             raw = r.stdout

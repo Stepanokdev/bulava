@@ -515,6 +515,24 @@ struct SettingsView: View {
                       placeholder: "~/.claude/supervisor",
                       text: $draft.stateDirPath) { pickDirectory { draft.stateDirPath = $0 } }
 
+            SettingRow("Claude folder",
+                       help: "Where Claude Code keeps its account, settings and conversations. Choose another folder to work on a second Claude account.") {
+                Menu {
+                    Picker("", selection: $draft.claudeFolderPath) {
+                        Text(verbatim: abbreviated(ClaudeHome.unchosen)).tag(String?.none)
+                        ForEach(claudeFolders, id: \.self) { path in
+                            Text(verbatim: abbreviated(path)).tag(String?.some(path))
+                        }
+                    }
+                    .labelsHidden().pickerStyle(.inline)
+                    Button("Other…") { chooseClaudeFolder() }
+                } label: {
+                    Text(verbatim: abbreviated(draft.claudeFolderPath ?? ClaudeHome.unchosen))
+                }
+                .frame(width: 190, alignment: .trailing)
+                .accessibilityIdentifier("claude.folder")
+            }
+
             pathField("Engine home",
                       help: "The orchestration checkout — read for lessons and standards. Optional.",
                       placeholder: "Detected automatically",
@@ -668,6 +686,28 @@ struct SettingsView: View {
     }
 
     // MARK: - Actions
+
+    /// The folders found, and the chosen one even if it is not among them: a value the menu does not
+    /// hold would be shown as nothing at all.
+    private var claudeFolders: [String] {
+        let found = ClaudeHome.offered(stateDir: model.settings.paths.stateDir)
+        let extra = [draft.claudeFolderPath].compactMap { $0 }.filter { !found.contains($0) }
+        return (found + extra).filter { $0 != ClaudeHome.unchosen }
+    }
+
+    private func abbreviated(_ path: String) -> String { (path as NSString).abbreviatingWithTildeInPath }
+
+    private func chooseClaudeFolder() {
+        pickDirectory { path in
+            guard ClaudeHome.isClaudeFolder(URL(fileURLWithPath: path)) else {
+                model.toast = ToastMessage(title: String(localized: "This is not a Claude folder"),
+                                           text: String(localized: "Claude Code has not been used with it yet. Sign in to Claude there first, then choose it."),
+                                           kind: .error)
+                return
+            }
+            draft.claudeFolderPath = path == ClaudeHome.unchosen ? nil : path
+        }
+    }
 
     private func save() {
         model.settings = merged

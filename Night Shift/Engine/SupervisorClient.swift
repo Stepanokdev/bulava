@@ -330,9 +330,9 @@ actor SupervisorClient {
     }
 
     private func readWorkerStatus(session: String) -> String? {
-        let dir = fm.homeDirectoryForCurrentUser.appendingPathComponent(".claude/sessions")
-        guard let files = try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil) else {
-            return nil
+        let files = ClaudeHome.known(stateDir: paths.stateDir).flatMap {
+            (try? fm.contentsOfDirectory(at: $0.appendingPathComponent("sessions"),
+                                         includingPropertiesForKeys: nil)) ?? []
         }
         for file in files where file.pathExtension == "json" {
             guard let data = try? Data(contentsOf: file),

@@ -122,8 +122,7 @@ nonisolated enum WorkerTrail {
     }
 
     static func directory(for path: String) -> URL {
-        AgentHome.root
-            .appendingPathComponent(".claude/projects")
+        ClaudeHome.projects
             .appendingPathComponent(WorkerActivity.transcriptDirName(for: path))
     }
 
@@ -169,10 +168,10 @@ nonisolated enum WorkerTrail {
 /// `BULAVA_AGENT_HOME` names — a frozen copy of them, so a measurement of two builds reads the same
 /// bytes (scripts/perf/background.sh). Nothing is ever written there.
 nonisolated enum AgentHome {
-    static let root: URL = {
-        if let dir = ProcessInfo.processInfo.environment["BULAVA_AGENT_HOME"], !dir.isEmpty {
-            return URL(fileURLWithPath: dir, isDirectory: true)
-        }
-        return FileManager.default.homeDirectoryForCurrentUser
+    static let copy: URL? = {
+        guard let dir = ProcessInfo.processInfo.environment["BULAVA_AGENT_HOME"], !dir.isEmpty else { return nil }
+        return URL(fileURLWithPath: dir, isDirectory: true)
     }()
+
+    static let root: URL = copy ?? FileManager.default.homeDirectoryForCurrentUser
 }

@@ -374,6 +374,8 @@ nonisolated struct AppSettings: Codable, Equatable {
     }
     var stateDirPath: String
     var orchestratorHomePath: String?
+    /// Claude Code's folder, when it is not the usual one. See `ClaudeHome`.
+    var claudeFolderPath: String?
     var pollSeconds: Double
     var appearance: AppAppearance = .system
     var interfaceLanguage: AppLanguage = .system
@@ -642,6 +644,7 @@ nonisolated extension AppSettings {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         stateDirPath = try c.decode(String.self, forKey: .stateDirPath)
         orchestratorHomePath = try c.decodeIfPresent(String.self, forKey: .orchestratorHomePath)
+        claudeFolderPath = try c.decodeIfPresent(String.self, forKey: .claudeFolderPath)
         pollSeconds = try c.decodeIfPresent(Double.self, forKey: .pollSeconds) ?? 4
         appearance = try c.decodeIfPresent(AppAppearance.self, forKey: .appearance) ?? .system
         interfaceLanguage = try c.decodeIfPresent(AppLanguage.self, forKey: .interfaceLanguage) ?? .system
