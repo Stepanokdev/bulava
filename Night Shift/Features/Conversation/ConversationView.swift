@@ -639,14 +639,7 @@ private struct SessionStatusRow: View {
         return phase.label
     }
 
-    private var showsRun: Bool {
-        guard let run, run.document != nil else { return false }
-        if phase.isActive { return true }
-        switch run.graph.overall {
-        case .waitingForYou, .waitingForCodex, .waitingForLimit: return true
-        default: return false
-        }
-    }
+    private var showsRun: Bool { run?.showsStrip(phase) ?? false }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {

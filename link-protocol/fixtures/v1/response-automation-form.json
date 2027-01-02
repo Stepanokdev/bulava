@@ -1,0 +1,80 @@
+{
+  "id" : "R22",
+  "ok" : true,
+  "result" : {
+    "brief" : "Check every link on the site.",
+    "confirmFirst" : true,
+    "dayNames" : [
+      "Sun",
+      "Mon",
+      "Tue",
+      "Wed",
+      "Thu",
+      "Fri",
+      "Sat"
+    ],
+    "id" : "A1",
+    "mode" : "checkOnly",
+    "name" : "Morning check",
+    "pipeline" : {
+      "id" : "pipeline",
+      "kind" : "pipeline",
+      "options" : [
+        {
+          "detail" : "Reviewed",
+          "id" : "review-team",
+          "label" : "Claude + a Codex team",
+          "section" : "Built in"
+        },
+        {
+          "disabledReason" : "needs fixing",
+          "id" : "mine",
+          "label" : "Mine",
+          "section" : "Yours"
+        }
+      ],
+      "selected" : "review-team",
+      "title" : "Pipeline"
+    },
+    "places" : [
+      {
+        "folder" : "J1",
+        "folders" : [
+          {
+            "git" : true,
+            "id" : "J1",
+            "name" : "Narada"
+          }
+        ],
+        "name" : "Narada",
+        "productID" : "P1"
+      }
+    ],
+    "productID" : "P1",
+    "projectID" : "J1",
+    "report" : false,
+    "revision" : 2,
+    "weekOrder" : [
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+      1
+    ],
+    "when" : {
+      "away" : false,
+      "days" : [
+        2,
+        5
+      ],
+      "every" : 6,
+      "hour" : 9,
+      "kind" : "weekly",
+      "minute" : 30,
+      "monthDay" : 1
+    }
+  },
+  "type" : "response"
+}

@@ -52,6 +52,10 @@ import com.stepanok.bulava.ui.theme.Bulava
 import com.stepanok.bulava.ui.theme.BulavaTheme
 import org.jetbrains.compose.resources.getString
 import kotlinx.coroutines.flow.collectLatest
+import com.stepanok.bulava.ui.automations.AutomationFormScreen
+import com.stepanok.bulava.ui.automations.AutomationScreen
+import com.stepanok.bulava.ui.automations.AutomationsScreen
+import com.stepanok.bulava.ui.chat.RunScreen
 
 /** Where the app is, above the conversation itself. */
 sealed interface Screen {
@@ -61,6 +65,12 @@ sealed interface Screen {
     data class ContextView(val productID: String, val chatID: String?, val title: String) : Screen
     data class DiffView(val ref: String, val title: String) : Screen
     data class SkillsView(val productID: String?) : Screen
+    data object AutomationsView : Screen
+    data class AutomationView(val id: String) : Screen
+    /** [id] null is a new one, aimed at [productID]. */
+    data class AutomationFormView(val id: String?, val productID: String?) : Screen
+    /** A chat's run, step by step. */
+    data class RunView(val chatID: String) : Screen
 }
 
 /**
@@ -122,6 +132,7 @@ fun App(
                     is AppController.Destination.Chat -> selection.open(to.productID, to.chatID)
                     is AppController.Destination.Details -> stack.add(Screen.ContextView(to.productID, null, to.name))
                     AppController.Destination.Settings -> stack.add(Screen.Settings)
+                    is AppController.Destination.AutomationPage -> stack.add(Screen.AutomationView(to.id))
                 }
             }
         }
@@ -140,6 +151,10 @@ fun App(
                     onOpenReport = { target, title -> stack.add(Screen.ReportView(target, title)) },
                     onOpenImage = { ref, name -> stack.add(Screen.ImageView(ref, name)) },
                     onOpenContext = { productID, chatID, title -> stack.add(Screen.ContextView(productID, chatID, title)) },
+                    onOpenAutomations = { stack.add(Screen.AutomationsView) },
+                    onOpenAutomation = { id -> stack.add(Screen.AutomationView(id)) },
+                    onOpenRun = { chatID -> stack.add(Screen.RunView(chatID)) },
+                    onOpenDiff = { ref, title -> stack.add(Screen.DiffView(ref, title)) },
                 )
                 when (val top = stack.lastOrNull()) {
                     Screen.Settings -> SettingsScreen(controller, onBack = { stack.removeLastOrNull() },
@@ -158,6 +173,27 @@ fun App(
                         onCompose = { hint -> stack.clear(); selection.compose(hint) },
                     )
                     is Screen.ImageView -> ImageScreen(controller, top.ref, top.name, onBack = { stack.removeLastOrNull() })
+                    Screen.AutomationsView -> AutomationsScreen(
+                        controller, onBack = { stack.removeLastOrNull() },
+                        onOpen = { id -> stack.add(Screen.AutomationView(id)) },
+                        onNew = { productID -> stack.add(Screen.AutomationFormView(null, productID)) },
+                        onOpenChat = { chat -> stack.clear(); selection.open(chat.productID, chat.id, chat) },
+                        onOpenDiff = { ref, title -> stack.add(Screen.DiffView(ref, title)) },
+                        onOpenReport = { target, title -> stack.add(Screen.ReportView(target, title)) },
+                    )
+                    is Screen.AutomationView -> AutomationScreen(
+                        controller, top.id, onBack = { stack.removeLastOrNull() },
+                        onEdit = { stack.add(Screen.AutomationFormView(top.id, null)) },
+                        onOpenChat = { chat -> stack.clear(); selection.open(chat.productID, chat.id, chat) },
+                        onOpenDiff = { ref, title -> stack.add(Screen.DiffView(ref, title)) },
+                        onOpenReport = { target, title -> stack.add(Screen.ReportView(target, title)) },
+                    )
+                    is Screen.AutomationFormView -> AutomationFormScreen(
+                        controller, top.id, top.productID, onBack = { stack.removeLastOrNull() },
+                        // A new one opens on its own page, as on the Mac.
+                        onSaved = { id -> stack.removeLastOrNull(); if (top.id == null) stack.add(Screen.AutomationView(id)) },
+                    )
+                    is Screen.RunView -> RunScreen(controller, top.chatID, onBack = { stack.removeLastOrNull() })
                     null -> Unit
                 }
                 // A task that stopped on a question before it started has no chat to ask in; the Mac

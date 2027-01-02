@@ -142,6 +142,11 @@ extension MobileLink {
     }
 
     func diff(ref: String, session: LinkSession, model: AppModel) async -> Outcome {
+        if ref.hasPrefix(LinkProjection.copyRef) {
+            guard let id = UUID(uuidString: String(ref.dropFirst(LinkProjection.copyRef.count))),
+                  model.automations.copy(id: id)?.isLive == true else { return .failure(LinkProjection.staleError) }
+            return .success(DiffDTO(text: String(await model.copyDiff(id).prefix(200_000))))
+        }
         guard let (project, file) = session.diffTargets[ref] else { return .failure(LinkProjection.staleError) }
         let text = await model.chatInspectorDiff(projectPath: project, filePath: file)
         return .success(DiffDTO(text: String(text.prefix(200_000))))

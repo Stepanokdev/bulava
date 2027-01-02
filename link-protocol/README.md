@@ -168,6 +168,14 @@ safe to show.
 | `context.get` | `productID`, `chatID`? | the Mac's right-hand pane: folders, changes, checks, the chat's reports with "Create report" (`chatReports`), instructions, "now and next", work, the product report. A `chatID` of another product is ignored. Change refs are the same for the same file, so a phone that reads it every few seconds replaces them |
 | `context.diff` | `ref` (from a change `context.get` sent) | `{text}` |
 | `skills.get` | `productID`?, `full`? | skills and MCP servers; `full` counts use in the transcripts |
+| `automations.get` | | (`automations`) the runs that wait for him, then each product's automations |
+| `automation.get` | `id`, `seen`? | its page: facts, brief, runs. `seen: true` only from the second reading on: the failures listed have then arrived, and stop being news |
+| `automation.set` | `id`, `on` | switched on or off |
+| `automation.run` | `id`, `requestID` | starts it now; the same `requestID` again starts nothing twice. Refused in the Mac's words when it cannot start |
+| `automation.delete` | `id` | deleted; asked again, it is done already |
+| `automation.form` | `id`?, `productID`? | what the form is filled with, and what it can choose from; no `id` is a new one |
+| `automation.next` | `when` | `{line}`: when it would start next, in words |
+| `automation.save` | the form (`AutomationSave`) | `{id}`. `new` with an id the phone made makes one automation however often it is sent. `conflict` when the brief was changed after the form was read (`revision`) |
 | `push.register` | `token` (hex), `environment` (`development` \| `production`), `seal`? (32 bytes, base64), `kinds`? | empty; an iPhone's APNs token, the key its Lock Screen reads names with, and the pushes it has words for |
 | `ping` | — | empty |
 | `upload.status` | `uploadID` | `{received}` |
@@ -199,6 +207,12 @@ folders (one made by name alone) takes the folder; one with other folders refuse
 `folder.connect`, `resource.add` and `resource.remove` are refused with `not_on_phone`: a product's
 further folders are connected at the Mac, where they are. Any other unknown op is
 `unknown_operation`.
+
+A chat carries `run` (`chat.run`: the pipeline, the stops of its rail and where it is) and `place`
+(the automation it is a run of, and what its copy changed), in `chat` and in the header of
+`chat.delta`. `composer.pipeline` lists the pipelines it can go through, and `settings.set` with the
+group `pipeline` chooses one for that chat (`chat.pipeline`). A chat an assistant started has
+`agent: true`. A button of kind `chat` opens the chat in `target`, `diff` shows the change whose ref is there.
 
 Buttons in `context.get`, `skills.get` and `report.open` answers are `ActionDTO`s like any other;
 they are pressed with `action.invoke`, and are good for as long as the phone keeps the connection.

@@ -1,0 +1,14 @@
+<resources>
+    <string name="agents_title">Чаты агента</string>
+    <string name="agents_search">Агент</string>
+    <string name="agents_all">Показать все</string>
+    <string name="agents_open">Развёрнуто</string>
+    <string name="agents_closed">Свёрнуто</string>
+    <string name="agents_waiting">Требует внимания</string>
+    <string name="run_menu">Ход работы</string>
+    <string name="run_show">Показать ход</string>
+    <string name="run_empty">В этом чате пока нет запусков.</string>
+    <string name="run_offline">Mac не отвечает.</string>
+    <string name="run_started">Начало в %1$s</string>
+    <string name="run_minutes">%1$d мин</string>
+</resources>

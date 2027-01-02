@@ -272,7 +272,7 @@ fun BulavaTextField(
 
 /**
  * A row of the Mac's buttons. What each does is decided by its `kind`: pressed here and done on the
- * Mac; something to write first; a report to open; or — for "mac" — a sentence, not a button,
+ * Mac; something to write first; a report, a chat or a change to open; or — for "mac" — a sentence, not a button,
  * because the thing it names can only be done at the Mac.
  */
 @Composable
@@ -282,6 +282,8 @@ fun MacActions(
     onCompose: (Action) -> Unit = {},
     onReport: (Action) -> Unit = {},
     onTakeBack: (Action) -> Unit = {},
+    onChat: ((Action) -> Unit)? = null,
+    onDiff: ((Action) -> Unit)? = null,
     enabled: Boolean = true,
     modifier: Modifier = Modifier,
 ) {
@@ -307,7 +309,7 @@ fun MacActions(
         for (action in actions) {
             // A kind this build does not know how to perform is shown as what it is — words — not
             // as a button that would do nothing.
-            if (action.kind !in KNOWN_KINDS) {
+            if (action.kind !in KNOWN_KINDS || (action.kind == "chat" && onChat == null) || (action.kind == "diff" && onDiff == null)) {
                 OnMacNote(action.label)
                 continue
             }
@@ -329,6 +331,8 @@ fun MacActions(
                         action.kind == "compose" -> onCompose(action)
                         action.kind == "report" -> onReport(action)
                         action.kind == "takeBack" -> onTakeBack(action)
+                        action.kind == "chat" -> onChat?.invoke(action)
+                        action.kind == "diff" -> onDiff?.invoke(action)
                         action.input != null -> asking = action
                         action.confirm != null -> confirming = action
                         else -> run(action, null)
@@ -356,7 +360,7 @@ fun MacActions(
     }
 }
 
-private val KNOWN_KINDS = setOf("invoke", "compose", "report", "takeBack", "mac")
+private val KNOWN_KINDS = setOf("invoke", "compose", "report", "takeBack", "chat", "diff", "mac")
 
 @Composable
 fun OnMacNote(text: String) {

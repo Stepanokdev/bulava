@@ -332,12 +332,12 @@ final class LinkSession: Identifiable {
                                    activity: new.activity, degradation: new.degradation,
                                    queueCount: new.queueCount, busy: new.busy,
                                    hasEarlier: new.hasEarlier, actions: new.actions, composer: new.composer,
-                                   closed: new.closed)
+                                   closed: new.closed, run: new.run, place: new.place)
         let oldHeader = ChatHeaderDTO(title: old.title, archived: old.archived, status: old.status,
                                       activity: old.activity, degradation: old.degradation,
                                       queueCount: old.queueCount, busy: old.busy,
                                       hasEarlier: old.hasEarlier, actions: old.actions, composer: old.composer,
-                                      closed: old.closed)
+                                      closed: old.closed, run: old.run, place: old.place)
         guard !upserts.isEmpty || !removed.isEmpty || oldOrder != newOrder || header != oldHeader else {
             return nil
         }

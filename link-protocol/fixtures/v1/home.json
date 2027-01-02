@@ -266,6 +266,22 @@
             },
             "title" : "Export fix",
             "updatedAtMs" : 1790000060000
+          },
+          {
+            "agent" : true,
+            "archived" : false,
+            "createdAtMs" : 1790000200000,
+            "id" : "C3",
+            "pinned" : false,
+            "productID" : "P1",
+            "status" : {
+              "active" : false,
+              "code" : "ready",
+              "label" : "Night Shift replied",
+              "tone" : "good"
+            },
+            "title" : "Check the release notes",
+            "updatedAtMs" : 1790000260000
           }
         ],
         "icon" : {

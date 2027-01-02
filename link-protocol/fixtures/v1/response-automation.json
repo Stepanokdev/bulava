@@ -1,0 +1,107 @@
+{
+  "id" : "R21",
+  "ok" : true,
+  "result" : {
+    "automation" : {
+      "enabled" : true,
+      "folder" : "Narada",
+      "id" : "A1",
+      "line" : "Weekdays at 09:00",
+      "name" : "Morning check",
+      "productID" : "P1",
+      "recent" : [
+        {
+          "label" : "Nothing new · Yesterday 09:00",
+          "quiet" : true,
+          "tone" : "neutral"
+        },
+        {
+          "label" : "Changes wait for you · Today 09:00",
+          "quiet" : false,
+          "tone" : "attention"
+        }
+      ],
+      "status" : "Next run tomorrow 09:00",
+      "statusTone" : "neutral",
+      "waiting" : 1
+    },
+    "brief" : "Check every link on the site.",
+    "facts" : [
+      {
+        "detail" : "~/Developer/Narada",
+        "icon" : "folder",
+        "text" : "Narada",
+        "tone" : "neutral"
+      }
+    ],
+    "paused" : "It failed three times in a row.",
+    "product" : "Narada",
+    "revision" : 2,
+    "runs" : [
+      {
+        "runs" : [
+          {
+            "actions" : [
+              {
+                "id" : "copy:W1",
+                "kind" : "diff",
+                "label" : "Review changes",
+                "style" : "secondary",
+                "target" : "copy:W1"
+              },
+              {
+                "id" : "run.merge:N1",
+                "kind" : "invoke",
+                "label" : "Merge into main",
+                "style" : "primary"
+              },
+              {
+                "id" : "run.open:N1",
+                "kind" : "chat",
+                "label" : "Open conversation",
+                "style" : "secondary",
+                "target" : "C2"
+              }
+            ],
+            "at" : "Today 09:00",
+            "atMs" : 1790000100000,
+            "automation" : "Morning check",
+            "automationID" : "A1",
+            "chat" : {
+              "archived" : false,
+              "automation" : "Meetings to tasks",
+              "createdAtMs" : 1790000100000,
+              "id" : "C2",
+              "pinned" : false,
+              "productID" : "P1",
+              "status" : {
+                "active" : false,
+                "code" : "failed",
+                "label" : "The run failed",
+                "tone" : "problem"
+              },
+              "title" : "Meetings to tasks · 7 Oct",
+              "updatedAtMs" : 1790000160000
+            },
+            "gist" : "Two links were dead; both are fixed.",
+            "id" : "N1",
+            "reason" : "on schedule",
+            "state" : {
+              "active" : false,
+              "code" : "changes",
+              "label" : "Changes wait for you",
+              "tone" : "attention"
+            }
+          }
+        ]
+      },
+      {
+        "quiet" : "12 runs with nothing new · 1 Oct – 12 Oct",
+        "runs" : [
+
+        ]
+      }
+    ]
+  },
+  "type" : "response"
+}

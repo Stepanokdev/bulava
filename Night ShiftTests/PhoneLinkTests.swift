@@ -89,6 +89,146 @@ nonisolated final class PhoneLinkTests: XCTestCase {
         return (phone, LinkCredentialJSON(deviceID: cred["deviceID"] as! String, secret: cred["secret"] as! String), payload)
     }
 
+    // MARK: - Automations
+
+    @MainActor
+    private func productWithFolder() throws -> (Product, Project) {
+        let folder = dir.appendingPathComponent("narada")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let project = model.projects.add(path: folder.path)
+        let product = model.products.add(name: "Narada", resources: [ProductResource(name: "App", projectID: project.id)])
+        return (product, project)
+    }
+
+    private func code(_ answer: [String: Any]) -> String? { (answer["error"] as? [String: Any])?["code"] as? String }
+
+    /// Made, read, changed, switched and deleted from the phone, through the Mac's own form: a new
+    /// one sent twice is one; a brief changed meanwhile is not overwritten.
+    @MainActor
+    func testAnAutomationIsMadeChangedAndDeletedFromThePhone() async throws {
+        let (product, project) = try productWithFolder()
+        let (phone, _, _) = try await pairedPhone()
+
+        let form = try await phone.request("automation.form", ["productID": product.id.uuidString])
+        let empty = try XCTUnwrap(form["result"] as? [String: Any], "\(form)")
+        XCTAssertEqual(empty["projectID"] as? String, project.id.uuidString)
+        let place = try XCTUnwrap((empty["places"] as? [[String: Any]])?.first)
+        XCTAssertEqual((place["folders"] as? [[String: Any]])?.first?["git"] as? Bool, false, "no git there: only a job can work in it")
+
+        let id = UUID().uuidString
+        var save: [String: Any] = [
+            "id": id, "new": true, "productID": product.id.uuidString, "projectID": project.id.uuidString,
+            "name": "Ранкова перевірка", "brief": "Подивись, що змінилося.", "revision": 0, "mode": "job",
+            "confirmFirst": true, "when": ["kind": "weekly", "every": 6, "days": [2, 5], "monthDay": 1, "hour": 9, "minute": 30, "away": false],
+        ]
+        for _ in 0..<2 {
+            let saved = try await phone.request("automation.save", save)
+            XCTAssertEqual((saved["result"] as? [String: Any])?["id"] as? String, id, "\(saved)")
+        }
+        XCTAssertEqual(model.automations.automations(for: product.id).count, 1, "sent twice, made once")
+        let made = try XCTUnwrap(model.automations.automation(id: UUID(uuidString: id)!))
+        XCTAssertEqual(made.trigger.schedule?.cadence, .weekly(days: [2, 5]))
+        XCTAssertEqual(made.workMode, .job)
+        XCTAssertTrue(made.confirmFirst)
+
+        let list = try await phone.request("automations.get", [:])
+        let groups = try XCTUnwrap((list["result"] as? [String: Any])?["groups"] as? [[String: Any]])
+        XCTAssertEqual(groups.first?["product"] as? String, "Narada")
+        XCTAssertEqual((groups.first?["automations"] as? [[String: Any]])?.first?["name"] as? String, "Ранкова перевірка")
+
+        // Changed at the Mac while the phone's form was open.
+        var atMac = made
+        atMac.brief = "Нове завдання з Mac."
+        XCTAssertTrue(model.editAutomation(made.id, to: atMac))
+        save["new"] = false
+        save["revision"] = made.briefRevision
+        save["brief"] = "Завдання з телефона."
+        let clash = try await phone.request("automation.save", save)
+        XCTAssertEqual(code(clash), LinkErrorCode.conflict)
+        XCTAssertEqual(model.automations.automation(id: made.id)?.brief, "Нове завдання з Mac.", "nobody's text is overwritten unseen")
+        save["revision"] = try XCTUnwrap(model.automations.automation(id: made.id)).briefRevision
+        let kept = try await phone.request("automation.save", save)
+        XCTAssertNil(kept["error"], "\(kept)")
+        XCTAssertEqual(model.automations.automation(id: made.id)?.brief, "Завдання з телефона.")
+
+        save["when"] = ["kind": "weekly", "every": 6, "days": [Int](), "monthDay": 1, "hour": 9, "minute": 30, "away": false]
+        let noDays = try await phone.request("automation.save", save)
+        XCTAssertEqual(code(noDays), LinkErrorCode.badRequest, "a week with no day in it never starts")
+
+        _ = try await phone.request("automation.set", ["id": id, "on": false])
+        XCTAssertEqual(model.automations.automation(id: made.id)?.enabled, false)
+        for _ in 0..<2 {
+            let gone = try await phone.request("automation.delete", ["id": id])
+            XCTAssertNil(gone["error"], "deleting what is gone is done already: \(gone)")
+        }
+        XCTAssertNil(model.automations.automation(id: made.id))
+        let page = try await phone.request("automation.get", ["id": id])
+        XCTAssertEqual(code(page), LinkErrorCode.notFound)
+        phone.close()
+    }
+
+    /// "Run now" pressed once and asked twice is one run; a failure is no news only once the page
+    /// that shows it has arrived.
+    @MainActor
+    func testRunNowFromThePhoneStartsOnceAndAFailureIsSeenOnlyWhenRead() async throws {
+        let (product, project) = try productWithFolder()
+        var a = Automation(productID: product.id, projectID: project.id, name: "Перевірка", brief: "Перевір.", trigger: .manual)
+        a.workMode = .job
+        model.automations.add(a)
+        model.sendAutomationBrief = { _, _, _, _ in }
+        let (phone, _, _) = try await pairedPhone()
+        let press = UUID().uuidString
+        for _ in 0..<2 {
+            let asked = try await phone.request("automation.run", ["id": a.id.uuidString, "requestID": press])
+            XCTAssertNil(asked["error"], "\(asked)")
+        }
+        XCTAssertEqual(model.automations.runs(for: a.id).count, 1)
+
+        let failed = AutomationRun(automationID: a.id, occurrence: "test:failed", reason: .manual,
+                                   state: .failed, briefRevision: a.briefRevision)
+        XCTAssertTrue(model.automations.record(failed))
+        _ = try await phone.request("automation.get", ["id": a.id.uuidString, "seen": false])
+        XCTAssertEqual(model.automations.run(id: failed.id)?.seen, false)
+        _ = try await phone.request("automation.get", ["id": a.id.uuidString, "seen": true])
+        XCTAssertEqual(model.automations.run(id: failed.id)?.seen, true)
+        phone.close()
+    }
+
+    /// A chat an assistant started is marked as one, and a run that asks first is among what needs
+    /// him, with its buttons; skipped there, the button is no longer good.
+    @MainActor
+    func testTheHomeMarksAnAgentsChatAndAsksToStartARun() async throws {
+        let (product, project) = try productWithFolder()
+        let mine = model.conversations.newChat(for: product.id)
+        let agents = model.conversations.adoptChat(id: UUID(), for: product.id, byAgent: true)
+        var a = Automation(productID: product.id, projectID: project.id, name: "Перевірка", brief: "Перевір.", trigger: .manual)
+        a.workMode = .job
+        model.automations.add(a)
+        let run = AutomationRun(automationID: a.id, occurrence: "test:asks", reason: .scheduled(Date()),
+                                state: .awaitingApproval, briefRevision: a.briefRevision)
+        XCTAssertTrue(model.automations.record(run))
+
+        let (phone, _, _) = try await pairedPhone()
+        _ = try await phone.request("home.subscribe", [:])
+        let event = try await phone.next { $0["event"] as? String == "home" }
+        let home = try XCTUnwrap(event?["data"] as? [String: Any])
+        let chats = try XCTUnwrap((home["products"] as? [[String: Any]])?.first?["chats"] as? [[String: Any]])
+        XCTAssertEqual(chats.first { $0["id"] as? String == agents.id.uuidString }?["agent"] as? Bool, true)
+        XCTAssertNil(chats.first { $0["id"] as? String == mine.id.uuidString }?["agent"])
+        XCTAssertEqual((home["automations"] as? [String: Any])?["waiting"] as? Int, 1)
+        let ask = try XCTUnwrap((home["attention"] as? [[String: Any]])?.first { $0["kind"] as? String == "automation" })
+        XCTAssertEqual(ask["automationID"] as? String, a.id.uuidString)
+        let buttons = try XCTUnwrap(ask["actions"] as? [[String: Any]]).compactMap { $0["id"] as? String }
+        XCTAssertEqual(buttons, ["run.start:\(run.id.uuidString)", "run.skip:\(run.id.uuidString)"])
+
+        let skipped = try await phone.request("action.invoke", ["id": buttons[1]])
+        XCTAssertNil(skipped["error"], "\(skipped)")
+        XCTAssertEqual(model.automations.run(id: run.id)?.state, .skipped)
+        let again = try await phone.request("action.invoke", ["id": buttons[0]])
+        XCTAssertEqual(code(again), LinkErrorCode.stale, "what was skipped is not started by an old button")
+        phone.close()
+    }
+
     // MARK: - Identity
 
     @MainActor

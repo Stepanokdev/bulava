@@ -1,0 +1,14 @@
+<resources>
+    <string name="agents_title">Agent’s chats</string>
+    <string name="agents_search">Agent</string>
+    <string name="agents_all">Show all</string>
+    <string name="agents_open">Expanded</string>
+    <string name="agents_closed">Collapsed</string>
+    <string name="agents_waiting">Needs attention</string>
+    <string name="run_menu">Run</string>
+    <string name="run_show">Show the run</string>
+    <string name="run_empty">This chat has no run yet.</string>
+    <string name="run_offline">Your Mac is not answering.</string>
+    <string name="run_started">Started %1$s</string>
+    <string name="run_minutes">%1$d min</string>
+</resources>

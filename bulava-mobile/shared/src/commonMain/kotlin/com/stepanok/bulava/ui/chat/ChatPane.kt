@@ -79,6 +79,9 @@ fun ChatPane(
     onCompose: (String?) -> Unit,
     onOpenReport: (String, String) -> Unit,
     onOpenImage: (String, String) -> Unit,
+    onOpenAutomation: (String) -> Unit,
+    onOpenRun: (String) -> Unit,
+    onOpenDiff: (String, String) -> Unit,
 ) {
     val chats by controller.chats.collectAsState()
     val outbox by controller.outbox.collectAsState()
@@ -112,9 +115,13 @@ fun ChatPane(
         list.animateScrollToItem(lazyIndex)
     }
 
-    if (entries.isEmpty() && mine.isEmpty()) {
+    Column(Modifier.fillMaxSize()) {
+    view?.state?.place?.let { place ->
+        PlaceBar(place, view.state.title, controller, onOpenAutomation, onOpenDiff, onOpenReport)
+    }
+    if (entries.isEmpty() && mine.isEmpty() && view?.state?.run?.strip != true) {
         EmptyChat(product.name, loading = known && view == null)
-        return
+        return@Column
     }
 
     LazyColumn(
@@ -122,7 +129,9 @@ fun ChatPane(
         contentPadding = PaddingValues(top = 12.dp, bottom = 8.dp),
     ) {
         view?.state?.let { state ->
-            item(key = "status") { StatusRow(if (busyFace) busyStatus(state) else state, ctx) }
+            item(key = "status") {
+                StatusRow(if (busyFace) busyStatus(state) else state, ctx, onOpenRun, onOpenDiff)
+            }
         }
         items(mine.reversed(), key = { "out-" + it.entryID }) { OutgoingMessage(it, ctx) }
         items(entries.asReversed(), key = { it.id }) { EntryView(it, ctx) }
@@ -138,21 +147,24 @@ fun ChatPane(
             }
         }
     }
+    }
 }
 
 /** What the run is doing right now, under the last message — the same line the Mac shows. */
 @Composable
-private fun StatusRow(state: ChatState, ctx: ChatContext) {
+private fun StatusRow(state: ChatState, ctx: ChatContext, onOpenRun: (String) -> Unit, onOpenDiff: (String, String) -> Unit) {
     val c = Bulava.colors
     val status = state.status
     val extra = state.actions.filter { it.id.startsWith("stop:").not() }
     // Nothing worth a line: an idle chat, or one that has not started. Its buttons still show.
     val silent = status.code == "new" || (!status.active && status.tone == "neutral" && state.queueCount == 0)
-    if (silent && (extra.isEmpty() || !ctx.writable)) return
+    val strip = state.run?.takeIf { it.strip }
+    if (silent && strip == null && (extra.isEmpty() || !ctx.writable)) return
     Column(
         Modifier.fillMaxWidth().padding(horizontal = Metrics.gutter, vertical = 8.dp)
             .semantics { liveRegion = LiveRegionMode.Polite },
     ) {
+        if (strip != null) RunStrip(strip) { onOpenRun(ctx.chatID) }
         if (!silent) Row(
             Modifier.clip(RoundedCornerShape(Metrics.radiusControl))
                 .background(if (status.active) c.surface else androidx.compose.ui.graphics.Color.Transparent)
@@ -183,6 +195,7 @@ private fun StatusRow(state: ChatState, ctx: ChatContext) {
             MacActions(
                 extra, onInvoke = { a, input -> ctx.controller.invokeNow(a, input) },
                 onReport = { a -> a.target?.let { ctx.onOpenReport(it, state.title) } },
+                onDiff = { a -> a.target?.let { onOpenDiff(it, state.title) } },
                 enabled = ctx.controller.link.isConnected,
             )
         }

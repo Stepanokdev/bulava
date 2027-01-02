@@ -152,7 +152,7 @@ extension AppModel {
     // MARK: - Starting a run
 
     /// Start the automation once, now, by his hand.
-    func runAutomationNow(_ id: UUID) {
+    func runAutomationNow(_ id: UUID, occurrence: String? = nil) {
         guard let automation = automations.automation(id: id) else { return }
         // Asked before anything is taken off the watch: a refused start keeps what was gathered.
         if let why = reasonNotToStart(automation, now: Date()) {
@@ -164,7 +164,7 @@ extension AppModel {
         // owns is not handed to this one.
         reconcileWatchItems(id)
         let items = Array((automations.automation(id: id)?.watch?.pending ?? []).prefix(AutomationBrief.batchLimit))
-        if case .recorded = beginRun(automation, occurrence: "manual:\(UUID().uuidString)", reason: .manual,
+        if case .recorded = beginRun(automation, occurrence: occurrence ?? "manual:\(UUID().uuidString)", reason: .manual,
                                      items: items, now: Date(), byHand: true), !items.isEmpty {
             releasePending(items, from: id)
         }

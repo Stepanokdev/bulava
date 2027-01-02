@@ -63,6 +63,7 @@ import com.stepanok.bulava.resources.empty_home_body
 import com.stepanok.bulava.resources.empty_home_title
 import com.stepanok.bulava.resources.menu_archive
 import com.stepanok.bulava.resources.menu_find
+import com.stepanok.bulava.resources.run_menu
 import com.stepanok.bulava.resources.menu_context
 import com.stepanok.bulava.resources.menu_pin
 import com.stepanok.bulava.resources.menu_rename
@@ -101,9 +102,17 @@ class Selection(private val controller: AppController) {
     var hint by mutableStateOf<String?>(null)
         private set
 
-    fun open(productID: String?, chatID: String?) {
+    /**
+     * A chat opened from somewhere that knows it whole — an automation's run from weeks ago, which the
+     * home no longer lists. Without it such a chat would open as a new, empty one.
+     */
+    var visiting by mutableStateOf<ChatSummary?>(null)
+        private set
+
+    fun open(productID: String?, chatID: String?, summary: ChatSummary? = null) {
         this.productID = productID ?: this.productID
         this.chatID = chatID
+        visiting = summary?.takeIf { it.id == chatID }
         remember()
     }
 
@@ -153,6 +162,10 @@ fun MainScreen(
     onOpenReport: (String, String) -> Unit,
     onOpenImage: (String, String) -> Unit,
     onOpenContext: (productID: String, chatID: String?, title: String) -> Unit,
+    onOpenAutomations: () -> Unit,
+    onOpenAutomation: (id: String) -> Unit,
+    onOpenRun: (chatID: String) -> Unit,
+    onOpenDiff: (ref: String, title: String) -> Unit,
 ) {
     val home by controller.home.collectAsState()
     val link by controller.link.state.collectAsState()
@@ -170,7 +183,7 @@ fun MainScreen(
     var findQuery by remember(selection.chatID) { mutableStateOf("") }
     var findCursor by remember(selection.chatID) { mutableIntStateOf(0) }
     val product = home?.product(selection.productID)
-    val chatSummary = home?.chat(selection.chatID)
+    val chatSummary = home?.chat(selection.chatID) ?: selection.visiting?.takeIf { it.id == selection.chatID }
     val chatID = selection.chatID
 
     // The chat on screen is the one the Mac keeps this phone posted about.
@@ -202,6 +215,7 @@ fun MainScreen(
                     onOpenChat = { productID, id -> selection.open(productID, id); scope.launch { drawer.close() } },
                     onNewChat = { productID -> selection.newChat(productID); scope.launch { drawer.close() } },
                     onOpenSettings = { onOpenSettings(); scope.launch { drawer.close() } },
+                    onOpenAutomations = { onOpenAutomations(); scope.launch { drawer.close() } },
                 )
             }
         },
@@ -215,6 +229,7 @@ fun MainScreen(
                 onMenu = { scope.launch { drawer.open() } },
                 onNewChat = product?.let { p -> { selection.newChat(p.id) } },
                 onFind = { finding = true },
+                onRun = onOpenRun,
                 onContext = product?.takeIf { controller.can("context") }?.let { p ->
                     { onOpenContext(p.id, chatSummary?.id, chatSummary?.title ?: p.name) }
                 },
@@ -238,6 +253,7 @@ fun MainScreen(
                         find = if (finding) findQuery to findCursor else null,
                         onCompose = { hint -> selection.compose(hint) },
                         onOpenReport = onOpenReport, onOpenImage = onOpenImage,
+                        onOpenAutomation = onOpenAutomation, onOpenRun = onOpenRun, onOpenDiff = onOpenDiff,
                     )
                 } else {
                     EmptyHome(onMenu = { scope.launch { drawer.open() } })
@@ -265,6 +281,7 @@ private fun TopBar(
     onMenu: () -> Unit,
     onNewChat: (() -> Unit)?,
     onFind: () -> Unit,
+    onRun: (String) -> Unit,
     onContext: (() -> Unit)?,
 ) {
     val c = Bulava.colors
@@ -291,6 +308,11 @@ private fun TopBar(
                 DropdownMenu(expanded = menu, onDismissRequest = { menu = false }, containerColor = c.surface) {
                     DropdownMenuItem(text = { Text(stringResource(Res.string.menu_find)) },
                         onClick = { menu = false; onFind() })
+                    val chats by controller.chats.collectAsState()
+                    if (chats[chat.id]?.state?.run != null) {
+                        DropdownMenuItem(text = { Text(stringResource(Res.string.run_menu)) },
+                            onClick = { menu = false; onRun(chat.id) })
+                    }
                     if (controller.can("chat.rename")) DropdownMenuItem(text = { Text(stringResource(Res.string.menu_rename)) },
                         onClick = { menu = false; renaming = true })
                     if (controller.can("chat.pin")) DropdownMenuItem(

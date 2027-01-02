@@ -27,7 +27,7 @@ nonisolated enum LinkProtocol {
         "attention", "products.manage", "commands", "context", "skills", "push",
         "finished", "liveActivity", "audio.transcribe", "files.open", "reports.decide",
         "products.addFolder", "chat.busy", "remote", "frames.packed", "upload.resume", "files.away",
-        "chat.quick",
+        "chat.quick", "automations", "chat.run", "chat.pipeline",
     ]
 
     static let defaultPort: UInt16 = 47_291
@@ -132,6 +132,8 @@ nonisolated enum LinkErrorCode {
     static let decisionsConflict = "decisions_conflict"
     /// Deliberately not offered to a phone: connecting a folder to a product that has one already.
     static let notOnPhone = "not_on_phone"
+    /// What is being saved was changed elsewhere meanwhile: nothing was saved. Read it again.
+    static let conflict = "conflict"
     /// `product.add` with a folder named a product that already has other folders: nothing was done.
     static let nameTaken = "name_taken"
     static let tooLarge = "too_large"
@@ -203,6 +205,8 @@ nonisolated struct HomeDTO: Codable, Equatable, Sendable {
     /// Whether this phone can reach this Mac from another network, and where. Absent from a Mac
     /// older than this.
     var remote: RemoteDTO? = nil
+    /// His automations in one line. Absent from a Mac older than this.
+    var automations: AutomationsSummaryDTO? = nil
 }
 
 /// Reaching this Mac from another network, through the link relay (`LinkRelay`).
@@ -358,6 +362,9 @@ nonisolated struct ChatSummaryDTO: Codable, Equatable, Sendable {
     var automation: String? = nil
     /// A quick chat: answered without preparation and review. Nil for every other chat.
     var quick: Bool? = nil
+    /// A chat an assistant started and wrote the first message of (`Chat.byAgent`): listed apart from
+    /// his own, as the Mac's sidebar has them. Nil for every other chat.
+    var agent: Bool? = nil
 }
 
 /// A state as the Mac words it. `code` is for the phone's own logic (icons, sorting) and may be a
@@ -383,6 +390,8 @@ nonisolated struct AttentionDTO: Codable, Equatable, Sendable {
     var actions: [ActionDTO]
     /// What the question is about, as the Mac's dialog lists it: files, servers, a folder.
     var code: String? = nil
+    /// The automation it is about (kind "automation"): a run that asks to start has no chat yet.
+    var automationID: String? = nil
 }
 
 nonisolated struct ComposerOptionsDTO: Codable, Equatable, Sendable {
@@ -390,6 +399,9 @@ nonisolated struct ComposerOptionsDTO: Codable, Equatable, Sendable {
     /// What the next message runs on, in the words of the Mac's composer pill: each engine in the
     /// order they work — Claude writes, Codex reviews — with its model and depth.
     var summary: [RunPartDTO]? = nil
+    /// The pipeline the next message goes through, with the ones to choose from. Apart from `groups`:
+    /// a phone older than this would draw it as a model.
+    var pipeline: OptionGroupDTO? = nil
 }
 
 /// One menu of choices — which model, how deep — as the Mac offers them today.
@@ -411,6 +423,8 @@ nonisolated struct OptionDTO: Codable, Equatable, Sendable {
     var detail: String?
     /// The heading this option sits under in the Mac's menu ("Newest of each", "A fixed version").
     var section: String? = nil
+    /// Why it cannot be chosen now. Nil when it can.
+    var disabledReason: String? = nil
 }
 
 /// One engine in the pill: "Opus 5.5 · Very high".
@@ -451,6 +465,9 @@ nonisolated struct ChatDTO: Codable, Equatable, Sendable {
     /// Set when the chat can take no message any more (its run is over): the phone shows this
     /// instead of its field. Absent from an older Mac, and while the chat can go on.
     var closed: ClosedDTO? = nil
+    /// The run of its last message, step by step, and where it works. Absent from an older Mac.
+    var run: ChatRunDTO? = nil
+    var place: ChatPlaceDTO? = nil
 }
 
 /// Why a chat takes no more messages, and the one action that helps — `AppModel.chatClosure`.
@@ -485,6 +502,8 @@ nonisolated struct ChatHeaderDTO: Codable, Equatable, Sendable {
     /// reaches the phone's chip as it is made.
     var composer: ComposerOptionsDTO? = nil
     var closed: ClosedDTO? = nil
+    var run: ChatRunDTO? = nil
+    var place: ChatPlaceDTO? = nil
 }
 
 nonisolated struct EntryDTO: Codable, Equatable, Sendable {
@@ -607,6 +626,7 @@ nonisolated struct ActionDTO: Codable, Equatable, Sendable {
     /// invoke — send `action.invoke` with this id;
     /// compose — put the cursor in the composer with `placeholder`;
     /// report — open the report named by `target`;
+    /// chat — open the chat named by `target`; diff — show the change named by `target`;
     /// mac — cannot be done from a phone; `label` says what to do at the Mac.
     var kind: String
     var confirm: String?
@@ -769,6 +789,10 @@ nonisolated enum LinkJSON: Codable, Equatable, Sendable {
     var bool: Bool? { if case .bool(let b) = self { return b }; return nil }
     var int: Int? { if case .number(let n) = self { return Int(n) }; return nil }
     var uuid: UUID? { string.flatMap(UUID.init(uuidString:)) }
+    /// This value as one of the wire's own types; nil when it is not one.
+    func decoded<T: Decodable>(_ type: T.Type) -> T? {
+        (try? JSONEncoder().encode(self)).flatMap { try? JSONDecoder().decode(type, from: $0) }
+    }
     var array: [LinkJSON]? { if case .array(let a) = self { return a }; return nil }
 }
 

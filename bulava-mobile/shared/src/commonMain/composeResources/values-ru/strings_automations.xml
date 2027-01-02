@@ -1,0 +1,22 @@
+<resources>
+    <string name="automation_title">Автоматизации</string>
+    <string name="automation_new">Новая автоматизация</string>
+    <string name="automation_waiting">Ждут вас</string>
+    <string name="automation_empty">Автоматизации выполняют задачи на Mac по расписанию или после определённого события.</string>
+    <string name="automation_loading">Читаю автоматизации…</string>
+    <string name="automation_offline">Mac не отвечает.</string>
+    <string name="automation_gone">Этой автоматизации больше нет.</string>
+    <string name="automation_on">Включено</string>
+    <string name="automation_off">Выключено</string>
+    <string name="automation_run">Запустить сейчас</string>
+    <string name="automation_resume">Включить снова</string>
+    <string name="automation_delete">Удалить автоматизацию</string>
+    <string name="automation_delete_body">Автоматизация больше не будет запускаться. Чаты её запусков останутся в архиве проекта.</string>
+    <string name="automation_brief">Что делает</string>
+    <string name="automation_version">Версия %1$d</string>
+    <string name="automation_all">Показать всё</string>
+    <string name="automation_less">Свернуть</string>
+    <string name="automation_runs">Запуски</string>
+    <string name="automation_no_runs">Запусков ещё не было. Нажмите «Запустить сейчас», чтобы увидеть первый.</string>
+    <string name="automation_writing">Готовится отчёт…</string>
+</resources>

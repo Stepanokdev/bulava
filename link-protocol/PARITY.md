@@ -17,6 +17,7 @@ phone by decision · 🔜 not yet on the phone.
 | Rename, pin, archive a chat | Top bar menu | ✅ |
 | Archived chats, read, unarchive | "Archived" under the product; the menu unarchives | ✅ |
 | An automation's runs, each a conversation, folded under the product's chats ("Automations") | "Automations · N" under each product's chats: folded, with an orange dot while one of them waits for you, and open while one is on screen. Waiting ones first, then the newest, each marked as a run so it never reads as one of your chats; opening one shows its conversation. The search finds them too, under the project and the automation | ✅ |
+| Chats an assistant started over Bulava Link, folded apart from his own ("Agent's chats") | "Agent's chats · N" under the product's own chats, where there are any: folded, with an orange dot while one of them waits, open while one is on screen. The search finds them, marked as an agent's (`ChatSummary.agent`) | ✅ |
 | Go to a product or chat (⌘K) | Search at the top of the drawer, by chat title | ✅ |
 | Rename, pin, remove a product; product icon | `…` beside the product in the drawer. The icon is the Mac's own, sent as a small picture; the initials where there is none | ✅ |
 | Claude's and Codex's limits at the foot of the sidebar | At the foot of the drawer, above the settings: each engine's session and week, how much is used and when it comes back, dimmed when read long ago; folded to one line — each engine's tightest window — and the fold is kept; each meter with the tick where an even pace would be and the pace in the Mac's words | ✅ |
@@ -35,7 +36,9 @@ phone by decision · 🔜 not yet on the phone.
 | Files and galleries from a run | Thumbnails (tap for full screen), file chips | ✅ |
 | Links in answers to files on the Mac | Under the answer as files to open (`file.open`): the Mac shares each on its home Wi-Fi and the phone's browser shows it — a site with its own files, a note as a page. Same Wi-Fi only | ✅ |
 | Status line (working, preparing, waiting for a window, frozen…) | Same words, under the last message, live | ✅ |
-| The run step by step: a strip under the chat and the "Run" section at the top of the right pane, from the engine's journal (`run-events.jsonl`), with its event log | Not yet: the phone has the status line's words | 🔜 |
+| The run step by step: a strip under the chat and the "Run" section at the top of the right pane, from the engine's journal (`run-events.jsonl`) | The same strip in the status row, in the same order of stops; a tap opens "Run": every step with its state, round and note, live. Also from the chat's menu (`chat.run`) | ✅ |
+| The run's event log | For finding out what went wrong in the engine; it is read at the Mac | 🖥️ |
+| The bar over a chat that works in a copy or is an automation's run: whose run, where, its changes | The same bar: a tap on the automation's name opens it, "Changes" shows the diff | ✅ |
 | Queue count | In the status line | ✅ |
 | Degradation note ("working without Codex") | In the status line | ✅ |
 | Earlier messages | Scroll to the top, or "Show earlier messages" | ✅ |
@@ -57,7 +60,7 @@ phone by decision · 🔜 not yet on the phone.
 | Copy an answer | Copy under the answer | ✅ |
 | A message the phone could not deliver | Stays in the thread as "not sent", with Edit and Send again. Never sent later on its own | ✅ |
 | Slash command suggestions | "/" at the start of the field lists the commands the Mac's composer offers for this product | ✅ |
-| Pipeline the chat's messages go through (pill beside the models; built-in and your own) | Not yet: the phone sends through whatever the chat has chosen on the Mac | 🔜 |
+| Pipeline the chat's messages go through (pill beside the models; built-in and your own) | Behind the chip under the field, under the engines: the Mac's list with its sections, and why one cannot be chosen (`chat.pipeline`, `settings.set` group `pipeline`) | ✅ |
 
 ## Things that need the director
 
@@ -97,6 +100,18 @@ phone by decision · 🔜 not yet on the phone.
 | Variant gallery and several streams of one piece of work | The chat's details → Work: each variant with its buttons, and their one combined report | ✅ |
 | Links inside a report | The page cannot load or open anything. A link the reader taps asks "Leave the report?" with the address, then opens the browser | ✅ |
 
+## Automations
+
+| Desktop | How the phone does it | Status |
+|---|---|---|
+| The Automations screen: every product's automations, when each starts, its last runs, on or off; what waits on top | Drawer → Automations, with the count of what waits: the same groups, the same words, a switch on each; the waiting runs on top with their buttons | ✅ |
+| One automation: what it does, where, when next, why it switched itself off; its runs, quiet ones folded | Its page, in the same order. A failure stops being news once the page that lists it was read again, never on a page that did not arrive | ✅ |
+| A run's buttons: start, skip, stop, answer, open the conversation, review changes, merge, done, discard, open report | The same buttons, worked out by the same code. "Show in Finder" and "Check the evidence" stay at the Mac | ✅ |
+| A run that asks before it starts | Among what needs you, with Start and Skip, and as a notification; a tap opens its automation | ✅ |
+| Run now | On the page; asked twice after a lost answer, it runs once | ✅ |
+| New, edit, delete | The form: name, product and folder, brief, schedule, what a run may do, pipeline, ask first, report. What it does not show stays as it was. A brief changed meanwhile is never written over: it asks whose to keep | ✅ |
+| Starting on a watch or an event; a branch to start from; extra folders to read; services a run may use | Set up at the Mac. The form says which trigger it has and leaves these as they are | 🖥️ |
+
 ## Settings and the rest
 
 | Desktop | How the phone does it | Status |
@@ -107,7 +122,7 @@ phone by decision · 🔜 not yet on the phone.
 | Keep the Mac awake while work runs | A Mac setting (on by default). It holds the Mac up only while work goes on by itself, and the menu bar says when it is on battery or a closed lid would still stop it | 🖥️ |
 | Skills and MCP inventory | Settings → Skills and MCP servers, or from a project's context (only its skills). Counting use, updating and deleting a skill work from the phone | ✅ |
 | Pipelines: library, canvas editor, prompts, the chat that changes a pipeline, import from GitHub, share | Building a pipeline is a canvas and a quarantine on the Mac | 🖥️ |
-| An automation's pipeline | Chosen in the automation's form on the Mac | 🔜 |
+| An automation's pipeline | In the automation's form | ✅ |
 | Diagnostics | Mac only | 🖥️ |
 | Pair / remove a phone | Pairing is started on the Mac; the phone can unpair itself in Settings | ✅ |
 | — (phone only) Reaching the Mac from another network | Through the link relay, by itself, when the Mac allows it (`remote`); at home the direct way is used. Shared sites and files open the same way (`share.fetch`). The switch is in the Mac's phone panel and in the phone's Settings; who had paired before it existed is asked on both. The phone says when it is connected over the internet, and why when it is not connected | ✅ |

@@ -2,6 +2,13 @@ package com.stepanok.bulava.state
 
 import com.stepanok.bulava.link.Action
 import com.stepanok.bulava.link.Attention
+import com.stepanok.bulava.link.AutomationForm
+import com.stepanok.bulava.link.AutomationNext
+import com.stepanok.bulava.link.AutomationPage
+import com.stepanok.bulava.link.AutomationSave
+import com.stepanok.bulava.link.AutomationSaved
+import com.stepanok.bulava.link.AutomationWhen
+import com.stepanok.bulava.link.Automations
 import com.stepanok.bulava.link.CallResult
 import com.stepanok.bulava.link.ChatDelta
 import com.stepanok.bulava.link.ChatGone
@@ -184,6 +191,8 @@ class AppController(
         data class Details(val productID: String, val name: String) : Destination
         /** The Mac's setup, which the settings here show. */
         data object Settings : Destination
+        /** An automation's page: a run of it asks to start, and has no chat yet. */
+        data class AutomationPage(val id: String) : Destination
     }
 
     /**
@@ -215,6 +224,7 @@ class AppController(
     suspend fun destination(request: OpenRequest): Destination? {
         request.chatID?.let { return Destination.Chat(request.productID, it) }
         if (request.about == READINESS) return Destination.Settings
+        request.about?.takeIf { it.startsWith(AUTOMATION) }?.let { return Destination.AutomationPage(it.removePrefix(AUTOMATION)) }
         request.productID?.let { id ->
             val home = _home.value?.takeIf { h -> h.products.any { it.id == id } } ?: freshHome()
             return home?.products?.firstOrNull { it.id == id }?.let { Destination.Details(it.id, it.name) }
@@ -953,6 +963,54 @@ class AppController(
     suspend fun skills(productID: String?, full: Boolean): com.stepanok.bulava.link.Skills? =
         result(link.call("skills.get", args("productID" to productID, "full" to full), if (full) 300_000 else 120_000))
 
+    // MARK: Automations
+
+    /** What came of something asked of an automation: done, or why not in the Mac's words. */
+    sealed interface Asked<out T> {
+        data class Done<T>(val value: T) : Asked<T>
+        /** [code] tells a brief changed meanwhile (`ErrorCodes.CONFLICT`) from the rest. */
+        data class Refused(val code: String, val message: String) : Asked<Nothing>
+    }
+
+    private inline fun <reified T> asked(r: CallResult): Asked<T> =
+        result<T>(r)?.let { Asked.Done(it) } ?: failure(r).let { Asked.Refused(it.code, it.message) }
+
+    /** Something done on the Mac with no answer but "done". */
+    private suspend fun did(op: String, a: JsonObject): Asked<Unit> = when (val r = link.call(op, a, 30_000)) {
+        is CallResult.Ok -> Asked.Done(Unit)
+        is CallResult.Failed -> Asked.Refused(r.error.code, r.error.message)
+    }
+
+    suspend fun automations(): Asked<Automations> = asked(link.call("automations.get", args(), 30_000))
+
+    /** [seen] on a second reading: the first one arrived, so the failures listed there are no news any more. */
+    suspend fun automation(id: String, seen: Boolean): Asked<AutomationPage> =
+        asked(link.call("automation.get", args("id" to id, "seen" to seen), 30_000))
+
+    suspend fun setAutomation(id: String, on: Boolean): Asked<Unit> = did("automation.set", args("id" to id, "on" to on))
+
+    /** [requestID] is one press: sent again after a lost answer, it starts nothing twice. */
+    suspend fun runAutomation(id: String, requestID: String): Asked<Unit> =
+        did("automation.run", args("id" to id, "requestID" to requestID))
+
+    suspend fun deleteAutomation(id: String): Asked<Unit> = did("automation.delete", args("id" to id))
+
+    /** The form of an existing one, or an empty one aimed at [productID]. */
+    suspend fun automationForm(id: String?, productID: String?): Asked<AutomationForm> =
+        asked(link.call("automation.form", args("id" to id, "productID" to productID), 60_000))
+
+    /** "Next: tomorrow 09:00 · …" for a schedule being set; null while it cannot be said. */
+    suspend fun automationNext(whenIt: AutomationWhen): String? =
+        result<AutomationNext>(link.call("automation.next", args("when" to encode(whenIt))))?.line
+
+    suspend fun saveAutomation(save: AutomationSave): Asked<AutomationSaved> =
+        asked(link.call("automation.save", LinkJson.encodeToJsonElement(AutomationSave.serializer(), save) as JsonObject, 60_000))
+
+    private fun encode(w: AutomationWhen): JsonElement = LinkJson.encodeToJsonElement(AutomationWhen.serializer(), w)
+
+    /** Says why something asked of an automation was not done, as any other refusal is said. */
+    fun sayRefused(refused: Asked.Refused) = say(noticeFor(LinkError(refused.code, refused.message)))
+
     suspend fun openReport(target: String): Report? = result(link.call("report.open", args("target" to target), 30_000))
 
     /**
@@ -1145,6 +1203,7 @@ class AppController(
         fun place(item: Attention, home: Home): Destination? = when {
             item.chatID != null -> Destination.Chat(item.productID, item.chatID)
             item.kind == READINESS -> Destination.Settings
+            item.automationID != null -> Destination.AutomationPage(item.automationID)
             item.kind == "ask" -> null
             else -> details(item.productID, home)
         }
@@ -1158,6 +1217,9 @@ class AppController(
 
         /** The kind of a request about the Mac's setup, and the `about` of a notification about it. */
         const val READINESS = "readiness"
+
+        /** The `about` of a notification about an automation, before its id. */
+        const val AUTOMATION = "automation:"
 
         /** The demo's code: the same every time, needs no Mac, and pairs with nothing. */
         const val DEMO_LINK = "bulava://demo"
@@ -1245,6 +1307,7 @@ object ChatMerge {
             title = h.title, archived = h.archived, status = h.status, activity = h.activity,
             degradation = h.degradation, queueCount = h.queueCount, busy = h.busy,
             hasEarlier = h.hasEarlier, actions = h.actions, composer = h.composer, closed = h.closed,
+            run = h.run, place = h.place,
         )
         return view.copy(state = state, entries = merged)
     }
@@ -1258,5 +1321,6 @@ internal fun PhoneNotification.leadingTo(to: AppController.Destination?): PhoneN
     is AppController.Destination.Chat -> copy(productID = to.productID, chatID = to.chatID, about = null)
     is AppController.Destination.Details -> copy(productID = to.productID, chatID = null, about = null)
     AppController.Destination.Settings -> copy(productID = null, chatID = null, about = AppController.READINESS)
+    is AppController.Destination.AutomationPage -> copy(productID = null, chatID = null, about = AppController.AUTOMATION + to.id)
     null -> copy(productID = null, chatID = null, about = null)
 }

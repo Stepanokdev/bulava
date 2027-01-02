@@ -102,6 +102,8 @@ extension LinkProjection {
 
     static func status(_ phase: DirectChatPhase) -> StatusDTO { Builder.status(phase) }
 
+    static func summary(_ chat: Chat, model: AppModel) -> ChatSummaryDTO { Builder(model: model).summary(chat) }
+
     /// What works by itself right now, by name — the lines of `HomeDTO.live` before a stretch's
     /// history is added to them.
     static func runningLines(_ model: AppModel) -> [LiveLineDTO] { Builder(model: model).runningLines() }
@@ -193,13 +195,16 @@ private struct Builder {
         }
         attention += readinessAttention()
         attention += taskAsks()
+        attention += runAsks()
         attention.sort { $0.atMs > $1.atMs }
         let done = finishedItems()
         let working = LinkProjection.workingNow(model)
         return HomeDTO(desktop: desktop, products: products, attention: attention,
                        composer: composerOptions(), readiness: readiness(), finished: done,
                        summary: SummaryDTO(working: working, waiting: attention.count, ready: done.count),
-                       limits: LinkProjection.limits(model.capacity), week: model.week)
+                       limits: LinkProjection.limits(model.capacity), week: model.week,
+                       automations: AutomationsSummaryDTO(total: model.automations.automations.count,
+                                                          waiting: model.automationRunsWantingHim.count))
     }
 
     /// Every task whose report is in and waits for the director — the same ones the Mac's menu
@@ -286,7 +291,7 @@ private struct Builder {
                               status: Self.status(model.directPhase(for: chat.id)),
                               automation: run.map { model.automations.automation(id: $0.automationID)?.name
                                                     ?? String(localized: "Automation") },
-                              quick: chat.quick ? true : nil)
+                              quick: chat.quick ? true : nil, agent: chat.byAgent ? true : nil)
     }
 
     /// The product's automation runs as the Mac's sidebar folds them: waiting for him first, then
@@ -390,6 +395,34 @@ private struct Builder {
                          title: item.title, body: item.detail, tone: "problem",
                          atMs: LinkCoding.ms(model.readiness.lastRun ?? Date()), actions: item.actions)
         }
+    }
+
+    /// Runs that ask him before they start. They have no chat yet, so nothing else here names them.
+    mutating func runAsks() -> [AttentionDTO] {
+        var out: [AttentionDTO] = []
+        for run in model.automations.runs where run.state == .awaitingApproval {
+            guard let automation = model.automations.automation(id: run.automationID) else { continue }
+            let runID = run.id
+            func waiting(_ model: AppModel) -> AutomationRun? {
+                model.automations.run(id: runID).flatMap { $0.state == .awaitingApproval ? $0 : nil }
+            }
+            let start = register("run.start:\(runID.uuidString)", label: String(localized: "Start now"), style: "primary") { model, _ in
+                guard let now = waiting(model) else { return Self.stale }
+                AutomationPresentation.start(now, model: model)
+                return nil
+            }
+            let skip = register("run.skip:\(runID.uuidString)", label: String(localized: "Skip"), style: "secondary") { model, _ in
+                guard waiting(model) != nil else { return Self.stale }
+                model.skipRun(runID)
+                return nil
+            }
+            out.append(AttentionDTO(
+                id: "run:\(runID.uuidString)", productID: automation.productID.uuidString, chatID: nil,
+                kind: "automation", title: automation.name, body: String(localized: "Asks to start"),
+                tone: "attention", atMs: LinkCoding.ms(run.createdAt), actions: [start, skip],
+                automationID: automation.id.uuidString))
+        }
+        return out
     }
 
     // MARK: Readiness
@@ -515,7 +548,8 @@ private struct Builder {
             return RunPartDTO(engine: engine.rawValue, name: engine.name,
                               model: RunChoice.modelName(engine, model, chatID), depth: depth.isEmpty ? nil : depth)
         }
-        return ComposerOptionsDTO(groups: groups, summary: summary)
+        return ComposerOptionsDTO(groups: groups, summary: summary,
+                                  pipeline: LinkProjection.chatPipelines(model, chatID: chatID))
     }
 
     // MARK: Chat
@@ -534,7 +568,7 @@ private struct Builder {
                        title: h.title, archived: h.archived, status: h.status, activity: h.activity,
                        degradation: h.degradation, queueCount: h.queueCount, busy: h.busy,
                        entries: entries, hasEarlier: h.hasEarlier, actions: h.actions, composer: h.composer,
-                       closed: h.closed)
+                       closed: h.closed, run: h.run, place: h.place)
     }
 
     mutating func header(_ chat: Chat, hasEarlier: Bool) -> ChatHeaderDTO {
@@ -622,7 +656,8 @@ private struct Builder {
             queueCount: model.directQueueCount(for: chat.id), busy: busy,
             hasEarlier: hasEarlier, actions: buttons,
             // This chat's own model and depth: the Mac keeps them per chat, and its pill shows them.
-            composer: composerOptions(for: chat.id), closed: closed)
+            composer: composerOptions(for: chat.id), closed: closed,
+            run: LinkProjection.run(chat.id, model: model), place: LinkProjection.place(chat, model: model))
     }
 
     // MARK: Entries

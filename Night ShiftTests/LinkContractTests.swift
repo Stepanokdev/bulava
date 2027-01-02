@@ -68,7 +68,7 @@ nonisolated final class LinkContractTests: XCTestCase {
                 icon: FileDTO(ref: "icon:P1:3f2a9c0b1d", name: "icon.png", kind: "image", size: 2048, url: nil),
                 status: StatusDTO(code: "running", label: "Running", tone: "active", active: true),
                 lastWorkedAtMs: 1_790_000_000_000,
-                chats: [Self.chatSummary],
+                chats: [Self.chatSummary, Self.agentSummary],
                 archivedChats: [],
                 automationChats: [Self.runSummary])],
             attention: [AttentionDTO(id: "ask:trust:C1:E1", productID: "P1", chatID: "C1", kind: "ask",
@@ -165,13 +165,13 @@ nonisolated final class LinkContractTests: XCTestCase {
             activity: "Reading ExportController.swift", degradation: nil, queueCount: 1, busy: true,
             entries: Self.entries, hasEarlier: true,
             actions: [ActionDTO(id: "stop:C1", label: "Stop", style: "secondary", kind: "invoke")],
-            composer: Self.chatComposer)), "chat")
+            composer: Self.chatComposer, run: Self.chatRun, place: Self.chatPlace)), "chat")
         try check(LinkEvent(event: "chat.delta", data: ChatDeltaDTO(
             id: "C1",
             header: ChatHeaderDTO(title: "Export fix", archived: false,
                                   status: StatusDTO(code: "ready", label: "Night Shift replied", tone: "good", active: false),
                                   activity: nil, degradation: nil, queueCount: 0, busy: false, hasEarlier: true, actions: [],
-                                  composer: Self.chatComposer),
+                                  composer: Self.chatComposer, run: Self.chatRun),
             upserts: [Self.entries[1]], removed: ["E0"], order: ["E1", "E2"])), "chat-delta")
     }
 
@@ -272,6 +272,33 @@ nonisolated final class LinkContractTests: XCTestCase {
             counted: true, transcripts: 120), error: nil), "response-skills")
     }
 
+    func testAutomations() throws {
+        try check(LinkResponse(id: "R20", ok: true, result: AutomationsDTO(
+            waiting: [Self.automationRun],
+            groups: [AutomationGroupDTO(productID: "P1", product: "Narada", automations: [Self.automation])],
+            canCreate: true), error: nil), "response-automations")
+        try check(LinkResponse(id: "R21", ok: true, result: AutomationPageDTO(
+            automation: Self.automation, product: "Narada", paused: "It failed three times in a row.",
+            facts: [FactDTO(icon: "folder", text: "Narada", detail: "~/Developer/Narada", tone: "neutral")],
+            brief: "Check every link on the site.", revision: 2,
+            runs: [RunLineDTO(quiet: nil, runs: [Self.automationRun]),
+                   RunLineDTO(quiet: "12 runs with nothing new · 1 Oct – 12 Oct", runs: [])]), error: nil), "response-automation")
+        try check(LinkResponse(id: "R22", ok: true, result: AutomationFormDTO(
+            id: "A1", productID: "P1", projectID: "J1", name: "Morning check", brief: "Check every link on the site.",
+            revision: 2, when: AutomationWhenDTO(kind: "weekly", days: [2, 5], hour: 9, minute: 30), whenOnMac: nil,
+            mode: "checkOnly", confirmFirst: true, report: false,
+            places: [AutomationPlaceDTO(productID: "P1", name: "Narada",
+                                        folders: [AutomationFolderDTO(id: "J1", name: "Narada", git: true)], folder: "J1")],
+            weekOrder: [2, 3, 4, 5, 6, 7, 1], dayNames: ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"],
+            pipeline: Self.pipeline), error: nil), "response-automation-form")
+        try check(LinkResponse(id: "R23", ok: true, result: AutomationNextDTO(line: "Next: tomorrow 09:00"), error: nil),
+                  "response-automation-next")
+        try check(AutomationSaveDTO(id: "A1", new: false, productID: "P1", projectID: "J1", name: "Morning check",
+                                    brief: "Check every link on the site.", revision: 2,
+                                    when: AutomationWhenDTO(kind: "daily", hour: 9), mode: "branch", confirmFirst: false,
+                                    report: nil, pipeline: ""), "automation-save")
+    }
+
     // MARK: - Building blocks
 
     private static let desktop = LinkDesktop(id: "k3Y", name: "Ivan's MacBook Pro", version: "1.9", language: "uk")
@@ -287,7 +314,7 @@ nonisolated final class LinkContractTests: XCTestCase {
                                           OptionDTO(id: "high", label: "High", detail: nil)],
                                 selected: "high", engine: "codex", kind: "depth")],
         summary: [RunPartDTO(engine: "claude", name: "Claude", model: "Opus 5.5", depth: "Max"),
-                  RunPartDTO(engine: "codex", name: "Codex", model: "GPT-5.5", depth: "High")])
+                  RunPartDTO(engine: "codex", name: "Codex", model: "GPT-5.5", depth: "High")], pipeline: pipeline)
 
     private static let chatSummary = ChatSummaryDTO(
         id: "C1", productID: "P1", title: "Export fix", pinned: false, archived: false,
@@ -300,6 +327,48 @@ nonisolated final class LinkContractTests: XCTestCase {
         createdAtMs: 1_790_000_100_000, updatedAtMs: 1_790_000_160_000,
         status: StatusDTO(code: "failed", label: "The run failed", tone: "problem", active: false),
         automation: "Meetings to tasks")
+
+    /// A chat an assistant started: listed apart on both sides.
+    private static let agentSummary = ChatSummaryDTO(
+        id: "C3", productID: "P1", title: "Check the release notes", pinned: false, archived: false,
+        createdAtMs: 1_790_000_200_000, updatedAtMs: 1_790_000_260_000,
+        status: StatusDTO(code: "ready", label: "Night Shift replied", tone: "good", active: false), agent: true)
+
+    private static let pipeline = OptionGroupDTO(
+        id: "pipeline", title: "Pipeline",
+        options: [OptionDTO(id: "review-team", label: "Claude + a Codex team", detail: "Reviewed", section: "Built in"),
+                  OptionDTO(id: "mine", label: "Mine", detail: nil, section: "Yours", disabledReason: "needs fixing")],
+        selected: "review-team", kind: "pipeline")
+
+    private static let chatRun = ChatRunDTO(
+        pipeline: "Claude + a Codex team", sentence: "The worker is on it", detail: nil, tone: "active", live: true, strip: true,
+        current: "Claude works", startedAtMs: 1_790_000_000_000, lastAtMs: 1_790_000_030_000,
+        stops: [RunStopDTO(state: "done", tone: "good",
+                           steps: [RunStepDTO(id: "prepare", title: "Preparation", state: "done", label: "Done", tone: "good")]),
+                RunStopDTO(state: "retrying", tone: "attention",
+                           steps: [RunStepDTO(id: "work", title: "Claude works", state: "running", label: "Working", tone: "active"),
+                                   RunStepDTO(id: "review", title: "Codex reviews", state: "retrying", label: "Sent back",
+                                              tone: "attention", round: "round 2 of 5", note: "Sent back with 3 findings")])])
+
+    private static let chatPlace = ChatPlaceDTO(
+        automationID: "A1", title: "A run of “Morning check”",
+        line: "Working in a separate copy on bulava/morning-check, from main",
+        changes: ActionDTO(id: "copy:W1", label: "Changes", style: "secondary", kind: "diff", target: "copy:W1"))
+
+    private static let automation = AutomationDTO(
+        id: "A1", productID: "P1", name: "Morning check", line: "Weekdays at 09:00", folder: "Narada", enabled: true,
+        status: "Next run tomorrow 09:00", statusTone: "neutral",
+        recent: [RunDotDTO(tone: "neutral", quiet: true, label: "Nothing new · Yesterday 09:00"),
+                 RunDotDTO(tone: "attention", quiet: false, label: "Changes wait for you · Today 09:00")], waiting: 1)
+
+    private static let automationRun = AutomationRunDTO(
+        id: "N1", automationID: "A1", automation: "Morning check",
+        state: StatusDTO(code: "changes", label: "Changes wait for you", tone: "attention", active: false),
+        atMs: 1_790_000_100_000, at: "Today 09:00", reason: "on schedule", gist: "Two links were dead; both are fixed.",
+        chat: runSummary, writingReport: nil,
+        actions: [ActionDTO(id: "copy:W1", label: "Review changes", style: "secondary", kind: "diff", target: "copy:W1"),
+                  ActionDTO(id: "run.merge:N1", label: "Merge into main", style: "primary", kind: "invoke"),
+                  ActionDTO(id: "run.open:N1", label: "Open conversation", style: "secondary", kind: "chat", target: "C2")])
 
     private static let invoke = ActionDTO(id: "trust:C1:E1", label: "Trust and send", style: "primary", kind: "invoke")
     private static let onMac = ActionDTO(id: "mac", label: "Sign in on your Mac", style: "secondary", kind: "mac")

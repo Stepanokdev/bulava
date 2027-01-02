@@ -99,6 +99,11 @@ class LinkContractTest {
         "response-open" to (FileOpen.serializer() to { it.jsonObject["result"]!! }),
         "response-share" to (ShareFetched.serializer() to { it.jsonObject["result"]!! }),
         "response-report-decisions" to (Report.serializer() to { it.jsonObject["result"]!! }),
+        "response-automations" to (Automations.serializer() to { it.jsonObject["result"]!! }),
+        "response-automation" to (AutomationPage.serializer() to { it.jsonObject["result"]!! }),
+        "response-automation-form" to (AutomationForm.serializer() to { it.jsonObject["result"]!! }),
+        "response-automation-next" to (AutomationNext.serializer() to { it.jsonObject["result"]!! }),
+        "automation-save" to (AutomationSave.serializer() to { it.jsonObject["args"] ?: it }),
         "response-decisions-conflict" to (LinkError.serializer() to { it.jsonObject["error"]!! }),
     )
 

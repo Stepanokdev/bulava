@@ -133,7 +133,7 @@ class NotificationsTest {
         val (phone, c) = phoneWithMac(scope)
         advanceUntilIdle()
 
-        val ask = phone.posted.single { it.buttons.isNotEmpty() }
+        val ask = phone.posted.single { it.buttons.any { b -> b.id.startsWith("demo.trust") } }
         assertEquals("demo-charts", ask.chatID)
         val trust = ask.buttons.single()
         assertTrue(trust.id.startsWith("demo.trust"))
@@ -173,7 +173,7 @@ class NotificationsTest {
         val (phone, c) = phoneWithMac(scope)
         advanceUntilIdle()
         // The demo starts with one report already in, told like any other finished work.
-        assertEquals(Summary(working = 0, waiting = 3, ready = 1), phone.summaries.last())
+        assertEquals(Summary(working = 0, waiting = 4, ready = 1), phone.summaries.last())
         val earlier = phone.posted.single { it.finished }
         assertTrue(earlier.buttons.isEmpty())
         assertTrue(!earlier.quiet, "finished work is what the director waits to hear about")
@@ -193,7 +193,7 @@ class NotificationsTest {
         val last = assertNotNull(phone.lives.last())
         assertTrue(last.over, "nothing runs: the stretch is over")
         assertEquals("done", last.ended.first().outcome)
-        assertEquals(Summary(working = 0, waiting = 3, ready = 2), phone.summaries.last())
+        assertEquals(Summary(working = 0, waiting = 4, ready = 2), phone.summaries.last())
         val done = phone.posted.single { it.finished && it.id != earlier.id && it.id.startsWith("done:") }
         assertTrue(done.buttons.isEmpty())
         val finished = assertNotNull(c.home.value).finished.single { it.id == done.id }
@@ -374,6 +374,10 @@ class NotificationsTest {
         assertEquals(AppController.Destination.Details("P", "Pocket Ledger"),
             AppController.newest("finished", home(finished = listOf(Finished("f", "P", null, "Import", "Report ready", 5)))),
             "a report with no chat is in its product's details")
+        val run = ask("automation", null, 3).copy(automationID = "A1")
+        val toIt = AppController.newest("attention", home(ask("question", "C", 1), run))
+        assertEquals(AppController.Destination.AutomationPage("A1"), toIt, "a run that asks to start is on its automation's page")
+        assertEquals("automation:A1", PhoneNotification("n", "t", "b").leadingTo(toIt).about)
         assertEquals(AppController.Destination.Chat("P", "C2"), AppController.newest("done", home(live = Live(
             running = emptyList(),
             ended = listOf(LiveLine("chat:C2", "P", "C2", outcome = "done"), LiveLine("chat:C1", "P", "C1", outcome = "done")),

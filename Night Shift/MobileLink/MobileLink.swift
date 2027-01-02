@@ -89,6 +89,8 @@ final class MobileLink {
     private var refreshScheduled = false
     private var ticker: Task<Void, Never>?
     private var pairingExpiry: Task<Void, Never>?
+    /// Reads the journals of the chats phones have open (`followRuns`).
+    private var runsTask: Task<Void, Never>?
     /// The code was copied as a link (for a device on this Mac that cannot scan it): it then lives
     /// out its five minutes — or its first use — even after the panel closes, and the Mac keeps
     /// listening for it, so the link pasted a minute later still works.
@@ -548,6 +550,27 @@ final class MobileLink {
         sessions.removeAll { $0 === session }
     }
 
+    /// Keeps the runs of the chats phones have open up to date: on the Mac the conversation on screen
+    /// reads its own journal, and a chat open only on a phone would have nobody reading it. Ends by
+    /// itself once no phone has a chat open.
+    func followRuns() {
+        guard runsTask == nil else { return }
+        runsTask = Task { [weak self] in
+            while !Task.isCancelled {
+                guard let self, let model = self.model else { return }
+                let chats = Set(self.sessions.filter(\.foreground).flatMap(\.openChats))
+                guard !self.sessions.allSatisfy(\.openChats.isEmpty) else { self.runsTask = nil; return }
+                if model.pipelineLibrary.isEmpty { await model.loadPipelineLibrary() }
+                var busy = false
+                for id in chats where !Task.isCancelled {
+                    await model.refreshChatRun(chatID: id)
+                    busy = busy || (model.chatRuns[id]?.graph.isLive ?? false) || model.directPhase(for: id).isActive
+                }
+                try? await Task.sleep(for: .seconds(busy ? 1 : 4))
+            }
+        }
+    }
+
     func handshake(_ session: LinkSession, _ hello: LinkHello) {
         // Only the relay's own connections belong at its door. Anything else there is another program
         // on this Mac, and has no business in it.
@@ -727,6 +750,7 @@ final class MobileLink {
             guard let chatID = args?["chatID"]?.uuid else { return bad("chatID") }
             guard model.conversations.chat(id: chatID) != nil else { return missing("chat") }
             session.open(chatID)
+            followRuns()
             refreshAfterAnswer()
             return .success(LinkEmpty())
 
@@ -1003,6 +1027,12 @@ final class MobileLink {
         case "context.diff":
             guard let ref = args?["ref"]?.string else { return bad("ref") }
             return await diff(ref: ref, session: session, model: model)
+
+        case "automations.get", "automation.get", "automation.set", "automation.run", "automation.delete",
+             "automation.form", "automation.next", "automation.save":
+            let answer = await automations(request.op, args, session: session, model: model)
+            refreshAfterAnswer()
+            return answer
 
         case "skills.get":
             return await skills(productID: args?["productID"]?.uuid, full: args?["full"]?.bool ?? false,
@@ -1471,7 +1501,16 @@ final class MobileLink {
         if let chat, model.conversations.chat(id: chat) == nil {
             return .failure(LinkError(code: LinkErrorCode.notFound, message: "chat"))
         }
-        let offered = LinkProjection.composer(model, chatID: chat).groups
+        let composer = LinkProjection.composer(model, chatID: chat)
+        if group == "pipeline" {
+            guard let option = composer.pipeline?.options.first(where: { $0.id == value }), option.disabledReason == nil else {
+                return .failure(LinkProjection.staleError)
+            }
+            model.choosePipeline(value, forChat: chat)
+            refreshAfterAnswer()
+            return .success(LinkEmpty())
+        }
+        let offered = composer.groups
         guard let options = offered.first(where: { $0.id == group })?.options,
               options.contains(where: { $0.id == value }) else {
             return .failure(LinkProjection.staleError)

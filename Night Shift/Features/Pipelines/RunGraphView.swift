@@ -218,7 +218,7 @@ struct RunGraphView: View {
                         .foregroundStyle(status.state.tint)
                 }
             }
-            if let note = noteText(status), !note.isEmpty, status.state != .queued, status.state != .done {
+            if let note = Self.shownNote(status) {
                 Text(verbatim: note)
                     .font(Typo.meta)
                     .foregroundStyle(Palette.textFaint)
@@ -235,7 +235,12 @@ struct RunGraphView: View {
 extension RunGraphView {
     /// The engine writes its notes for the log, in its own language; the interface says them in
     /// the person's (`RunNoteWording`), and in its own words where it has them.
-    fileprivate func noteText(_ status: RunNodeStatus) -> String? {
+    static func shownNote(_ status: RunNodeStatus) -> String? {
+        guard status.state != .queued, status.state != .done, let note = noteText(status), !note.isEmpty else { return nil }
+        return note
+    }
+
+    private static func noteText(_ status: RunNodeStatus) -> String? {
         if status.state == .retrying, let n = status.findings, n > 0 {
             return String(localized: "Sent back with \(n) findings")
         }
@@ -375,6 +380,30 @@ struct RunInspectorSection: View {
 
 // MARK: - Under the chat
 
+extension ChatRun {
+    /// The step it is at: the first one working, waiting or stopped.
+    func current(registry: PipelineRegistry?) -> (title: String, state: RunNodeState)? {
+        guard let document else { return nil }
+        for id in document.rows().joined() {
+            let s = graph.status(id).state
+            if s.isActive || s == .waiting || s == .failed || s == .parked, let node = document.node(id) {
+                return (RunNodeNaming.title(node, in: document, registry: registry), s)
+            }
+        }
+        return nil
+    }
+
+    /// The line under the chat is there while the run goes on, and while it waits for something.
+    func showsStrip(_ phase: DirectChatPhase) -> Bool {
+        guard document != nil else { return false }
+        if phase.isActive { return true }
+        switch graph.overall {
+        case .waitingForYou, .waitingForCodex, .waitingForLimit: return true
+        default: return false
+        }
+    }
+}
+
 /// One line under the conversation while a run is going: how far along it is, as many marks as
 /// it has stops, and a way to the full view in the right panel.
 struct RunStrip: View {
@@ -384,18 +413,7 @@ struct RunStrip: View {
 
     private var rows: [[String]] { run.document?.rows() ?? [] }
 
-    private var current: (title: String, state: RunNodeState)? {
-        guard let doc = run.document else { return nil }
-        for row in rows {
-            for id in row {
-                let s = run.graph.status(id).state
-                if s.isActive || s == .waiting || s == .failed || s == .parked, let node = doc.node(id) {
-                    return (RunNodeNaming.title(node, in: doc, registry: model.pipelineRegistry), s)
-                }
-            }
-        }
-        return nil
-    }
+    private var current: (title: String, state: RunNodeState)? { run.current(registry: model.pipelineRegistry) }
 
     var body: some View {
         HStack(spacing: 8) {

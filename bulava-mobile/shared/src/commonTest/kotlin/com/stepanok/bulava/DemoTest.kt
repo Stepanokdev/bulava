@@ -2,8 +2,11 @@ package com.stepanok.bulava
 
 import com.stepanok.bulava.state.Decided
 import com.stepanok.bulava.state.DecisionDraft
+import com.stepanok.bulava.demo.DemoAutomations
 import com.stepanok.bulava.demo.DemoMac
 import com.stepanok.bulava.demo.DemoSession
+import com.stepanok.bulava.link.AutomationSave
+import com.stepanok.bulava.link.AutomationWhen
 import com.stepanok.bulava.link.CallResult
 import com.stepanok.bulava.link.LinkState
 import com.stepanok.bulava.platform.KeyValueStore
@@ -101,8 +104,8 @@ class DemoTest {
         assertIs<LinkState.Connected>(c.link.state.value)
         val home = assertNotNull(c.home.value)
         assertEquals(listOf(DemoMac.LEDGER, DemoMac.CAFE), home.products.map { it.id })
-        assertEquals(listOf("ask", "decide", "question"), home.attention.map { it.kind }.sorted(),
-            "a question, a folder waiting for trust, and questions waiting for decisions")
+        assertEquals(listOf("ask", "automation", "decide", "question"), home.attention.map { it.kind }.sorted(),
+            "a question, a folder waiting for trust, an automation that asks to start, and questions waiting for decisions")
 
         val chat = c.newChatID()
         c.setDraft(chat, Draft("How is the budget screen built?"))
@@ -159,14 +162,14 @@ class DemoTest {
         val trust = assertNotNull(c.chats.value["demo-charts"]).entries.first { it.asks.isNotEmpty() }.asks.single().actions.single()
         assertTrue(c.invokeNow(trust))
         advanceUntilIdle()
-        assertEquals(listOf("decide"), assertNotNull(c.home.value).attention.map { it.kind },
-            "both requests are answered; the questions wait for an answer of their own")
+        assertEquals(listOf("automation", "decide"), assertNotNull(c.home.value).attention.map { it.kind }.sorted(),
+            "both requests are answered; the questions and the automation wait for answers of their own")
         // Answered from the phone, as on a real Mac: the questions stop waiting, and opened again
         // they show what was sent.
         c.setDecisionDraft(DemoMac.PLAN_REF, DecisionDraft(choices = mapOf("widgets" to "Take it")))
         val sent = assertIs<Decided.Sent>(c.decide(DemoMac.PLAN_REF, "demo-1", null)).sent
         advanceUntilIdle()
-        assertTrue(assertNotNull(c.home.value).attention.isEmpty(), "nothing waits any more")
+        assertEquals(listOf("automation"), assertNotNull(c.home.value).attention.map { it.kind }, "only the automation waits now")
         val questions = assertNotNull(c.openReport("demo.report:${DemoMac.PLAN_REPORT}")?.decisions)
         assertEquals(sent?.id, questions.latest?.id)
         assertEquals(mapOf("widgets" to "Take it"), questions.latest?.choices)
@@ -189,6 +192,74 @@ class DemoTest {
         assertEquals(listOf(DemoMac.LINKS_RUN), cafe.automationChats.map { it.id })
         assertEquals("Weekly link check", cafe.automationChats.single().automation)
         assertTrue(cafe.chats.none { it.id == DemoMac.LINKS_RUN || it.automation != null }, "a run is not one of the person's chats")
+    }
+
+    @Test
+    fun anAutomationIsStartedMadeChangedAndDeletedFromThePhone() = runTest {
+        val c = demo(Watched()).controller
+        advanceUntilIdle()
+        val home = { assertNotNull(c.home.value) }
+        assertTrue(c.can("automations"))
+        assertEquals(1, home().automations?.waiting)
+        val ask = home().attention.single { it.kind == "automation" }
+        assertEquals(AppController.Destination.AutomationPage(DemoAutomations.MORNING), AppController.place(ask, home()),
+            "it has no chat yet: a tap leads to the automation")
+
+        val start = ask.actions.first()
+        assertTrue(c.invokeNow(start))
+        advanceUntilIdle()
+        assertEquals(0, home().automations?.waiting)
+        assertFalse(c.invokeNow(start), "the same button again is refused")
+        val page = done(c.automation(DemoAutomations.MORNING, seen = false))
+        val run = page.runs.first().runs.single()
+        assertEquals("finished", run.state.code)
+        val chat = assertNotNull(run.chat)
+        assertEquals("chat", run.actions.single().kind)
+        assertEquals(chat.id, run.actions.single().target)
+
+        val press = "8C2D2B0E-0000-4000-8000-000000000001"
+        repeat(2) { done(c.runAutomation(DemoAutomations.LINKS, press)) }
+        advanceUntilIdle()
+        assertEquals(2, done(c.automation(DemoAutomations.LINKS, seen = true)).runs.count { it.quiet == null }, "one press is one run")
+
+        val form = done(c.automationForm(null, DemoMac.CAFE))
+        assertEquals(DemoMac.CAFE, form.productID)
+        val save = AutomationSave(id = "NEW", new = true, productID = form.productID, projectID = form.projectID,
+            name = "Sunday tidy", brief = "Tidy up.", `when` = AutomationWhen("weekly", days = listOf(1), hour = 10), mode = "job")
+        repeat(2) { assertEquals("NEW", done(c.saveAutomation(save)).id) }
+        assertEquals(3, home().automations?.total ?: 0, "sent twice, made once")
+        done(c.setAutomation("NEW", false))
+        assertFalse(done(c.automation("NEW", seen = true)).automation.enabled)
+        done(c.deleteAutomation("NEW"))
+        assertEquals("not_found", assertIs<AppController.Asked.Refused>(c.automation("NEW", seen = true)).code)
+    }
+
+    private fun <T> done(asked: AppController.Asked<T>): T = when (asked) {
+        is AppController.Asked.Done -> asked.value
+        is AppController.Asked.Refused -> error("refused: ${asked.code} ${asked.message}")
+    }
+
+    @Test
+    fun anAgentsChatIsMarkedAndAChatShowsItsRunAndItsPipeline() = runTest {
+        val c = demo(Watched()).controller
+        advanceUntilIdle()
+        val ledger = assertNotNull(c.home.value).products.first { it.id == DemoMac.LEDGER }
+        assertEquals(listOf(DemoMac.AGENT_CHAT), ledger.chats.filter { it.agent == true }.map { it.id })
+
+        c.openChat(DemoMac.LINKS_RUN)
+        advanceUntilIdle()
+        val state = assertNotNull(c.chats.value[DemoMac.LINKS_RUN]).state
+        assertEquals(DemoAutomations.LINKS, state.place?.automationID)
+        val run = assertNotNull(state.run)
+        assertFalse(run.strip, "a finished run has no line under the chat, only its full view")
+        assertTrue(run.stops.all { it.state == "done" })
+
+        c.setOption("pipeline", "standard", DemoMac.LINKS_RUN)
+        advanceUntilIdle()
+        assertEquals("standard", assertNotNull(c.home.value).composer.pipeline?.selected)
+        c.setOption("pipeline", "two-claudes", DemoMac.LINKS_RUN)
+        advanceUntilIdle()
+        assertEquals("standard", assertNotNull(c.home.value).composer.pipeline?.selected, "one that cannot run is not taken")
     }
 
     @Test

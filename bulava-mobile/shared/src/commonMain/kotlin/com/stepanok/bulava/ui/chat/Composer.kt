@@ -107,6 +107,8 @@ fun Composer(
         return
     }
     val composer = chatComposer ?: home?.composer
+    val pipeline = composer?.pipeline?.takeIf { controller.can("chat.pipeline") }
+    val modelGroups = composer?.groups.orEmpty().filter { controller.can("settings.models") }
     val recordingHere = recording?.chatID == chatID
     val transcribing = notes.any { it.chatID == chatID && it.stage != com.stepanok.bulava.state.VoiceNote.Stage.Failed }
     val focus = remember { FocusRequester() }
@@ -227,10 +229,10 @@ fun Composer(
                 }
                 val groups = composer?.groups.orEmpty()
                 val pill = composer?.summary
-                if (groups.isNotEmpty() && controller.can("settings.models")) {
+                if (modelGroups.isNotEmpty() || pipeline != null) {
                     // A Mac that words its pill is shown as the Mac shows it; an older one by its menus.
                     if (!pill.isNullOrEmpty()) RunChip(pill, Modifier.weight(1f)) { options = true }
-                    else OptionsChip(groups, Modifier.weight(1f)) { options = true }
+                    else OptionsChip(groups.ifEmpty { listOfNotNull(pipeline) }, Modifier.weight(1f)) { options = true }
                 } else {
                     Spacer(Modifier.weight(1f))
                 }
@@ -252,7 +254,7 @@ fun Composer(
         }
     }
 
-    if (options) OptionsSheet(controller, composer?.groups.orEmpty(), chatID.takeIf { chatComposer != null }) { options = false }
+    if (options) OptionsSheet(controller, modelGroups, chatID.takeIf { chatComposer != null }, pipeline) { options = false }
 }
 
 @Composable
@@ -312,7 +314,8 @@ private fun OptionsChip(groups: List<OptionGroup>, modifier: Modifier, onClick: 
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun OptionsSheet(controller: AppController, groups: List<OptionGroup>, chatID: String?, onDismiss: () -> Unit) {
+private fun OptionsSheet(controller: AppController, groups: List<OptionGroup>, chatID: String?,
+                         pipeline: OptionGroup?, onDismiss: () -> Unit) {
     val c = Bulava.colors
     @Suppress("DEPRECATION") // the replacement is not in material3 1.12 alpha for common code yet
     val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -326,9 +329,7 @@ private fun OptionsSheet(controller: AppController, groups: List<OptionGroup>, c
             if (groups.any { it.engine != null }) {
                 Spacer(Modifier.height(8.dp))
                 RunPanel(controller, groups, chatID)
-                return@Column
-            }
-            for (group in groups) {
+            } else for (group in groups) {
                 Eyebrow(group.title, Modifier.padding(start = Metrics.gutter, end = Metrics.gutter, top = 20.dp, bottom = 6.dp))
                 for (option in group.options) {
                     val selected = option.id == group.selected
@@ -347,6 +348,7 @@ private fun OptionsSheet(controller: AppController, groups: List<OptionGroup>, c
                     }
                 }
             }
+            if (pipeline != null) PipelinePage(controller, pipeline, chatID)
         }
     }
 }

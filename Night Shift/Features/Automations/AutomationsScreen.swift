@@ -207,29 +207,10 @@ struct AutomationRow: View {
         return parts.joined(separator: " · ")
     }
 
-    private var statusLine: String {
-        if automation.pausedReason != nil, !automation.enabled {
-            return String(localized: "Switched itself off")
-        }
-        if !automation.enabled { return String(localized: "Off") }
-        if let next = model.nextRuns(of: automation, count: 1).first {
-            return String(format: String(localized: "Next run %@"), Fmt.stamp(next))
-        }
-        if let error = automation.watch?.lastError, !error.isEmpty { return String(localized: "Could not check") }
-        if let last = model.lastRun(of: automation.id) {
-            let look = AutomationPresentation.look(last, phase: last.chatID.map { model.directPhase(for: $0) })
-            return "\(look.word) · \(Fmt.stamp(last.finishedAt ?? last.createdAt))"
-        }
-        if let checked = automation.watch?.lastCheckedAt {
-            return String(format: String(localized: "Checked %@"), Fmt.stamp(checked))
-        }
-        return String(localized: "Not run yet")
-    }
+    private var statusLine: String { AutomationPresentation.statusLine(automation, model: model) }
 
     private var statusTint: Color {
-        if !automation.enabled && automation.pausedReason != nil { return Palette.orange }
-        if automation.watch?.lastError?.isEmpty == false { return Palette.orange }
-        return Palette.textTertiary
+        AutomationPresentation.statusWarns(automation) ? Palette.orange : Palette.textTertiary
     }
 }
 

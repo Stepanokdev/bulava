@@ -78,9 +78,7 @@ struct AutomationRunRow: View {
             Button("Discard changes", role: .destructive) { discard() }
             Button("Keep", role: .cancel) {}
         } message: {
-            Text(copy?.isLive == true
-                 ? "The changes and their branch are deleted. Your folder is not touched."
-                 : "The run is marked thrown away, and its branch is removed if it is still in your repo. Your folder is not touched.")
+            Text(verbatim: AutomationPresentation.discardWarning(copyIsLive: copy?.isLive == true))
         }
     }
 
@@ -96,52 +94,12 @@ struct AutomationRunRow: View {
         }
     }
 
-    private enum Action: Hashable {
-        case start, skip, open, stop, changes, showCopy, merge, markHandled, discard, report, writingReport, evidence
-    }
+    private var available: [AutomationPresentation.RunAction] { AutomationPresentation.actions(for: run, model: model) }
 
-    private var writingReport: Bool {
-        run.chatID.map { model.generatingChatReportIDs.contains($0) } ?? false
-    }
-
-    private var available: [Action] {
-        switch run.state {
-        case .awaitingApproval, .awaitingAway: return [.start, .skip]
-        case .preparing: return []
-        case .running: return [.open, .stop]
-        case .skipped: return []
-        case .failed: return run.chatID == nil ? [] : [.open]
-        case .finished:
-            // A written report, the one being written, or — for runs from before reports were
-            // asked for — what was left, called by its name rather than "report".
-            let report: [Action] = model.reportPage(for: run) != nil ? [.report]
-                : writingReport ? [.writingReport]
-                : model.evidenceOnlyFolder(for: run) != nil ? [.evidence] : []
-            if run.result == .changes, run.handoff == .waiting {
-                if model.runIsWorking(run) != nil { return [.open] }
-                if copy?.isLive == true {
-                    return [.changes, .merge] + report + [.showCopy, .open, .discard]
-                }
-                // The copy is gone — merged or cleaned up outside Bulava. He can still say it is
-                // handled, or throw its branch away; neither needs the folder. This is what clears a
-                // run that used to strand here with no button at all.
-                return [.markHandled] + report + [.open, .discard]
-            }
-            if run.result == .needsYou { return [.open, .stop] }
-            return report + (run.chatID == nil ? [] : [.open])
-        }
-    }
-
-    @ViewBuilder private func button(for action: Action) -> some View {
+    @ViewBuilder private func button(for action: AutomationPresentation.RunAction) -> some View {
         switch action {
         case .start:
-            Button("Start now") {
-                if run.state == .awaitingApproval { model.approveRun(run.id) }
-                else {
-                    model.automations.updateRun(run.id) { $0.state = .preparing }
-                    Task { await model.prepareAndStart(run.id) }
-                }
-            }
+            Button("Start now") { AutomationPresentation.start(run, model: model) }
             .buttonStyle(.bulava(.primary))
         case .skip:
             Button("Skip") { model.skipRun(run.id) }.buttonStyle(.bulava(.quiet))

@@ -57,7 +57,8 @@ final class DesktopNotices: NSObject, UNUserNotificationCenterDelegate {
     /// An automation's chat says it itself (`AppModel.notify`), and the Mac's own setup is a
     /// banner inside Bulava, not news.
     private func tells(_ item: AttentionDTO) -> Bool {
-        guard item.kind != "readiness" else { return false }
+        // A run that asks to start is told of as it is made (`beginRun`).
+        guard item.kind != "readiness", item.kind != "automation" else { return false }
         if let raw = item.chatID, let id = UUID(uuidString: raw),
            model?.conversations.chat(id: id)?.isAutomationRun == true { return false }
         return true

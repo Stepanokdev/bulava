@@ -59,6 +59,8 @@ object Icons {
     val Pin = stroked("pin", "M9 4h6", "M10 4v5l-3.2 4h10.4L14 9V4", "M12 13v7")
     val Pencil = stroked("pencil", "M15.2 5.3a2.1 2.1 0 0 1 3 3L8.5 18 4.5 19.5 6 15.5z")
     val Refresh = stroked("refresh", "M19.5 12a7.5 7.5 0 1 1-2.2-5.3", "M19.5 4.5v4.5H15")
+    val Sparkles = stroked("sparkles", "M10 4l2.2 6.8L19 13l-6.8 2.2L10 22l-2.2-6.8L1 13l6.8-2.2z",
+        "M19 2v6", "M16 5h6", width = 1.6f)
     /** An automation's run, where the Mac shows `clock.arrow.2.circlepath`: work that comes round again by itself. */
     val Repeat = stroked("repeat", "M16.5 4l3 3-3 3", "M4.5 12v-1.5A3.5 3.5 0 0 1 8 7h11.5",
         "M7.5 20l-3-3 3-3", "M19.5 12v1.5a3.5 3.5 0 0 1-3.5 3.5H4.5")

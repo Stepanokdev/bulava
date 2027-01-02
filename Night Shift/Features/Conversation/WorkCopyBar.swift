@@ -65,7 +65,9 @@ struct WorkCopyBar: View {
         }
     }
 
-    private var placeLine: String {
+    private var placeLine: String { Self.placeLine(copy, status: status) }
+
+    static func placeLine(_ copy: WorkCopy?, status: WorkCopyStatus?) -> String {
         guard let copy, copy.isLive else {
             return String(localized: "Its copy has been cleaned up. What it did is in the conversation below.")
         }

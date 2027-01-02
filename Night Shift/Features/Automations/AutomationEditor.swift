@@ -829,6 +829,8 @@ struct AutomationDraft {
         load(template.trigger)
     }
 
+    mutating func set(_ trigger: AutomationTrigger) { load(trigger) }
+
     private mutating func load(_ trigger: AutomationTrigger) {
         switch trigger {
         case .manual:

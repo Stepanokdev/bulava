@@ -1,5 +1,13 @@
 package com.stepanok.bulava.ui.main
 
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.ui.semantics.stateDescription
+import com.stepanok.bulava.resources.agents_title
+import com.stepanok.bulava.resources.agents_search
+import com.stepanok.bulava.resources.agents_all
+import com.stepanok.bulava.resources.agents_open
+import com.stepanok.bulava.resources.agents_closed
+import com.stepanok.bulava.resources.agents_waiting
 import com.stepanok.bulava.ui.system.systemClickable
 import com.stepanok.bulava.ui.system.AlertButton
 import com.stepanok.bulava.ui.system.SystemAlert
@@ -102,12 +110,15 @@ fun Drawer(
     onOpenChat: (productID: String, chatID: String) -> Unit,
     onNewChat: (productID: String) -> Unit,
     onOpenSettings: () -> Unit,
+    onOpenAutomations: () -> Unit,
 ) = BoxWithConstraints(Modifier.fillMaxHeight().statusBarsPadding().navigationBarsPadding()) {
     val c = Bulava.colors
     var query by remember { mutableStateOf("") }
     val collapsed = remember { mutableStateMapOf<String, Boolean>() }
     val archivesOpen = remember { mutableStateMapOf<String, Boolean>() }
     val runsOpen = remember { mutableStateMapOf<String, Boolean>() }
+    val agentsOpen = remember { mutableStateMapOf<String, Boolean>() }
+    val agentsAll = remember { mutableStateMapOf<String, Boolean>() }
     val products = home?.products.orEmpty().sortedWith(compareByDescending<Product> { it.pinned }.thenByDescending { it.lastWorkedAtMs ?: 0L })
     val attention = home?.attention.orEmpty()
     val waiting = attention.mapNotNull { it.chatID }.toSet()
@@ -141,6 +152,19 @@ fun Drawer(
 
         // Searching, then scrolling through what was found, or tapping beside it, puts the keyboard away.
         LazyColumn(Modifier.weight(1f).dismissKeyboardOnTapOrDrag(), contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)) {
+            if (query.isBlank() && controller.can("automations")) {
+                item(key = "automations") {
+                    val count = home?.automations?.waiting ?: 0
+                    ListRow(stringResource(Res.string.drawer_automations),
+                        leading = { Icon(Icons.Repeat, null, tint = c.textSecondary, modifier = Modifier.size(20.dp)) },
+                        trailing = if (count > 0) ({
+                            val label = stringResource(Res.string.agents_waiting)
+                            Text(count.toString(), style = Bulava.type.bodyStrong, color = c.orange,
+                                modifier = Modifier.semantics { stateDescription = label })
+                        }) else null,
+                        onClick = onOpenAutomations)
+                }
+            }
             if (products.isEmpty()) {
                 item {
                     Text(stringResource(Res.string.drawer_no_products), style = Bulava.type.caption, color = c.textFaint,
@@ -156,7 +180,9 @@ fun Drawer(
                     item { Text(stringResource(Res.string.drawer_no_results), style = Bulava.type.caption, color = c.textFaint, modifier = Modifier.padding(16.dp)) }
                 }
                 items(hits, key = { "hit-" + it.second.id }) { (p, chat) ->
-                    ListRow(chat.title, subtitle = chat.automation?.let { "${p.name} · $it" } ?: p.name, selected = chat.id == selectedChatID,
+                    val subtitle = if (chat.agent == true) "${stringResource(Res.string.agents_search)} · ${p.name}"
+                        else chat.automation?.let { "${p.name} · $it" } ?: p.name
+                    ListRow(chat.title, subtitle = subtitle, selected = chat.id == selectedChatID,
                         trailing = liveMark(chat.status.active, chat.status.tone, chat.id in waiting),
                         onClick = { onOpenChat(p.id, chat.id) })
                 }
@@ -167,14 +193,39 @@ fun Drawer(
                         ProductHeader(product, open, controller, onToggle = { collapsed[product.id] = open }, onNewChat = { onNewChat(product.id) })
                     }
                     if (open) {
+                        val (own, agents) = splitChats(product.chats)
                         if (product.chats.isEmpty()) {
                             item(key = "empty-" + product.id) {
                                 Text(stringResource(Res.string.drawer_no_chats), style = Bulava.type.meta, color = c.textFaint,
                                     modifier = Modifier.padding(start = 52.dp, top = 4.dp, bottom = 8.dp))
                             }
                         }
-                        items(product.chats, key = { "c-" + it.id }) { chat ->
+                        items(own, key = { "c-" + it.id }) { chat ->
                             ChatRow(chat, selected = chat.id == selectedChatID, waiting = chat.id in waiting) { onOpenChat(product.id, chat.id) }
+                        }
+                        if (agents.isNotEmpty()) {
+                            val id = product.id
+                            val expanded = agentsOpen[id] == true || agents.any { it.id == selectedChatID }
+                            item(key = "agents-$id") {
+                                FoldRow(Icons.Sparkles, "${stringResource(Res.string.agents_title)} · ${agents.size}",
+                                    mark = !expanded && runsWaiting(agents, waiting), expanded = expanded) {
+                                    agentsOpen[id] = !expanded
+                                    agentsAll[id] = false
+                                }
+                            }
+                            if (expanded) {
+                                val visible = visibleAgents(agents, selectedChatID, agentsAll[id] == true)
+                                items(visible, key = { "agent-" + it.id }) { chat ->
+                                    ChatRow(chat, selected = chat.id == selectedChatID, waiting = chat.id in waiting) {
+                                        onOpenChat(id, chat.id)
+                                    }
+                                }
+                                if (visible.size < agents.size) item(key = "all-agents-$id") {
+                                    Text(stringResource(Res.string.agents_all), style = Bulava.type.callout, color = c.accentEmphasis,
+                                        modifier = Modifier.padding(start = 40.dp).fillMaxWidth().heightIn(min = Metrics.touch)
+                                            .systemClickable { agentsAll[id] = true }.padding(horizontal = 12.dp, vertical = 12.dp))
+                                }
+                            }
                         }
                         // The automations' runs, folded under the director's own chats so a watch that
                         // runs every hour does not bury them. Held open while one of the runs is on
@@ -317,7 +368,7 @@ private fun ChatRow(
 ) {
     val c = Bulava.colors
     Row(
-        Modifier.fillMaxWidth().padding(start = 40.dp).height(44.dp).clip(RoundedCornerShape(Metrics.radiusControl))
+        Modifier.fillMaxWidth().padding(start = 40.dp).heightIn(min = Metrics.touch).clip(RoundedCornerShape(Metrics.radiusControl))
             .background(if (selected) c.accentSoft else androidx.compose.ui.graphics.Color.Transparent)
             .systemClickable(pressedFill = Bulava.colors.surfaceMuted, role = Role.Button, onClick = onClick).padding(horizontal = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -358,22 +409,35 @@ private fun liveMark(active: Boolean, tone: String, waiting: Boolean): (@Composa
  * holds and how many. [mark] puts the orange dot at its end: something in it waits for the director.
  */
 @Composable
-private fun FoldRow(icon: ImageVector, text: String, mark: Boolean = false, onClick: () -> Unit) {
+private fun FoldRow(icon: ImageVector, text: String, mark: Boolean = false, expanded: Boolean? = null, onClick: () -> Unit) {
     val c = Bulava.colors
     Row(
-        Modifier.fillMaxWidth().padding(start = 40.dp).height(40.dp).clip(RoundedCornerShape(8.dp))
+        Modifier.fillMaxWidth().padding(start = 40.dp).heightIn(min = Metrics.touch).clip(RoundedCornerShape(8.dp))
             .systemClickable(pressedFill = Bulava.colors.surfaceMuted, role = Role.Button, onClick = onClick).padding(horizontal = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Icon(icon, null, tint = c.textFaint, modifier = Modifier.size(16.dp))
         Spacer(Modifier.width(8.dp))
-        Text(text, style = Bulava.type.meta, color = c.textFaint)
+        val state = when (expanded) {
+            true -> stringResource(Res.string.agents_open)
+            false -> stringResource(Res.string.agents_closed)
+            null -> null
+        }
+        val waiting = if (mark) stringResource(Res.string.agents_waiting) else null
+        Text(text, style = Bulava.type.meta, color = c.textFaint, modifier = Modifier.weight(1f).semantics {
+            if (state != null || waiting != null) stateDescription = listOfNotNull(state, waiting).joinToString(", ")
+        })
         if (mark) {
-            Spacer(Modifier.weight(1f))
+            Spacer(Modifier.width(8.dp))
             StatusDot("attention", size = 7.dp)
         }
     }
 }
+internal fun splitChats(chats: List<ChatSummary>) = chats.partition { it.agent != true }
+
+internal fun visibleAgents(chats: List<ChatSummary>, selected: String?, all: Boolean): List<ChatSummary> =
+    if (all || chats.indexOfFirst { it.id == selected } >= 8) chats else chats.take(8)
+
 
 /**
  * Whether any of a product's automation runs waits for the director — a request the Mac lists for

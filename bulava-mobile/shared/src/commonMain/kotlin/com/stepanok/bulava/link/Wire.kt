@@ -28,7 +28,7 @@ object LinkProtocol {
         "chat.pin", "chat.stop", "entry.retry", "entry.takeBack", "actions", "questions",
         "attachments.upload", "files", "reports", "settings.models", "attention", "products.manage", "commands", "context", "skills", "push",
         "finished", "liveActivity", "audio.transcribe", "files.open", "reports.decide", "chat.busy",
-        "remote", "frames.packed", "upload.resume", "files.away",
+        "remote", "frames.packed", "upload.resume", "files.away", "automations", "chat.run", "chat.pipeline",
     )
 }
 
@@ -136,6 +136,8 @@ object ErrorCodes {
     const val DECISIONS_CHANGED = "decisions_changed"
     /** Another device answered the report meanwhile; nothing was sent. */
     const val DECISIONS_CONFLICT = "decisions_conflict"
+    /** What is being saved was changed elsewhere meanwhile; nothing was saved. */
+    const val CONFLICT = "conflict"
 }
 
 // MARK: Frames
@@ -186,6 +188,8 @@ data class Home(
     val week: Week? = null,
     /** Whether this phone can reach the Mac from another network, and where. Null from an older Mac. */
     val remote: Remote? = null,
+    /** His automations in one line. Null from an older Mac. */
+    val automations: AutomationsSummary? = null,
 )
 
 /**
@@ -321,6 +325,8 @@ data class ChatSummary(
     val status: Status = Status(),
     /** The automation whose run this chat is, by its name. Null for the director's own chats. */
     val automation: String? = null,
+    /** An assistant started this chat and wrote its first message: listed apart from the director's own. */
+    val agent: Boolean? = null,
 )
 
 @Serializable
@@ -345,6 +351,8 @@ data class Attention(
     val actions: List<Action> = emptyList(),
     /** What it is about, as the Mac's dialog lists it: files, servers, a folder. */
     val code: String? = null,
+    /** The automation it is about (kind "automation"): a run that asks to start has no chat yet. */
+    val automationID: String? = null,
 )
 
 @Serializable
@@ -352,6 +360,8 @@ data class ComposerOptions(
     val groups: List<OptionGroup> = emptyList(),
     /** What the Mac's composer pill says: each engine in the order they work, with model and depth. */
     val summary: List<RunPart>? = null,
+    /** What the next message goes through, with the pipelines to choose from. Null for a quick chat and from an older Mac. */
+    val pipeline: OptionGroup? = null,
 )
 
 @Serializable
@@ -373,6 +383,8 @@ data class Option(
     val detail: String? = null,
     /** The heading it sits under in the Mac's menu. */
     val section: String? = null,
+    /** Why it cannot be chosen now, in the Mac's words. Null when it can. */
+    val disabledReason: String? = null,
 )
 
 /** One engine in the pill: "Opus 5.5 · Very high". */
@@ -414,6 +426,9 @@ data class ChatState(
     val composer: ComposerOptions? = null,
     /** The chat takes no more messages (its run is over): shown instead of the field. Null while it can go on. */
     val closed: Closed? = null,
+    /** The run of its last message, step by step, and where the chat works. Null from an older Mac. */
+    val run: ChatRun? = null,
+    val place: ChatPlace? = null,
 )
 
 /** Why a chat takes no more messages, and the one action that helps — the Mac's words. */
@@ -442,6 +457,9 @@ data class ChatHeader(
     val actions: List<Action> = emptyList(),
     val composer: ComposerOptions? = null,
     val closed: Closed? = null,
+    /** The run of its last message, step by step, and where the chat works. Null from an older Mac. */
+    val run: ChatRun? = null,
+    val place: ChatPlace? = null,
 )
 
 @Serializable

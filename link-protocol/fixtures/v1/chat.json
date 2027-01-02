@@ -31,6 +31,26 @@
           "title" : "Codex thinks"
         }
       ],
+      "pipeline" : {
+        "id" : "pipeline",
+        "kind" : "pipeline",
+        "options" : [
+          {
+            "detail" : "Reviewed",
+            "id" : "review-team",
+            "label" : "Claude + a Codex team",
+            "section" : "Built in"
+          },
+          {
+            "disabledReason" : "needs fixing",
+            "id" : "mine",
+            "label" : "Mine",
+            "section" : "Yours"
+          }
+        ],
+        "selected" : "review-team",
+        "title" : "Pipeline"
+      },
       "summary" : [
         {
           "depth" : "Max",
@@ -322,8 +342,67 @@
     ],
     "hasEarlier" : true,
     "id" : "C1",
+    "place" : {
+      "automationID" : "A1",
+      "changes" : {
+        "id" : "copy:W1",
+        "kind" : "diff",
+        "label" : "Changes",
+        "style" : "secondary",
+        "target" : "copy:W1"
+      },
+      "line" : "Working in a separate copy on bulava/morning-check, from main",
+      "title" : "A run of “Morning check”"
+    },
     "productID" : "P1",
     "queueCount" : 1,
+    "run" : {
+      "current" : "Claude works",
+      "lastAtMs" : 1790000030000,
+      "live" : true,
+      "pipeline" : "Claude + a Codex team",
+      "sentence" : "The worker is on it",
+      "startedAtMs" : 1790000000000,
+      "stops" : [
+        {
+          "state" : "done",
+          "steps" : [
+            {
+              "id" : "prepare",
+              "label" : "Done",
+              "state" : "done",
+              "title" : "Preparation",
+              "tone" : "good"
+            }
+          ],
+          "tone" : "good"
+        },
+        {
+          "state" : "retrying",
+          "steps" : [
+            {
+              "id" : "work",
+              "label" : "Working",
+              "state" : "running",
+              "title" : "Claude works",
+              "tone" : "active"
+            },
+            {
+              "id" : "review",
+              "label" : "Sent back",
+              "note" : "Sent back with 3 findings",
+              "round" : "round 2 of 5",
+              "state" : "retrying",
+              "title" : "Codex reviews",
+              "tone" : "attention"
+            }
+          ],
+          "tone" : "attention"
+        }
+      ],
+      "strip" : true,
+      "tone" : "active"
+    },
     "status" : {
       "active" : true,
       "code" : "working",

@@ -45386,6 +45386,40 @@
           }
         }
       }
+    },
+    "The name or the brief is too long." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Название или задание слишком длинные."
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Назва або завдання задовгі."
+          }
+        }
+      }
+    },
+    "This automation is no longer on your Mac." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Этой автоматизации на Mac уже нет."
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Цієї автоматизації на Mac уже немає."
+          }
+        }
+      }
     }
   },
   "version" : "1.1"

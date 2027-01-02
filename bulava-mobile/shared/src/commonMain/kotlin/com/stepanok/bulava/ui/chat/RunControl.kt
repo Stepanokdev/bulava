@@ -45,6 +45,8 @@ import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
@@ -143,6 +145,41 @@ internal fun RunPanel(controller: AppController, groups: List<OptionGroup>, chat
         val model = groups.firstOrNull { it.engine == engine && it.kind == "model" }
         val depth = groups.firstOrNull { it.engine == engine && it.kind == "depth" }
         EnginePage(controller, engine, model, depth, chatID)
+    }
+}
+
+@Composable
+internal fun PipelinePage(controller: AppController, group: OptionGroup, chatID: String?) {
+    val c = Bulava.colors
+    Hairline(Modifier.padding(vertical = 4.dp))
+    Column(Modifier.fillMaxWidth().padding(horizontal = Metrics.gutter, vertical = 14.dp)) {
+        Text(group.title, style = Bulava.type.bodyStrong, color = c.text, modifier = Modifier.semantics { heading() })
+        group.options.firstOrNull { it.id == group.selected }?.let {
+            Text(it.label, style = Bulava.type.caption, color = c.accentEmphasis)
+        }
+    }
+    for ((section, options) in group.options.groupBy { it.section }) {
+        if (!section.isNullOrBlank()) {
+            Eyebrow(section, Modifier.padding(horizontal = Metrics.gutter, vertical = 6.dp).semantics { heading() })
+        }
+        for (option in options) {
+            val chosen = option.id == group.selected
+            val enabled = option.disabledReason == null
+            Row(Modifier.fillMaxWidth().heightIn(min = Metrics.touch).semantics { selected = chosen }
+                .systemClickable(enabled = enabled, role = Role.RadioButton) {
+                    if (enabled && !chosen) controller.setOption("pipeline", option.id, chatID)
+                }.padding(horizontal = Metrics.gutter, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text(option.label, style = Bulava.type.callout,
+                        color = if (!enabled) c.textSecondary else if (chosen) c.accentEmphasis else c.text)
+                    (option.disabledReason ?: option.detail)?.takeIf { it.isNotBlank() }?.let {
+                        Text(it, style = Bulava.type.meta, color = if (enabled) c.textFaint else c.orange)
+                    }
+                }
+                if (chosen) Icon(Icons.Check, null, tint = c.accent, modifier = Modifier.padding(start = 8.dp).size(18.dp))
+            }
+        }
     }
 }
 

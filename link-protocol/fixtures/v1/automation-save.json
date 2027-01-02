@@ -1,0 +1,23 @@
+{
+  "brief" : "Check every link on the site.",
+  "confirmFirst" : false,
+  "id" : "A1",
+  "mode" : "branch",
+  "name" : "Morning check",
+  "new" : false,
+  "pipeline" : "",
+  "productID" : "P1",
+  "projectID" : "J1",
+  "revision" : 2,
+  "when" : {
+    "away" : false,
+    "days" : [
+      2
+    ],
+    "every" : 6,
+    "hour" : 9,
+    "kind" : "daily",
+    "minute" : 0,
+    "monthDay" : 1
+  }
+}

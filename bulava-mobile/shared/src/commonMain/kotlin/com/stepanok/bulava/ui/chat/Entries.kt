@@ -387,7 +387,7 @@ private fun summary(steps: List<Activity>): String {
 
 /** 21 m 40 s, 1 h 5 m, 45 s. */
 @Composable
-private fun elapsed(ms: Long): String {
+internal fun elapsed(ms: Long): String {
     val s = ms / 1000
     val h = s / 3600
     val m = (s % 3600) / 60

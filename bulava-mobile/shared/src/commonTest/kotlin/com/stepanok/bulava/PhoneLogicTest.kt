@@ -123,4 +123,17 @@ class PhoneLogicTest {
         assertTrue(html.contains("data:image/png;base64,AQID"))
         assertTrue(html.contains("https://x.test/b.png"))
     }
+
+    @Test
+    fun anAgentsChatsAreFoldedApartAndTheOneOnScreenIsNeverHidden() {
+        val mine = ChatSummary(id = "C1")
+        val agents = (1..10).map { ChatSummary(id = "A$it", agent = true) }
+        val (own, apart) = com.stepanok.bulava.ui.main.splitChats(listOf(agents[0], mine) + agents.drop(1))
+        assertEquals(listOf(mine), own)
+        assertEquals(agents, apart)
+        val visible = com.stepanok.bulava.ui.main.visibleAgents(agents, null, all = false)
+        assertEquals(8, visible.size)
+        assertEquals(agents, com.stepanok.bulava.ui.main.visibleAgents(agents, "A10", all = false))
+        assertEquals(agents, com.stepanok.bulava.ui.main.visibleAgents(agents, null, all = true))
+    }
 }

@@ -5,7 +5,15 @@ import com.stepanok.bulava.link.ActionInput
 import com.stepanok.bulava.link.Activity
 import com.stepanok.bulava.link.Ask
 import com.stepanok.bulava.link.Attention
+import com.stepanok.bulava.link.AutomationForm
+import com.stepanok.bulava.link.AutomationNext
+import com.stepanok.bulava.link.AutomationPage
+import com.stepanok.bulava.link.AutomationSave
+import com.stepanok.bulava.link.AutomationSaved
+import com.stepanok.bulava.link.AutomationWhen
+import com.stepanok.bulava.link.Automations
 import com.stepanok.bulava.link.Block
+import com.stepanok.bulava.link.ChatPlace
 import com.stepanok.bulava.link.Card
 import com.stepanok.bulava.link.Change
 import com.stepanok.bulava.link.ChatGone
@@ -108,13 +116,17 @@ internal class DemoMac(
     private val reports = mutableMapOf<String, DReport>()
     private val merged = mutableSetOf<String>()
     private val access = mutableMapOf(RES_FOLDER to "workspace", RES_SITE to "source")
-    private val selected = mutableMapOf("claudeModel" to "opus", "claudeEffort" to "auto", "codexModel" to "", "codexEffort" to "auto")
+    private val selected = mutableMapOf("claudeModel" to "opus", "claudeEffort" to "auto", "codexModel" to "", "codexEffort" to "auto", "pipeline" to "review-team")
     /** What stopped since the stretch of work began, newest first — the Mac's `LiveTracker`, without its settle. */
     private val ended = mutableListOf<LiveLine>()
     /** Reports made with "Create report", per chat, and the chats one is being made for. */
     private val chatReports = mutableMapOf<String, MutableList<String>>()
     private val makingReport = mutableSetOf<String>()
     private var seq = 0
+    private val ta = DemoAutomationText.of(t.language)
+    private val automations = DemoAutomations(ta, now, ::newID,
+        products = { products.map { Triple(it.id, it.name, if (it.id == LEDGER) "pocket-ledger" else "cafe-site") } },
+        chat = { id -> chat(id)?.let(::summary) })
 
     init { seed() }
 
@@ -184,6 +196,7 @@ internal class DemoMac(
     private fun <T> ok(serializer: KSerializer<T>, value: T) = Outcome.Ok(LinkJson.encodeToJsonElement(serializer, value))
     private val done = Outcome.Ok()
     private val stale get() = Outcome.Err(LinkError(ErrorCodes.STALE, t.alreadyHandled))
+    private val gone get() = Outcome.Err(LinkError("not_found", t.alreadyHandled))
     private val notInDemo get() = Outcome.Err(LinkError("not_in_demo", t.notInDemo))
 
     // MARK: Requests
@@ -244,7 +257,8 @@ internal class DemoMac(
         "settings.set" -> {
             val group = a.str("group"); val value = a.str("value")
             // Only what the menus offer, as the Mac: an older phone's "Who answers" is out of date.
-            val offered = composer().groups.firstOrNull { it.id == group }?.options.orEmpty()
+            val offered = (composer().groups + listOfNotNull(composer().pipeline)).firstOrNull { it.id == group }?.options.orEmpty()
+                .filter { it.disabledReason == null }
             if (group != null && value != null && offered.any { it.id == value }) { selected[group] = value; pushHome(); done }
             else stale
         }
@@ -267,6 +281,17 @@ internal class DemoMac(
         "context.get" -> context(a.str("productID") ?: "", a.str("chatID"))
         "context.diff" -> ok(Diff.serializer(), Diff(if (a.str("ref") == DIFF_TEST) TEST_DIFF else SYNC_DIFF))
         "skills.get" -> ok(Skills.serializer(), skills(a.str("productID")))
+        "automations.get" -> ok(Automations.serializer(), automations.list())
+        "automation.get" -> automations.page(a.str("id") ?: "")?.let { ok(AutomationPage.serializer(), it) } ?: gone
+        "automation.set" -> if (automations.set(a.str("id") ?: "", a.bool("on") == true)) done else gone
+        "automation.run" -> automations.run(a.str("id") ?: "", a.str("requestID")).let { (good, play) -> play?.let(::play); if (good) done else gone }
+        "automation.delete" -> { automations.delete(a.str("id") ?: ""); pushHome(); done }
+        "automation.form" -> automations.form(a.str("id"), a.str("productID"))?.let { ok(AutomationForm.serializer(), it) } ?: gone
+        "automation.next" -> ok(AutomationNext.serializer(), AutomationNext(
+            a["when"]?.let { automations.next(LinkJson.decodeFromJsonElement(AutomationWhen.serializer(), it)) }))
+        "automation.save" -> LinkJson.decodeFromJsonElement(AutomationSave.serializer(), a).let { s ->
+            if (automations.save(s)) { pushHome(); ok(AutomationSaved.serializer(), AutomationSaved(s.id)) } else gone
+        }
         "ping", "remote.set", "push.register", "presence.set", "device.forget" -> done
         else -> notInDemo
     }
@@ -337,6 +362,7 @@ internal class DemoMac(
         val parts = id.split(":")
         return when (parts.first()) {
             "stop" -> { chat(parts.getOrElse(1) { "" })?.let { stop(it) }; done }
+            "run.start", "run.skip" -> automations.press(id).let { (good, play) -> play?.let(::play); pushHome(); if (good) done else stale }
             "demo.go", "demo.skip" -> {
                 val c = chat(parts.getOrElse(1) { "" }) ?: return stale
                 val e = c.entries.firstOrNull { it.id == parts.getOrElse(2) { "" } && it.actions.any { a -> a.id == id } } ?: return stale
@@ -413,6 +439,8 @@ internal class DemoMac(
     ) {
         jobs.remove(c.id)?.cancel()
         begin(c)
+        c.step = 0
+        c.runStartedAt = now()
         c.activity = steps.firstOrNull() ?: t.writing
         pushHome()
         val id = newID()
@@ -420,12 +448,14 @@ internal class DemoMac(
             val blocks = mutableListOf<Block>()
             for ((i, step) in steps.withIndex()) {
                 c.activity = step
+                c.step = if (i * 2 >= steps.size) 1 else 0
                 blocks += Block("s$i", "activity", activity = Activity(step, "running"))
                 upsert(c, agent(id, blocks, "", finished = false))
                 pause(650)
                 blocks[i] = blocks[i].copy(activity = Activity(step, "done"))
             }
             c.activity = t.writing
+            c.step = 2
             val words = markdown.split(" ")
             var shown = 0
             while (shown < words.size) {
@@ -445,6 +475,16 @@ internal class DemoMac(
             jobs.remove(c.id)
             then?.invoke()
         }
+    }
+
+    /** An automation's run: a conversation of its own, opened by its brief in the person's name. */
+    private fun play(p: DemoAutomations.Play) {
+        val c = createChat(p.productID, newID(), p.name) ?: return
+        c.automation = p.name
+        c.automationID = p.automationID
+        c.entries += Entry(newID(), "user", now(), t.you, p.brief)
+        p.started(c.id)
+        stream(c, t.genericSteps, ta.ranGist, then = { p.finished(); pushHome() })
     }
 
     /** A piece of work: its card shows it running, then becomes the report card with the Mac's buttons. */
@@ -667,6 +707,7 @@ internal class DemoMac(
                 t.waitsForDecisions.replace("%s", t.planQuestionsTitle), "attention", c.updatedAt,
                 listOf(Action("decide.open", t.openQuestions, "primary", kind = "report", target = "demo.report:$PLAN_REPORT")))
         }
+        attention += automations.attention()
         // A report card nobody has merged yet is finished work waiting to be read, as on the Mac.
         val finished = chats.filter { !it.archived }.flatMap { c ->
             c.entries.mapNotNull { e ->
@@ -710,6 +751,7 @@ internal class DemoMac(
             live = Live(running = chats.filter { it.busy }.sortedByDescending { it.busySince }.map { line(it) },
                         ended = ended.toList(), over = chats.none { it.busy }),
             limits = limits(),
+            automations = automations.summary(),
         )
     }
 
@@ -768,7 +810,7 @@ internal class DemoMac(
         return ComposerOptions(groups, summary = listOf(
             RunPart("claude", "Claude", claudeName, if (claudeThinks) depthName(selected["claudeEffort"], "high") else null),
             RunPart("codex", "Codex", codexName, depthName(selected["codexEffort"], "medium")),
-        ))
+        ), pipeline = automations.pipelines(selected.getValue("pipeline")))
     }
 
     // MARK: The stretch of work
@@ -791,7 +833,8 @@ internal class DemoMac(
         c.busySince = null
     }
 
-    private fun summary(c: DChat) = ChatSummary(c.id, c.productID, c.title, c.pinned, c.archived, c.createdAt, c.updatedAt, status(c), c.automation)
+    private fun summary(c: DChat) = ChatSummary(c.id, c.productID, c.title, c.pinned, c.archived, c.createdAt, c.updatedAt, status(c), c.automation,
+        agent = true.takeIf { c.agent })
 
     private fun status(c: DChat): Status = when {
         c.busy -> Status("working", t.statusWorking, "active", true)
@@ -807,6 +850,9 @@ internal class DemoMac(
             id = c.id, productID = c.productID, title = c.title, archived = c.archived, status = status(c),
             activity = c.activity, busy = c.busy, entries = c.entries.toList(),
             actions = if (c.busy) listOf(Action("stop:${c.id}", t.stop, "secondary")) else emptyList(),
+            composer = composer(),
+            run = c.step?.let { automations.chatRun(c.runStartedAt, it, c.busy) },
+            place = c.automationID?.let { ChatPlace(it, ta.runOf.replace("%s", c.automation ?: ""), product(c.productID)?.name ?: "") },
         ))
     }
 
@@ -905,10 +951,23 @@ internal class DemoMac(
             c.entries += Entry("demo-landing-card", "report", t0 - 25 * HOUR, card = readyCard("task-landing", t.landingTask))
             chats += c
         }
+        // A chat an assistant started over the link: listed apart from the person's own.
+        DChat(AGENT_CHAT, LEDGER, ta.agentTitle, t0 - 6 * HOUR).also { c ->
+            c.agent = true
+            c.updatedAt = t0 - 5 * HOUR
+            c.entries += Entry("demo-agent-q", "user", t0 - 6 * HOUR, t.you, ta.agentAsk)
+            c.entries += Entry("demo-agent-a", "agent", t0 - 5 * HOUR, t.bulava, ta.agentAnswer,
+                blocks = listOf(Block("m", "markdown", ta.agentAnswer)), finished = true)
+            chats += c
+        }
+        automations.seed(CAFE, t.linksAutomation, t.linksBrief, LINKS_RUN, t.linksAnswer.substringBefore(". ") + ".", LEDGER)
         // An automation's run: its brief, sent by itself in the person's name, and the answer — a
         // conversation of its own, folded under the project's chats as "Automations".
         DChat(LINKS_RUN, CAFE, t.linksTitle, t0 - 90 * MINUTE).also { c ->
             c.automation = t.linksAutomation
+            c.automationID = DemoAutomations.LINKS
+            c.step = 2
+            c.runStartedAt = t0 - 90 * MINUTE
             c.updatedAt = t0 - 88 * MINUTE
             c.entries += Entry("demo-links-q", "user", t0 - 90 * MINUTE, t.you, t.linksBrief)
             c.entries += Entry(
@@ -940,6 +999,12 @@ internal class DemoMac(
         var activity: String? = null
         /** The automation whose run this is, by its name; null for the person's own chats. */
         var automation: String? = null
+        var automationID: String? = null
+        /** Started by an assistant over the link, not by the person. */
+        var agent = false
+        /** Where its run is, of the demo's three steps; null until something ran. */
+        var step: Int? = null
+        var runStartedAt = createdAt
         val entries = mutableListOf<Entry>()
     }
 
@@ -956,6 +1021,7 @@ internal class DemoMac(
         const val PLAN_REPORT = "plan-questions"
         const val CAFE = "demo-cafe"
         const val LINKS_RUN = "demo-links"
+        const val AGENT_CHAT = "demo-agent"
         private const val RES_FOLDER = "res-folder"
         private const val RES_SITE = "res-site"
         private const val DIFF_SYNC = "diff:sync"
