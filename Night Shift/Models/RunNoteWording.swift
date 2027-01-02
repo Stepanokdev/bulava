@@ -188,6 +188,9 @@ nonisolated enum RunNoteWording {
         },
         Template("Прийнято") { _, b in String(localized: "Accepted", bundle: b) },
         Template("Прийнято, візуально не перевірено") { _, b in String(localized: "Accepted, not checked visually", bundle: b) },
+        Template("Швидкий чат: відповідь без перевірки") { _, b in
+            String(localized: "Quick chat: the answer was not reviewed", bundle: b)
+        },
         Template("Рецензентові нема на що подивитися — попросив показати кадри") { _, b in
             String(localized: "The reviewer has nothing to look at — asked for frames", bundle: b)
         },
@@ -509,6 +512,9 @@ nonisolated enum RunNoteWording {
         },
         Template("заявлено «(.+)» без змін у коді — рушій прийняв це без рев'ю") { g, b in
             String(localized: "“\(g[0] ?? "")” was declared with no code changes — the engine accepted it without a review", bundle: b)
+        },
+        Template("швидкий чат — відповідь ніхто не перевіряв") { _, b in
+            String(localized: "a quick chat — nobody reviewed the answer", bundle: b)
         },
         Template("Claude вирішив сам: (.+)") { g, b in String(localized: "Claude decided alone: \(inner(g[0], b))", bundle: b) },
         Template("запит до Codex не повернув відповіді") { _, b in

@@ -11,6 +11,7 @@
     "chat.create",
     "chat.history",
     "chat.pin",
+    "chat.quick",
     "chat.read",
     "chat.rename",
     "chat.send",

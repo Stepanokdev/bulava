@@ -130,6 +130,14 @@ enum OrchestratorHome {
         return nil
     }
 
+    /// Whether the engine at `url` knows quick chats. A new Bulava runs the previous engine until no
+    /// chat works, and that one would hold every answer of a quick chat for a review. No engine at
+    /// all is another problem, said elsewhere.
+    nonisolated static func answersQuickChats(_ url: URL?) -> Bool {
+        guard let url, let lib = try? Data(contentsOf: url.appendingPathComponent("bin/supervisor-lib.sh")) else { return true }
+        return lib.range(of: Data("quick_chat_run()".utf8)) != nil
+    }
+
     /// The build number the engine at `url` shipped with, or nil for a development checkout that
     /// was never stamped.
     nonisolated static func version(of url: URL) -> String? {

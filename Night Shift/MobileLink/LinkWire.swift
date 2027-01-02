@@ -27,6 +27,7 @@ nonisolated enum LinkProtocol {
         "attention", "products.manage", "commands", "context", "skills", "push",
         "finished", "liveActivity", "audio.transcribe", "files.open", "reports.decide",
         "products.addFolder", "chat.busy", "remote", "frames.packed", "upload.resume", "files.away",
+        "chat.quick",
     ]
 
     static let defaultPort: UInt16 = 47_291
@@ -134,6 +135,8 @@ nonisolated enum LinkErrorCode {
     /// `product.add` with a folder named a product that already has other folders: nothing was done.
     static let nameTaken = "name_taken"
     static let tooLarge = "too_large"
+    /// A quick chat was asked for while the engine in place is still the one before them.
+    static let engineOld = "engine_old"
     static let failed = "failed"
     /// A recording sent for transcription found no Whisper here: this build has none, or its model
     /// is not on disk yet (it is then being fetched, and a retry in a few minutes works).
@@ -353,6 +356,8 @@ nonisolated struct ChatSummaryDTO: Codable, Equatable, Sendable {
     var status: StatusDTO
     /// The automation whose run this conversation is, by its name. Nil for his own chats.
     var automation: String? = nil
+    /// A quick chat: answered without preparation and review. Nil for every other chat.
+    var quick: Bool? = nil
 }
 
 /// A state as the Mac words it. `code` is for the phone's own logic (icons, sorting) and may be a

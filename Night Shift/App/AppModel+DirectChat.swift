@@ -522,7 +522,7 @@ extension AppModel {
             // engine's answer is the decision, and whatever it says is running afterwards is
             // stopped on the strength of that answer.
             let outcome: MessageWithdrawal.Outcome
-            if let projectPath, !projectPath.isEmpty, settings.chatMode != .codex {
+            if let projectPath, !projectPath.isEmpty, chatMode(forChat: chatID) != .codex {
                 outcome = await client.withdrawQueuedMessage(id: entryID, projectPath: projectPath)
                 // Read means a turn may be running on it. That turn is what Stop is for.
                 if outcome != .withdrawn, isDirectChatBusy(chatID) { stopDirectChat(chatID) }
@@ -865,7 +865,7 @@ extension AppModel {
         // Codex out of weekly quota is a wall, not a failure worth an evening. Claude takes the
         // message instead — and the thread is told, because a substitution nobody mentioned is
         // worse than the wall.
-        switch ChatRoute.decide(mode: settings.chatMode,
+        switch ChatRoute.decide(mode: chatMode(forChat: chat.id),
                                 standIn: CodexStandIn.insteadOfCodex(
                                     usage: capacity.codex,
                                     enabled: settings.claudeStandsInForCodex)) {
@@ -1065,7 +1065,7 @@ extension AppModel {
                         codexEffort: codexModels.effort(run.codexEffort,
                                                         forSlug: run.codexModel).rawValue,
                         codexModel: run.codexModel,
-                        collaboration: settings.chatMode.collaborationMode,
+                        collaboration: chatMode(forChat: chat.id).collaborationMode,
                         language: settings.workLanguageName,
                         dirty: dirtyAnswer,
                         unattended: chat.isAutomationRun,
@@ -1185,8 +1185,20 @@ extension AppModel {
             do {
                 // Nobody watches a run in a copy while it works, so its result is always reviewed.
                 let copyBound = conversations.chat(id: chat.id)?.workCopyID != nil
-                try await client.setReviewGate(enabled: settings.chatMode.reviewsWork || copyBound,
+                // A quick chat is left out of the review by a record of its own, bound to its session:
+                // the switch for the whole folder would also cover whoever works there next.
+                let quick = isQuickChat(chat.id)
+                try await client.setReviewGate(enabled: settings.chatMode.reviewsWork || copyBound || quick,
                                                projectPath: bound.projectPath)
+                if quick, runPlain {
+                    // A chat just started may be bound before the session named itself. With no session
+                    // there is nothing to sign for, and the turn is reviewed like any other.
+                    var session = bound.claudeSessionID
+                    if session == nil {
+                        session = await client.awaitChatInstance(projectPath: bound.projectPath, timeout: 2)?.sessionID
+                    }
+                    if let session { try await client.markQuickChat(projectPath: bound.projectPath, sessionID: session) }
+                }
             } catch {
                 conversations.updateDelivery(entryID: entryID, .failed)
                 failChat(chat.id, String(localized: "Could not set the mode for this run, so nothing was sent. Check that the run folder is writable."), .unexpected("chat.mode_failed"))
@@ -1203,7 +1215,7 @@ extension AppModel {
                                                  messageID: entryID,
                                                  intent: .conversation,
                                                  pipeline: relayPipeline(forChat: chat.id),
-                                                 runEnv: self.engineChoices(run: run,
+                                                 runEnv: self.engineChoices(run: run, chatID: chat.id,
                                                                             unattended: conversations.chat(id: chat.id)?.isAutomationRun == true)
                                                      .merging(jobEnv(forChat: chat.id)) { _, job in job },
                                                  contextFile: files.context.path,
@@ -1299,18 +1311,18 @@ extension AppModel {
     /// are separate processes started later, and the only thing that reaches them is what the
     /// engine wrote down for the run.
     func engineChoices(for chatID: UUID?) -> [String: String] {
-        engineChoices(run: runChoices(for: chatID))
+        engineChoices(run: runChoices(for: chatID), chatID: chatID)
     }
 
     /// From choices already taken — the snapshot a send made of its chat before anything was
     /// awaited, so a change to the pill while the message is on its way reaches the next one.
-    func engineChoices(run: RunChoices, unattended: Bool = false) -> [String: String] {
+    func engineChoices(run: RunChoices, chatID: UUID? = nil, unattended: Bool = false) -> [String: String] {
         var env = SupervisorClient.runEnv(
             claudeEffort: claudeModels.effortFlag(run.claudeEffort, for: run.claudeModel),
             claudeModel: run.claudeModel.flagValue,
             codexEffort: codexModels.effort(run.codexEffort, forSlug: run.codexModel).rawValue,
             codexModel: run.codexModel,
-            collaboration: settings.chatMode.collaborationMode,
+            collaboration: chatMode(forChat: chatID).collaborationMode,
             language: settings.workLanguageName)
         // An automation's run: carried on every send, so a resumed run keeps its rules and browser.
         if unattended { env["SUPERVISOR_UNATTENDED"] = "1" }
@@ -1560,6 +1572,16 @@ extension AppModel {
       команд, хэшей и слов ревью — подробности остаются в консоли.
     """
 
+    /// Said last, so it stands over the standards every run begins with.
+    nonisolated static let quickChatContext = """
+
+
+    ## Быстрый чат
+    Это быстрый чат: на сообщения отвечают, а не сдают работу. Правила выше об объявлении результата
+    (`report-outcome`), шматках, кадрах для рецензента и проверке Codex здесь не действуют: ответил —
+    закончи ход. Твой ответ никто не проверяет, поэтому говори прямо, чего ты не проверил.
+    """
+
     func writeSessionContext(chatID: UUID, product: Product,
                                      primary: Project,
                                      busyChat: Bool = false) -> (context: URL, directories: URL)? {
@@ -1609,7 +1631,7 @@ extension AppModel {
         никогда не запускается автоматически. Если пользователь прямо попросил полный аудит — словами на любом
         языке или через `/deep-audit` — запусти `deep-audit "$PWD" "<контекст запроса>"`, дождись отчёта и покажи
         выводы. Не начинай исправлять найденный общепродуктовый backlog без отдельного согласия пользователя.
-        """ + copyContext(chatID: chatID, copy: copy)
+        """ + copyContext(chatID: chatID, copy: copy) + (isQuickChat(chatID) ? Self.quickChatContext : "")
 
         do {
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)

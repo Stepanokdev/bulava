@@ -148,7 +148,7 @@ safe to show.
 | `home.subscribe` | — | empty; then `home` events |
 | `chat.open` / `chat.close` | `chatID` | empty; then `chat`, `chat.delta`, `chat.gone` events |
 | `chat.history` | `chatID`, `before`?, `limit`? | `{entries, hasEarlier}` |
-| `chat.create` | `productID`, `chatID` (chosen by the phone), `agent`? (an assistant's chat: the Mac lists it apart from his own) | chat summary |
+| `chat.create` | `productID`, `chatID` (chosen by the phone), `agent`? (an assistant's chat: the Mac lists it apart from his own), `quick`? (a quick chat, below) | chat summary |
 | `chat.send` | `productID`, `chatID`, `entryID` (chosen by the phone), `text`, `attachments[]` (refs) | `{entryID, duplicate}` |
 | `chat.stop` | `chatID` | empty |
 | `chat.rename` | `chatID`, `title` | empty |
@@ -176,6 +176,14 @@ safe to show.
 | `presence.set` | `foreground` | empty; whether the app is on screen |
 | `activity.register` | `kind` (`start` \| `update`), `token` (hex, or empty to forget), `environment` | empty; an iPhone's Live Activity tokens |
 | `device.forget` | — | empty; the Mac removes this phone |
+
+`chat.create` with `quick: true`, offered as the capability `chat.quick`, makes a chat that is
+answered rather than handed in: its messages skip classification, the precedent search and the two
+positions, and its turns end without a review or a declared outcome. The mode is the chat's own, kept
+with it, and is set only when the chat is made: on a chat that already exists the flag changes nothing,
+and the summary's `quick` says what it is. The review is skipped only in a product folder with no git
+commits; in one that has them the work is code and is reviewed as always. A Mac without the capability
+ignores the flag, so check for it first.
 
 `product.add` with `name` alone (no `path`) adds a product by its name, without folders:
 `{productID, name, duplicate}` — a product of that name already there (case and accents aside) is

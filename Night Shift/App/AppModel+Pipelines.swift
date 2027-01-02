@@ -10,9 +10,20 @@ extension AppModel {
     /// What a chat's next message goes through: its own choice, else the default for new chats,
     /// else the built-in one for the chat mode.
     func pipelineID(forChat chatID: UUID?) -> String {
+        if isQuickChat(chatID) { return ChatEngineMode.claude.messagePipeline }
         if let chatID, let own = conversations.chat(id: chatID)?.pipelineID, !own.isEmpty { return own }
         if let chosen = settings.defaultPipelineID, !chosen.isEmpty { return chosen }
         return builtinChatPipeline
+    }
+
+    /// A chat that is answered rather than handed in (`Chat.quick`).
+    func isQuickChat(_ chatID: UUID?) -> Bool {
+        chatID.flatMap { conversations.chat(id: $0) }?.quick ?? false
+    }
+
+    /// The engines one chat works with: a quick chat is Claude alone, every other follows Settings.
+    func chatMode(forChat chatID: UUID?) -> ChatEngineMode {
+        isQuickChat(chatID) ? .claude : settings.chatMode
     }
 
     /// The name handed to the engine as `--pipeline` for this chat's next message — the one place
@@ -65,7 +76,7 @@ extension AppModel {
     /// choices: a later choice in another chat changes the default, and must not reach back into a
     /// conversation that is already going.
     func settlePipeline(for chatID: UUID) {
-        guard let chat = conversations.chat(id: chatID), (chat.pipelineID ?? "").isEmpty else { return }
+        guard let chat = conversations.chat(id: chatID), !chat.quick, (chat.pipelineID ?? "").isEmpty else { return }
         conversations.setPipeline(pipelineID(forChat: nil), for: chatID)
     }
 

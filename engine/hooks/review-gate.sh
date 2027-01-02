@@ -1706,6 +1706,15 @@ if [ "$PLAIN_RUN" = 1 ]; then
     log "plain folder with code in repositories inside it ($(printf '%s' "$_nested_work" | tr '\n' ' ')) — reviewed like any run"
   fi
 fi
+# A quick chat (`quick_chat_run`): it is answered, not handed in. What a run declares about itself
+# does not govern it (one `blocked` left from a morning would otherwise park every answer after it),
+# so a declaration is set aside here, before anything reads it. Code it changed in a repository inside
+# the folder is not covered: PLAIN_RUN is 0 then, and the stop goes the ordinary way.
+QUICK_CHAT=0
+if [ "$PLAIN_RUN" = 1 ] && quick_chat_run "$IDIR_SCOPE" "$session_id"; then
+  QUICK_CHAT=1
+  [ -e "$IDIR_SCOPE/outcome.json" ] && mv -f "$IDIR_SCOPE/outcome.json" "$IDIR_SCOPE/outcome.quick-chat.json" 2>/dev/null
+fi
 
 # The outcome in place is the worker's own question, blocker or failure of this run: something a
 # message of his may answer. Not a stop the engine declared (blocked_by_harness, or one with a
@@ -2351,7 +2360,7 @@ $_uncommitted" '{decision: "block", reason: $r}'
   rm -f "$STATE_DIR/uncommitted-$RUN_KEY" 2>/dev/null
 fi
 
-if [ -n "${IDIR_SCOPE:-}" ] && [ -s "$IDIR_SCOPE/findings.jsonl" ]; then
+if [ "$QUICK_CHAT" = 0 ] && [ -n "${IDIR_SCOPE:-}" ] && [ -s "$IDIR_SCOPE/findings.jsonl" ]; then
   _crid="$(cat "$IDIR_SCOPE/run-id" 2>/dev/null || true)"
   _last="$(jq -rc --arg rid "$_crid" 'select((.class=="blocker" or .class=="blocker_resolved") and (.run_id // "")==$rid) | [.class, .text, (.ts // "")] | @tsv' "$IDIR_SCOPE/findings.jsonl" 2>/dev/null | tail -1)"
   _blk=""
@@ -2382,7 +2391,7 @@ fi
 # the patch handed to the reviewer below. An automation's job, a research result and "nothing to
 # change" keep the rule beneath.
 PLAIN_REVIEW=0; PLAIN_CODE=""; PLAIN_BIG=""; PLAIN_UNREAD=0; PLAIN_ADVANCE=0
-if [ "${PLAIN_SIGNED:-0}" = 1 ] && [ "${SUPERVISOR_OUTCOME_PROTOCOL:-1}" = 1 ] && ! run_unattended "$IDIR_SCOPE"; then
+if [ "${PLAIN_SIGNED:-0}" = 1 ] && [ "$QUICK_CHAT" = 0 ] && [ "${SUPERVISOR_OUTCOME_PROTOCOL:-1}" = 1 ] && ! run_unattended "$IDIR_SCOPE"; then
   _pf_declared="$(jq -r '.result // empty' "$IDIR_SCOPE/outcome.json" 2>/dev/null)"
   if plain_shadow_present "$IDIR_SCOPE"; then
     # Owed a review: code changed, a file of code too large to copy changed, or the comparison could
@@ -2515,6 +2524,19 @@ if [ "${_claude_state%% *}" = exhausted ]; then
   fi
   log "Claude out (${used}%) — allowing stop, watchdog resumes at $(date -r "$resume_at" '+%F %H:%M' 2>/dev/null || echo "$resume_at")"
   gate_event agent waiting "Вікно Claude вичерпано — продовжить, коли повернеться" "$(jq -nc --argjson at "$resume_at" '{reason:"claude-limit", resume_at:$at}')"
+  exit 0
+fi
+
+# A quick chat's turn ends here: answered, with nobody's review and nothing asked of the worker. After
+# the usage guard, so a turn cut off by Claude's limit is still resumed. The record says plainly that
+# the gate settled it and nobody read it.
+if [ "$QUICK_CHAT" = 1 ]; then
+  rounds=0; REVIEWER=gate; PLAIN_ADVANCE=1
+  codex_gap "$IDIR_SCOPE" review "швидкий чат — відповідь ніхто не перевіряв" nobody
+  emit_review_json COMPLETE N/A passed "Quick chat: the answer stands as it is; nobody reviewed it."
+  rm -f "$STATE_DIR/rounds-$RUN_KEY" "$STATE_DIR/outcome-nudge-$RUN_KEY" 2>/dev/null || true
+  mark_done passed "Швидкий чат: відповідь без перевірки"
+  log "quick chat: turn ended without a review and without a declared outcome"
   exit 0
 fi
 

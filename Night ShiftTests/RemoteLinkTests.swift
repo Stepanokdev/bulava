@@ -570,7 +570,8 @@ nonisolated final class LocalRelay: @unchecked Sendable {
 
     func stop() {
         process?.terminate()
-        process?.waitUntilExit()
+        // Not waitUntilExit(): `start` had awaits, and on another thread it can wait for ever.
+        for _ in 0..<100 where process?.isRunning == true { Thread.sleep(forTimeInterval: 0.05) }
         process = nil
     }
 

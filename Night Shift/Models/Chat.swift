@@ -158,6 +158,12 @@ nonisolated struct Chat: Identifiable, Codable, Equatable, Sendable {
     /// from his own chats; everything else about it is an ordinary chat.
     var byAgent: Bool = false
 
+    /// A quick chat: its messages are answered, not prepared and reviewed — no classification, no
+    /// precedent search, no Codex. Asked for when the chat is made (`chat.create {quick}`) and kept with
+    /// it; the mode every other chat works in is not touched. Codex is left out only in a plain folder:
+    /// in one with git commits the work is code, and it is reviewed like anybody's.
+    var quick: Bool = false
+
     /// The separate copy this conversation works in instead of his folder.
     var workCopyID: UUID?
 
@@ -199,6 +205,7 @@ nonisolated struct Chat: Identifiable, Codable, Equatable, Sendable {
         run = try? c.decodeIfPresent(RunChoices.self, forKey: .run)
         automationRunID = try? c.decodeIfPresent(UUID.self, forKey: .automationRunID)
         byAgent = (try? c.decode(Bool.self, forKey: .byAgent)) ?? false
+        quick = (try? c.decode(Bool.self, forKey: .quick)) ?? false
         workCopyID = try? c.decodeIfPresent(UUID.self, forKey: .workCopyID)
         wantsCopy = (try? c.decode(Bool.self, forKey: .wantsCopy)) ?? false
         pipelineID = try? c.decodeIfPresent(String.self, forKey: .pipelineID)

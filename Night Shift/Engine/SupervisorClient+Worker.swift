@@ -444,6 +444,30 @@ extension SupervisorClient {
         }
     }
 
+    /// Say, and prove it was us, that this conversation is a quick chat (`Chat.quick`): the review gate
+    /// lets its turns end without a review (`quick_chat_run`). Signed over the folder and the Claude
+    /// session together, so another chat in the same folder is reviewed as always.
+    func markQuickChat(projectPath: String, sessionID: String) throws {
+        let slug = Slug.forEngine(projectPath)
+        let file = Self.quickChatFile(stateDir: paths.stateDir, projectPath: projectPath)
+        DecisionSigner.publishPublicKey(stateDir: paths.stateDir)
+        guard let signature = DecisionSigner.sign(payload: "quick-chat|\(slug)|\(sessionID)") else {
+            throw ReviewGateError.couldNotApply
+        }
+        do {
+            try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+            let body: [String: Any] = ["signature": signature, "session": sessionID, "at": Date().timeIntervalSince1970]
+            try JSONSerialization.data(withJSONObject: body).write(to: file, options: .atomic)
+        } catch {
+            throw ReviewGateError.couldNotApply
+        }
+    }
+
+    nonisolated static func quickChatFile(stateDir: URL, projectPath: String) -> URL {
+        stateDir.appendingPathComponent("quick-chats", isDirectory: true)
+            .appendingPathComponent(Slug.forEngine(projectPath) + ".json")
+    }
+
     /// The job's folder has gone with its automation: its record goes too.
     func forgetPlainFolder(projectPath: String) {
         try? FileManager.default.removeItem(at: Self.plainFolderFile(stateDir: paths.stateDir, projectPath: projectPath))

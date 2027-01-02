@@ -244,6 +244,74 @@ nonisolated final class PhoneLinkTests: XCTestCase {
         phone.close()
     }
 
+    /// A quick chat is asked for when it is made, stays one across a restart, and moves neither the
+    /// mode nor the pipeline of any other chat.
+    @MainActor
+    func testAQuickChatIsItsOwnModeAndNobodyElses() async throws {
+        XCTAssertTrue(LinkProtocol.capabilities.contains("chat.quick"))
+        let product = model.products.add(name: "Narada")
+        let desk = model.conversations.newChat(for: product.id)
+        model.choosePipeline("my-research", forChat: nil)
+        model.settings.chatMode = .claudeAndCodex
+        let (phone, _, _) = try await pairedPhone()
+        let made = UUID(), plain = UUID()
+        let answer = try await phone.request("chat.create", ["productID": product.id.uuidString, "chatID": made.uuidString,
+                                                             "agent": true, "quick": true])
+        XCTAssertEqual((answer["result"] as? [String: Any])?["quick"] as? Bool, true)
+        let other = try await phone.request("chat.create", ["productID": product.id.uuidString, "chatID": plain.uuidString])
+        XCTAssertNil((other["result"] as? [String: Any])?["quick"])
+        // Asked again for a chat that exists, the flag changes nothing.
+        _ = try await phone.request("chat.create", ["productID": product.id.uuidString, "chatID": desk.id.uuidString, "quick": true])
+
+        XCTAssertEqual(model.relayPipeline(forChat: made), "plain")
+        XCTAssertEqual(model.chatMode(forChat: made), .claude)
+        XCTAssertNotEqual(model.engineChoices(for: made), model.engineChoices(for: plain),
+                          "the engine is told about this chat's mode, not the shared one")
+        model.settlePipeline(for: made)
+        XCTAssertNil(model.conversations.chat(id: made)?.pipelineID, "nothing is written over its own way")
+        for chat in [plain, desk.id] {
+            XCTAssertEqual(model.pipelineID(forChat: chat), "my-research")
+            XCTAssertEqual(model.chatMode(forChat: chat), .claudeAndCodex)
+        }
+        XCTAssertEqual(model.settings.defaultPipelineID, "my-research")
+        XCTAssertEqual(model.settings.chatMode, .claudeAndCodex)
+        let stored = try JSONDecoder().decode(Chat.self, from: JSONEncoder().encode(model.conversations.chat(id: made)!))
+        XCTAssertTrue(stored.quick, "kept across a restart")
+        phone.close()
+    }
+
+    /// A new Bulava runs the previous engine until no chat works, and that one would hold a quick
+    /// chat's every answer for a review: none is made meanwhile, and every other chat is.
+    @MainActor
+    func testNoQuickChatWhileTheEngineInPlaceIsTheOneBeforeThem() async throws {
+        let engine = FileManager.default.temporaryDirectory.appendingPathComponent("engine-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: engine) }
+        let lib = engine.appendingPathComponent("bin/supervisor-lib.sh")
+        try FileManager.default.createDirectory(at: lib.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try "plain_run() { :; }\n".write(to: lib, atomically: true, encoding: .utf8)
+        link.engineHome = { engine }
+        let product = model.products.add(name: "Narada")
+        let (phone, _, _) = try await pairedPhone()
+        let quick = UUID()
+        let ask: [String: Any] = ["productID": product.id.uuidString, "chatID": quick.uuidString, "agent": true, "quick": true]
+        let refused = try await phone.request("chat.create", ask)
+        XCTAssertEqual((refused["error"] as? [String: Any])?["code"] as? String, LinkErrorCode.engineOld)
+        XCTAssertNil(model.conversations.chat(id: quick))
+        let plain = try await phone.request("chat.create", ["productID": product.id.uuidString, "chatID": UUID().uuidString])
+        XCTAssertEqual(plain["ok"] as? Bool, true)
+        try "quick_chat_run() { :; }\n".write(to: lib, atomically: true, encoding: .utf8)
+        let made = try await phone.request("chat.create", ask)
+        XCTAssertEqual((made["result"] as? [String: Any])?["quick"] as? Bool, true)
+        phone.close()
+    }
+
+    /// The engine in this repository is one that knows quick chats, by the very name looked for.
+    func testThisEngineAnswersQuickChats() {
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+        XCTAssertTrue(OrchestratorHome.answersQuickChats(root.appendingPathComponent("engine")))
+        XCTAssertTrue(OrchestratorHome.answersQuickChats(nil))
+    }
+
     /// Busy Chat: the phone says which face a message was written in, and its own switch is the
     /// consent — the Mac's switch off, a Busy message still goes the Busy way; a console one does not.
     @MainActor

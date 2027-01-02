@@ -375,7 +375,7 @@ time.sleep(30)
         let outcome = await EngineInstaller.install(from: bundled, to: target)
         XCTAssertFalse(outcome.ok, "installing over a copy in progress is how both end up broken")
 
-        orphan.terminate(); orphan.waitUntilExit()
+        orphan.terminate() // not waited for: after an await waitUntilExit() can wait for ever
     }
 
     // MARK: - A wall with no way through it
@@ -561,7 +561,9 @@ time.sleep(30)
                                           .init(pid: bystander.processIdentifier, name: "watchdog.sh")],
                                          engine: engine, grace: 2)
         XCTAssertTrue(alive.isEmpty)
-        leftover.waitUntilExit()
+        // Not waitUntilExit(): after an await this may be another thread than the one that started the
+        // process, and then it can wait for ever for a notice delivered there.
+        for _ in 0..<100 where leftover.isRunning { try await Task.sleep(nanoseconds: 50_000_000) }
         XCTAssertFalse(leftover.isRunning, "the leftover is gone")
         XCTAssertTrue(bystander.isRunning, "a pid that is not running this engine is never signalled")
     }

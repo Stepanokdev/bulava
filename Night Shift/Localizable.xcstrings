@@ -273,6 +273,38 @@
         }
       }
     },
+    "Quick chat: the answer was not reviewed" : {
+      "localizations" : {
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Быстрый чат: ответ без проверки"
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Швидкий чат: відповідь без перевірки"
+          }
+        }
+      }
+    },
+    "a quick chat — nobody reviewed the answer" : {
+      "localizations" : {
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "быстрый чат — ответ никто не проверял"
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "швидкий чат — відповідь ніхто не перевіряв"
+          }
+        }
+      }
+    },
     "The reviewer has nothing to look at — asked for frames" : {
       "localizations" : {
         "ru" : {
@@ -45334,6 +45366,23 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Codex недоступний зараз (%@)."
+          }
+        }
+      }
+    },
+    "Bulava has not put its new engine in place yet: it does that once no chat is working." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bulava ещё не поставила свой новый движок: она делает это, когда ни один чат не работает."
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bulava ще не поставила свій новий рушій: вона робить це, коли жоден чат не працює."
           }
         }
       }

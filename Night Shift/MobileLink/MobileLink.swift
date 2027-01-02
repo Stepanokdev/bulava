@@ -267,6 +267,9 @@ final class MobileLink {
         ticker = nil
     }
 
+    /// The engine this Bulava runs; a test names another.
+    var engineHome: () -> URL? = { OrchestratorHome.detect() }
+
     // MARK: The way in from other networks
 
     static let linkRelayDefaultsKey = "BulavaLinkRelayURL"
@@ -751,14 +754,20 @@ final class MobileLink {
             if let existing = model.conversations.chat(id: chatID), existing.productID != productID {
                 return bad("chatID belongs to another product")
             }
+            if args?["quick"]?.bool == true, !OrchestratorHome.answersQuickChats(engineHome()) {
+                return .failure(LinkError(code: LinkErrorCode.engineOld,
+                                          message: String(localized: "Bulava has not put its new engine in place yet: it does that once no chat is working.")))
+            }
             let chat = model.conversations.adoptChat(id: chatID, for: productID,
-                                                     byAgent: args?["agent"]?.bool ?? false)
+                                                     byAgent: args?["agent"]?.bool ?? false,
+                                                     quick: args?["quick"]?.bool ?? false)
             refreshAfterAnswer()
             return .success(ChatSummaryDTO(
                 id: chat.id.uuidString, productID: chat.productID.uuidString, title: chat.title,
                 pinned: chat.pinned, archived: chat.archived, createdAtMs: LinkCoding.ms(chat.createdAt),
                 updatedAtMs: LinkCoding.ms(chat.updatedAt),
-                status: LinkProjection.status(model.directPhase(for: chat.id))))
+                status: LinkProjection.status(model.directPhase(for: chat.id)),
+                quick: chat.quick ? true : nil))
 
         case "chat.send":
             guard let productID = args?["productID"]?.uuid, let chatID = args?["chatID"]?.uuid,

@@ -81,7 +81,7 @@ if [ -n "$command" ]; then
   # `plain-folder` and the run's saved choices (`run-env`) are among them: a run that wrote either
   # could call itself a job with no git, whose word the gate takes about how it ended.
   case "$command" in
-    *answer.json*|*outcome.json*|*plain-folder*|*run-env*)
+    *answer.json*|*outcome.json*|*plain-folder*|*quick-chats*|*run-env*)
       [ "$_reaches_state" = 1 ] && _touches_control=1 ;;
   esac
   # Stderr goes to /dev/null in half the reads this engine's own handles make, and `2>/dev/null`

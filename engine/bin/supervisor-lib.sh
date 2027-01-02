@@ -6821,6 +6821,25 @@ plain_folder_run() {   # $1 = instance dir
   [ -n "$sig" ] && signature_verifies "plain-folder|$slug" "$sig"
 }
 
+# A quick chat: a conversation that is answered, not handed in. Nothing is classified, looked up or
+# reviewed, and a turn ends without a declared outcome. Bulava signs `quick-chat|<slug>|<session id>`
+# on every send of such a chat (`quick_chat_file`), and only in a plain folder (`plain_folder_run`).
+# The session is inside the signature: another chat in the same folder, or an automation, is another
+# session and is reviewed as always. Kept beside the instances, so a resumed run still has it; Claude
+# Code keeps the session id across a resume.
+quick_chat_file() { printf '%s/quick-chats/%s.json' "$SUP_STATE" "${1:-}"; }
+
+quick_chat_run() {   # $1 = instance dir  $2 = the Claude session id of the stop being judged
+  local idir="${1:-}" sid="${2:-}" slug sig
+  [ -n "$idir" ] && [ -n "$sid" ] && [ "$sid" != unknown ] || return 1
+  slug="$(basename "$idir")"
+  [ -s "$(quick_chat_file "$slug")" ] || return 1
+  run_unattended "$idir" && return 1
+  plain_folder_run "$idir" || return 1
+  sig="$(jq -r '.signature // empty' "$(quick_chat_file "$slug")" 2>/dev/null)"
+  [ -n "$sig" ] && signature_verifies "quick-chat|$slug|$sid" "$sig"
+}
+
 # A run that began in his plain folder and made it a git repository itself (`git init`, a baseline
 # commit, then the work: a chat on 1 Dec). `plain_folder_run` no longer holds — the folder has commits,
 # and a skipped review must not be licensed by an old signature — but the run has no base-sha either,

@@ -285,7 +285,8 @@ private struct Builder {
                               updatedAtMs: LinkCoding.ms(chat.updatedAt),
                               status: Self.status(model.directPhase(for: chat.id)),
                               automation: run.map { model.automations.automation(id: $0.automationID)?.name
-                                                    ?? String(localized: "Automation") })
+                                                    ?? String(localized: "Automation") },
+                              quick: chat.quick ? true : nil)
     }
 
     /// The product's automation runs as the Mac's sidebar folds them: waiting for him first, then

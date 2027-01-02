@@ -344,6 +344,37 @@ nonisolated final class AutomationJobTests: XCTestCase {
         XCTAssertFalse(forgotten, "a forgotten record is no record")
     }
 
+    /// A quick chat's record is the app's signature over the folder and the session together: the
+    /// engine believes it for that session, and not for another chat in the same folder.
+    @MainActor
+    func testTheEngineBelievesTheAppsSignatureForAQuickChatsSessionAndNoOther() async throws {
+        let m = AppModel()
+        let state = scratch.appendingPathComponent("supervisor", isDirectory: true)
+        try FileManager.default.createDirectory(at: state, withIntermediateDirectories: true)
+        await m.client.updatePaths(SupervisorPaths(stateDir: state))
+        let home = scratch.appendingPathComponent("Desk", isDirectory: true)
+        try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
+        let instance = state.appendingPathComponent("instances/\(Slug.forEngine(home.path))", isDirectory: true)
+        try FileManager.default.createDirectory(at: instance, withIntermediateDirectories: true)
+        try (ClaudeFolderTrust.realPath(home.path) + "\n").write(to: instance.appendingPathComponent("project"),
+                                                                 atomically: true, encoding: .utf8)
+        let lib = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("engine/bin/supervisor-lib.sh").path
+        func engineSaysQuick(_ session: String) async -> Bool {
+            let r = await Shell.run("bash -c '. \"$1\" >/dev/null 2>&1; quick_chat_run \"$2\" \"$3\"' bash \"$1\" \"$2\" \"$3\"",
+                                    args: [lib, instance.path, session], extraEnv: ["SUPERVISOR_STATE_DIR": state.path])
+            return await MainActor.run { r.ok }
+        }
+        try await m.client.markQuickChat(projectPath: home.path, sessionID: "session-a")
+        let withoutFolder = await engineSaysQuick("session-a")
+        XCTAssertFalse(withoutFolder, "the folder itself has to be signed for too")
+        try await m.client.markPlainFolder(projectPath: home.path)
+        let own = await engineSaysQuick("session-a")
+        XCTAssertTrue(own)
+        let other = await engineSaysQuick("session-b")
+        XCTAssertFalse(other, "another chat in the same folder is reviewed as always")
+    }
+
     // MARK: How the app reads the engine's word on a job's run
 
     /// A job's run against an engine instance written the way the engine writes one: how it ended

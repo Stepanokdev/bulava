@@ -525,7 +525,7 @@ final class ConversationStore {
     /// thread. And the id is the phone's, so asking twice — a reply lost on the way back — finds
     /// the chat the first request made instead of making a second one.
     @discardableResult
-    func adoptChat(id: UUID, for productID: UUID, byAgent: Bool = false) -> Chat {
+    func adoptChat(id: UUID, for productID: UUID, byAgent: Bool = false, quick: Bool = false) -> Chat {
         if let existing = chat(id: id) { return existing }
         // The window shows `openChatID`, or else the newest chat. A chat the phone just made is
         // the newest, so without pinning what is on screen now the Mac jumped to it and took him
@@ -535,6 +535,7 @@ final class ConversationStore {
         }
         var chat = Chat(id: id, productID: productID, title: String(localized: "New chat"))
         chat.byAgent = byAgent
+        chat.quick = quick
         chats.append(chat)
         return chat
     }
